@@ -3,16 +3,19 @@
  * above- and below-editor widgets beside the chat while it is open, so they
  * stop stacking around the composer.
  *
- * The panel is per-tab state (open flag plus a scroll offset). It renders a
- * framed column — a muted left border, a pinned dim title, one dim section
- * rule per widget, and a dim close hint — and windows its content at the
- * scroll offset, marking hidden rows with "↑ more"/"↓ more". Wide lines wrap
- * instead of truncating, because every row stays reachable through the scroll.
+ * The panel is per-tab state (open flag, scroll offset, and optional dragged
+ * width). It renders a framed column — a muted left border, a pinned dim title,
+ * one dim section rule per widget, and a dim close hint — and windows its
+ * content at the scroll offset, marking hidden rows with "↑ more"/"↓ more".
+ * Wide lines wrap instead of truncating, because every row stays reachable
+ * through the scroll.
  *
- * Mouse: the panel owns the wheel over its rows (the chat keeps its own), and
- * it owns a text selection scoped to its column — a drag that starts on the
- * panel clamps to the panel's body cells, so chat and panel never select into
- * each other. Releasing a selection copies it, ANSI-clean, without the frame.
+ * Mouse: the panel owns the wheel over its rows (the chat keeps its own), a
+ * left-border drag resizes the column (double-clicking the border resets it to
+ * the default share), and a drag over the body selects within the panel's
+ * column only — points clamp to the panel's body cells, so chat and panel never
+ * select into each other. Releasing a selection copies it, ANSI-clean, without
+ * the frame.
  */
 import {
 	type Component,
@@ -29,10 +32,16 @@ import { sanitizeTerminalText } from "../terminal-text.ts";
 
 /** Below this terminal width a split would crush the chat, so the panel stays hidden. */
 export const WIDGET_PANEL_MIN_TERMINAL_WIDTH = 80;
-/** Share of the terminal width the open panel claims. */
+/** Share of the terminal width the open panel claims by default. */
 const WIDGET_PANEL_WIDTH_RATIO = 0.33;
-/** Smallest usable panel column. */
-const WIDGET_PANEL_MIN_WIDTH = 30;
+/** Minimum width of the default ratio-based panel column. */
+const WIDGET_PANEL_DEFAULT_MIN_WIDTH = 30;
+/** Minimum panel width when resized by dragging. */
+export const WIDGET_PANEL_MIN_WIDTH = 20;
+/** Minimum transcript columns kept beside a widened panel. */
+const WIDGET_PANEL_MIN_CHAT_WIDTH = 30;
+/** Gap column between the transcript and the panel in the horizontal split. */
+const WIDGET_PANEL_SPLIT_GAP = 1;
 /** Rows a wheel event scrolls the panel by. */
 const WHEEL_SCROLL_ROWS = 3;
 const PANEL_TITLE = "Widgets";
@@ -44,15 +53,39 @@ export interface WidgetPanelTabState {
 	open: boolean;
 	/** Content row the window starts at; clamped to the overflow at render. */
 	scrollOffset: number;
+	/** Dragged panel width in columns; undefined tracks the default ratio. */
+	width?: number;
 }
 
 export function createWidgetPanelTabState(): WidgetPanelTabState {
 	return { open: false, scrollOffset: 0 };
 }
 
+/** Largest column width the panel may claim without crushing the chat beside it. */
+export function widgetPanelMaxWidth(terminalWidth: number): number {
+	return Math.max(WIDGET_PANEL_MIN_WIDTH, terminalWidth - WIDGET_PANEL_MIN_CHAT_WIDTH - WIDGET_PANEL_SPLIT_GAP);
+}
+
+/** Clamp a candidate panel width to the usable bounds for this terminal width. */
+function clampWidgetPanelWidth(width: number, terminalWidth: number): number {
+	return Math.max(WIDGET_PANEL_MIN_WIDTH, Math.min(widgetPanelMaxWidth(terminalWidth), Math.floor(width)));
+}
+
 /** Column width the open panel claims for a terminal width. */
-export function widgetPanelWidth(terminalWidth: number): number {
-	return Math.max(WIDGET_PANEL_MIN_WIDTH, Math.floor(terminalWidth * WIDGET_PANEL_WIDTH_RATIO));
+export function widgetPanelWidth(terminalWidth: number, customWidth?: number): number {
+	if (customWidth !== undefined) return clampWidgetPanelWidth(customWidth, terminalWidth);
+	const fallback = Math.max(WIDGET_PANEL_DEFAULT_MIN_WIDTH, Math.floor(terminalWidth * WIDGET_PANEL_WIDTH_RATIO));
+	return Math.min(widgetPanelMaxWidth(terminalWidth), fallback);
+}
+
+/** Active border-drag resize gesture. */
+interface PanelResizeDrag {
+	/** Terminal column where the drag began. */
+	startScreenX: number;
+	/** Rendered panel width when the drag began. */
+	startWidth: number;
+	/** True once the pointer moved horizontally; keeps a click from pinning default width. */
+	moved: boolean;
 }
 
 /** A selection endpoint in the panel's painted rows, body columns only. */
@@ -86,10 +119,16 @@ export class WidgetPanelComponent implements Component {
 	private readonly options: WidgetPanelOptions;
 	/** Live selection over the painted rows; cleared whenever those rows change. */
 	private selection: PanelSelection | undefined;
+	/** In-progress left-border drag; cleared on release, passive move, or hide. */
+	private resizeDrag: PanelResizeDrag | undefined;
+	/** Highlights the left border while the pointer rests on it. */
+	private borderHovered = false;
 	/** Body cell text of the last painted rows, ANSI included: the selection's source. */
 	private renderedBodies: string[] = [];
 	/** Window offset of the last paint; a change moves every row, dropping the selection. */
 	private lastOffset = 0;
+	/** Column width of the last paint; a change reflows wrapped rows, dropping the selection. */
+	private lastWidth = 0;
 
 	constructor(options: WidgetPanelOptions) {
 		this.options = options;
@@ -115,20 +154,23 @@ export class WidgetPanelComponent implements Component {
 	render(_width: number): string[] {
 		const state = this.options.state();
 		const columns = this.options.terminalWidth();
-		if (state?.open !== true || columns < WIDGET_PANEL_MIN_TERMINAL_WIDTH) {
+		const panelWidth =
+			state?.open === true && columns >= WIDGET_PANEL_MIN_TERMINAL_WIDTH
+				? widgetPanelWidth(columns, state.width)
+				: 0;
+		const height = panelWidth >= 4 ? Math.max(0, Math.floor(this.options.viewportHeight())) : 0;
+		if (!state || height === 0) {
 			this.selection = undefined;
+			this.resizeDrag = undefined;
+			this.borderHovered = false;
 			this.renderedBodies = [];
 			return [];
 		}
-		const panelWidth = widgetPanelWidth(columns);
-		const height = Math.max(0, Math.floor(this.options.viewportHeight()));
-		if (height === 0 || panelWidth < 4) {
-			this.selection = undefined;
-			this.renderedBodies = [];
-			return [];
-		}
+
 		const bodyWidth = Math.max(1, panelWidth - 2);
-		const border = theme.fg("borderMuted", "│");
+		let border = theme.fg("borderMuted", "│");
+		if (this.resizeDrag) border = theme.fg("borderAccent", "┃");
+		else if (this.borderHovered) border = theme.fg("border", "┃");
 
 		// The hint needs its own row and the title its own; below that, content wins.
 		const hasHint = height >= 2;
@@ -176,18 +218,19 @@ export class WidgetPanelComponent implements Component {
 
 		// The rows changed under the selection (scroll, roster, resize): drop it,
 		// so a highlight can never point at text that is no longer there.
-		if (offset !== this.lastOffset) this.selection = undefined;
+		if (offset !== this.lastOffset || panelWidth !== this.lastWidth) this.selection = undefined;
 		this.lastOffset = offset;
+		this.lastWidth = panelWidth;
 		if (this.selection && this.selection.focus.row >= visible.length) this.selection = undefined;
 		this.renderedBodies = visible.map((entry) => entry.body);
 		return visible.map((entry, row) => this.highlightRow(entry, row, bodyWidth));
 	}
 
 	/**
-	 * The panel owns its column's mouse input: the wheel scrolls it, and a
-	 * left-press drag selects within the panel only. Capturing the press keeps
-	 * drag and release coming here even outside the column, where the points
-	 * clamp to the panel's edges instead of leaking into the chat.
+	 * The panel owns its column's mouse input: the wheel scrolls it, a drag on
+	 * the left border resizes the column (double-clicking resets to default),
+	 * and a left-press drag on the body selects within the panel only. Capturing
+	 * the press keeps drag and release coming here even outside the column.
 	 */
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
 		if (event.type === "wheel" && event.wheelDelta !== undefined) {
@@ -197,11 +240,57 @@ export class WidgetPanelComponent implements Component {
 			state.scrollOffset = Math.max(0, state.scrollOffset + event.wheelDelta * WHEEL_SCROLL_ROWS);
 			return { handled: true };
 		}
-		if (!this.options.interactive()) return undefined;
+
+		if (event.type === "move") {
+			// A passive move means no button is held, so drop any drag whose release happened outside the terminal.
+			const clearedDrag = this.resizeDrag !== undefined;
+			this.resizeDrag = undefined;
+			const hovering = this.options.interactive() && this.isBorderHit(event);
+			if (!clearedDrag && hovering === this.borderHovered) {
+				return hovering ? { handled: true, render: false } : undefined;
+			}
+			this.borderHovered = hovering;
+			return { handled: true, render: true };
+		}
+
+		if (!this.options.interactive()) {
+			const hadDrag = this.resizeDrag !== undefined;
+			this.resizeDrag = undefined;
+			this.borderHovered = false;
+			return hadDrag ? { handled: true, render: true } : undefined;
+		}
+
 		if (event.type === "press" && event.button === "left") {
+			if (this.isBorderHit(event)) {
+				this.selection = undefined;
+				this.resizeDrag = {
+					startScreenX: Math.floor(event.screenX),
+					startWidth: this.currentWidth(),
+					moved: false,
+				};
+				return { handled: true, capture: true, render: true };
+			}
 			this.selection = { anchor: this.clampPoint(event), focus: this.clampPoint(event) };
 			return { handled: true, capture: true };
 		}
+
+		if (event.type === "drag" && this.resizeDrag) {
+			const changed = this.applyResizeDrag(event.screenX);
+			return { handled: true, render: changed };
+		}
+		if (event.type === "release" && this.resizeDrag) {
+			this.applyResizeDrag(event.screenX);
+			this.resizeDrag = undefined;
+			return { handled: true, render: true };
+		}
+		if (event.type === "click" && event.button === "left" && event.clickCount === 2 && this.isBorderHit(event)) {
+			const state = this.options.state();
+			if (!state || state.width === undefined) return { handled: true, render: false };
+			state.width = undefined;
+			this.selection = undefined;
+			return { handled: true, render: true };
+		}
+
 		if (event.type === "drag" && this.selection) {
 			this.selection.focus = this.clampPoint(event);
 			return { handled: true };
@@ -212,12 +301,41 @@ export class WidgetPanelComponent implements Component {
 			if (text) this.options.copySelection(text);
 			return { handled: true };
 		}
+
 		return undefined;
+	}
+
+	/** Current effective panel width for the active tab and terminal width. */
+	private currentWidth(): number {
+		return widgetPanelWidth(this.options.terminalWidth(), this.options.state()?.width);
+	}
+
+	/** Whether a local mouse point lands on the left resize border column. */
+	private isBorderHit(event: TuiMouseEvent): boolean {
+		const x = Math.floor(event.x);
+		const y = Math.floor(event.y);
+		return x === 0 && y >= 0 && y < this.renderedBodies.length;
+	}
+
+	/** Apply a horizontal border drag delta to the tab's custom panel width. */
+	private applyResizeDrag(screenX: number): boolean {
+		const drag = this.resizeDrag;
+		const state = this.options.state();
+		if (!drag || !state) return false;
+		const columns = this.options.terminalWidth();
+		if (columns < WIDGET_PANEL_MIN_TERMINAL_WIDTH) return false;
+		const x = Math.floor(screenX);
+		if (!drag.moved && x === drag.startScreenX) return false;
+		drag.moved = true;
+		const previousWidth = widgetPanelWidth(columns, state.width);
+		const nextWidth = clampWidgetPanelWidth(drag.startWidth + (drag.startScreenX - x), columns);
+		state.width = nextWidth;
+		return nextWidth !== previousWidth;
 	}
 
 	/** A mouse point clamped into the panel's painted rows and body columns. */
 	private clampPoint(event: TuiMouseEvent): PanelSelectionPoint {
-		const bodyWidth = Math.max(1, widgetPanelWidth(this.options.terminalWidth()) - 2);
+		const bodyWidth = Math.max(1, this.currentWidth() - 2);
 		const rows = this.renderedBodies.length;
 		return {
 			row: Math.max(0, Math.min(rows - 1, Math.floor(event.y))),
@@ -230,7 +348,7 @@ export class WidgetPanelComponent implements Component {
 	private selectedText(): string {
 		const selection = this.selection;
 		if (!selection) return "";
-		const bodyWidth = Math.max(1, widgetPanelWidth(this.options.terminalWidth()) - 2);
+		const bodyWidth = Math.max(1, this.currentWidth() - 2);
 		const start = orderPoints(selection)[0];
 		const end = orderPoints(selection)[1];
 		const parts: string[] = [];

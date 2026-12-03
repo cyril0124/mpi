@@ -62,9 +62,11 @@ Opening requires at least one widget and a terminal of at least 80 columns; a re
 why with a toast. Below 80 columns an already-open panel stops splitting instead of crushing the
 chat, and the widgets return to the dock.
 
-The column is one third of the terminal width (at least 30 cells) with a muted left border, a
-pinned dim `Widgets` title, a dim `─ key ─` rule heading each widget, and a dim `→ to close` hint
-as its last row. Wide widget lines wrap instead of truncating, and content taller than the panel
+The column defaults to one third of the terminal width (at least 30 cells) with a muted left
+border, a pinned dim `Widgets` title, a dim `─ key ─` rule heading each widget, and a dim
+`→ to close` hint as its last row. Dragging the left border resizes the column (clamped so both the
+panel and the chat keep a minimum width); double-clicking the border resets it to the default width. Wide widget lines
+wrap instead of truncating, and content taller than the panel
 scrolls at the wheel (3 rows per event) with `↑ more` / `↓ more` marking hidden rows; the wheel
 over the chat keeps scrolling the chat. A drag that starts on the panel selects within the panel
 only — points clamp to its body cells, and releasing copies the selected text without the frame,

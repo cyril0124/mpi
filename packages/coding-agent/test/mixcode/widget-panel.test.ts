@@ -4,8 +4,11 @@ import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import { createChatViewport } from "../../src/modes/interactive/chat-viewport.ts";
 import {
 	createWidgetPanelTabState,
+	WIDGET_PANEL_MIN_WIDTH,
 	WidgetPanelComponent,
 	type WidgetPanelTabState,
+	widgetPanelMaxWidth,
+	widgetPanelWidth,
 } from "../../src/modes/interactive/components/mixcode/widget-panel/widget-panel.ts";
 import { createInteractiveTui, InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
@@ -92,7 +95,7 @@ async function bootPanel(options: {
 	const widgetPanel = new WidgetPanelComponent({
 		widgets: () => ({ above, below }),
 		state: () => context.widgetPanelState(),
-		terminalWidth: () => columns,
+		terminalWidth: () => terminal.columns,
 		viewportHeight: () => viewport?.transcript.viewportHeight ?? 0,
 		interactive: () => panelInteractive,
 		copySelection: (text) => panelCopies.push(text),
@@ -110,7 +113,7 @@ async function bootPanel(options: {
 			mode: "fullscreen",
 			hasOverlay: () => false,
 			requestRender: () => tui.requestRender(),
-			terminal: { columns },
+			terminal,
 		},
 		editor: { getText: () => "" },
 		editorText: () => context.editor.getText(),
@@ -309,8 +312,157 @@ describe("widget side panel", () => {
 		expect(frame.panelCopies.length).toBe(1);
 		expect(frame.panelCopies[0]).toBe("todos-selectable-line");
 	});
+
+	it("resizes the panel by dragging its left border and preserves the width across toggle", async () => {
+		const frame = await bootPanel({ above: ["todos-line"], open: true, columns: 100 });
+		let lines = await frame.painted();
+		const initialBorderX = (lines[0] ?? "").indexOf("│");
+		expect(initialBorderX).toBe(100 - widgetPanelWidth(100));
+
+		// Drag left to column 50 -> panel width becomes 50 without triggering text copy.
+		dragHorizontal(frame, initialBorderX, 50, 2);
+		lines = await frame.painted();
+
+		expect(frame.state.width).toBe(50);
+		expect((lines[0] ?? "").indexOf("│")).toBe(50);
+		expect(frame.panelCopies).toEqual([]);
+		for (const line of terminalLines(frame)) expect(visibleWidth(line)).toBeLessThanOrEqual(100);
+
+		// Drag right from column 50 to column 76 -> panel width shrinks to 24.
+		dragHorizontal(frame, 50, 76, 2);
+		lines = await frame.painted();
+
+		expect(frame.state.width).toBe(24);
+		expect((lines[0] ?? "").indexOf("│")).toBe(76);
+
+		// Closing and reopening keeps the dragged width.
+		frame.toggle();
+		expect(frame.state.open).toBe(false);
+		frame.toggle();
+		expect(frame.state.open).toBe(true);
+		lines = await frame.painted();
+		expect((lines[0] ?? "").indexOf("│")).toBe(76);
+	});
+
+	it("clamps border drags to min and max bounds and clamps again if the terminal shrinks", async () => {
+		const frame = await bootPanel({ above: ["todos-line"], open: true, columns: 100 });
+		await frame.painted();
+		const defaultBorderX = 100 - widgetPanelWidth(100);
+
+		// Drag past the right edge -> clamped to WIDGET_PANEL_MIN_WIDTH.
+		dragHorizontal(frame, defaultBorderX, 99, 2);
+		let lines = await frame.painted();
+		expect(frame.state.width).toBe(WIDGET_PANEL_MIN_WIDTH);
+		expect((lines[0] ?? "").indexOf("│")).toBe(100 - WIDGET_PANEL_MIN_WIDTH);
+
+		// Drag past the left edge -> clamped to widgetPanelMaxWidth(100).
+		dragHorizontal(frame, 100 - WIDGET_PANEL_MIN_WIDTH, 0, 2);
+		lines = await frame.painted();
+		const max100 = widgetPanelMaxWidth(100);
+		expect(frame.state.width).toBe(max100);
+		expect((lines[0] ?? "").indexOf("│")).toBe(100 - max100);
+
+		// Narrowing the terminal clamps the rendered panel without overwriting state.width.
+		frame.terminal.resize(80, 24);
+		lines = await frame.painted();
+		const max80 = widgetPanelMaxWidth(80);
+		expect(frame.state.width).toBe(max100);
+		expect((lines[0] ?? "").indexOf("│")).toBe(80 - max80);
+		for (const line of terminalLines(frame)) expect(visibleWidth(line)).toBeLessThanOrEqual(80);
+	});
+
+	it("highlights the left border while hovered or dragging and resets width on double-click", async () => {
+		const frame = await bootPanel({ above: ["todos-line"], open: true, columns: 100 });
+		await frame.painted();
+		const defaultBorderX = 100 - widgetPanelWidth(100);
+
+		// Hovering the border thickens │ to ┃; moving off restores │.
+		sendMouse(frame, SGR_POINTER_MOVE, defaultBorderX, 2);
+		await frame.terminal.waitForRender();
+		expect(plainViewport(frame)[0]).toContain("┃");
+
+		sendMouse(frame, SGR_POINTER_MOVE, 9, 2);
+		await frame.terminal.waitForRender();
+		const afterLeave = plainViewport(frame)[0];
+		expect(afterLeave).toContain("│");
+		expect(afterLeave).not.toContain("┃");
+
+		// A single click without dragging highlights while pressed and leaves state.width undefined.
+		sendMouse(frame, SGR_LEFT_BUTTON, defaultBorderX, 2);
+		await frame.terminal.waitForRender();
+		expect(plainViewport(frame)[0]).toContain("┃");
+		sendMouse(frame, SGR_LEFT_BUTTON, defaultBorderX, 2, "release");
+		await frame.terminal.waitForRender();
+		expect(plainViewport(frame)[0]).toContain("│");
+		expect(frame.state.width).toBeUndefined();
+
+		// Drag to 50 cols, then double-click the new border to reset back to default.
+		dragHorizontal(frame, defaultBorderX, 50, 2);
+		await frame.painted();
+		expect(frame.state.width).toBe(50);
+
+		sendMouse(frame, SGR_LEFT_BUTTON, 50, 2);
+		sendMouse(frame, SGR_LEFT_BUTTON, 50, 2, "release");
+		sendMouse(frame, SGR_LEFT_BUTTON, 50, 2);
+		sendMouse(frame, SGR_LEFT_BUTTON, 50, 2, "release");
+		const lines = await frame.painted();
+		expect(frame.state.width).toBeUndefined();
+		expect((lines[0] ?? "").indexOf("│")).toBe(defaultBorderX);
+	});
+
+	it("selects full resized lines after widening and ignores border drags while non-interactive", async () => {
+		const wideLine = "0123456789abcdefghijklmnopqrstuvwxyz0123456789";
+		const frame = await bootPanel({ above: [wideLine], open: true, columns: 100 });
+		await frame.painted();
+
+		// Widen panel to 60 cols so the 46-char line sits on a single row.
+		dragHorizontal(frame, 100 - widgetPanelWidth(100), 40, 2);
+		const lines = await frame.painted();
+		expect(frame.state.width).toBe(60);
+
+		const row = lines.findIndex((line) => line.includes(wideLine));
+		expect(row).toBeGreaterThanOrEqual(0);
+		const startX = (lines[row] ?? "").indexOf(wideLine);
+		const endX = startX + wideLine.length - 1;
+		dragHorizontal(frame, startX, endX, row);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(frame.panelCopies).toEqual([wideLine]);
+
+		// While non-interactive, dragging the border does not resize the panel.
+		frame.setPanelInteractive(false);
+		dragHorizontal(frame, 40, 59, 2);
+		await frame.painted();
+		expect(frame.state.width).toBe(60);
+	});
 });
 
-function terminalLines(frame: Awaited<ReturnType<typeof bootPanel>>): string[] {
+const SGR_LEFT_BUTTON = 0;
+const SGR_LEFT_DRAG = 32;
+const SGR_POINTER_MOVE = 35;
+
+type PanelFrame = Awaited<ReturnType<typeof bootPanel>>;
+
+function sendMouse(
+	frame: PanelFrame,
+	button: number,
+	x: number,
+	y: number,
+	action: "press" | "release" = "press",
+): void {
+	const suffix = action === "release" ? "m" : "M";
+	frame.terminal.sendInput(`\x1b[<${button};${x + 1};${y + 1}${suffix}`);
+}
+
+function dragHorizontal(frame: PanelFrame, fromX: number, toX: number, y: number): void {
+	sendMouse(frame, SGR_LEFT_BUTTON, fromX, y);
+	sendMouse(frame, SGR_LEFT_DRAG, toX, y);
+	sendMouse(frame, SGR_LEFT_BUTTON, toX, y, "release");
+}
+
+function plainViewport(frame: PanelFrame): string[] {
+	return frame.terminal.getViewport().map((line) => stripAnsi(line).trimEnd());
+}
+
+function terminalLines(frame: PanelFrame): string[] {
 	return frame.terminal.getViewport();
 }
