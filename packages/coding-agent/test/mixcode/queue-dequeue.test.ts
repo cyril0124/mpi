@@ -18,7 +18,7 @@ describe("AgentSession queue dequeue/restore", () => {
 	beforeEach(async () => {
 		tempDir = join(tmpdir(), `pi-queue-dequeue-test-${Date.now()}`);
 		mkdirSync(tempDir, { recursive: true });
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-sonnet-4-6")!;
 		const agent = new Agent({
 			getApiKey: () => "test-key",
 			initialState: { model, systemPrompt: "Test", tools: [] },

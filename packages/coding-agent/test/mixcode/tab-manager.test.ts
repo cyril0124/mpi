@@ -11,7 +11,11 @@ function stubRuntime(name?: string): AgentSessionRuntime {
 	return {
 		cwd: "/tmp",
 		session: {
-			sessionManager: { getSessionName: () => name, getSessionDir: () => "/tmp" },
+			sessionManager: {
+				getSessionName: () => name,
+				getSessionDir: () => "/tmp",
+				getCustomSessionDir: () => "/tmp",
+			},
 			subscribe: () => () => {},
 		},
 	} as unknown as AgentSessionRuntime;

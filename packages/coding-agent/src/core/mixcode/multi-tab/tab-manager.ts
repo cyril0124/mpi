@@ -303,7 +303,7 @@ export class TabManager {
 		let sessionManager: SessionManager;
 		if (!hasPriorConversation) {
 			sessionManager = sourceManager.isPersisted()
-				? SessionManager.create(cwd, sourceManager.getSessionDir(), { parentSession: sourceFile })
+				? SessionManager.create(cwd, sourceManager.getCustomSessionDir(), { parentSession: sourceFile })
 				: SessionManager.inMemory(cwd);
 		} else {
 			if (sourceManager.isPersisted()) {
@@ -312,7 +312,8 @@ export class TabManager {
 						"This session has not been saved yet. Wait for the first assistant response before forking it.",
 					);
 				}
-				sessionManager = SessionManager.open(sourceFile, sourceManager.getSessionDir());
+				// Keep the cwd the tab runs in; it differs from the header's after "continue in current cwd".
+				sessionManager = SessionManager.open(sourceFile, sourceManager.getCustomSessionDir(), cwd);
 			} else {
 				const header = sourceManager.getHeader();
 				if (!header) throw new Error("Session is missing its header");
@@ -359,7 +360,8 @@ export class TabManager {
 				);
 			}
 			// A manager of its own, so branching rewrites the clone's file and not the source's.
-			sessionManager = SessionManager.open(sourceFile, sourceManager.getSessionDir());
+			// Keep the cwd the tab runs in; it differs from the header's after "continue in current cwd".
+			sessionManager = SessionManager.open(sourceFile, sourceManager.getCustomSessionDir(), cwd);
 		} else {
 			const header = sourceManager.getHeader();
 			if (!header) throw new Error("Session is missing its header");
@@ -430,7 +432,7 @@ export class TabManager {
 	): Promise<AgentTab> {
 		const active = this.getActive();
 		const cwd = options.workdir ?? active.runtime.cwd;
-		const sessionDir = active.runtime.session.sessionManager.getSessionDir();
+		const sessionDir = active.runtime.session.sessionManager.getCustomSessionDir();
 		const sessionManager = SessionManager.create(cwd, sessionDir, { id: options.sessionId });
 		const runtime = await createAgentSessionRuntime(this.createRuntime, {
 			cwd,
@@ -466,7 +468,7 @@ export class TabManager {
 		} = {},
 	): Promise<AgentTab> {
 		const active = this.getActive();
-		const sessionDir = active.runtime.session.sessionManager.getSessionDir();
+		const sessionDir = active.runtime.session.sessionManager.getCustomSessionDir();
 		const sessionManager = SessionManager.open(sessionPath, sessionDir, options.workdir);
 		// The runtime asserts this again with the session's own cwd as fallback, which is
 		// the directory that is missing. Assert first so a caller that catches the error

@@ -506,6 +506,48 @@ describe("/settings overlay", () => {
 		}
 	});
 
+	it("decodes Kitty CSI-u and modifyOtherKeys shifted characters in the filter and drops C1 controls", () => {
+		const panel = new SettingsPanel(
+			[
+				{ id: "a", label: "Auto-compact", currentValue: "true", values: ["true", "false"] },
+				{ id: "m", label: "Mermaid:Diagrams", currentValue: "true", values: ["true", "false"] },
+			],
+			{ onChange: () => {}, onCancel: () => {} },
+		);
+
+		panel.handleInput("\x1b[77;2u"); // Kitty CSI-u Shift+M -> "M"
+		panel.handleInput("\x1b[27;2;58~"); // modifyOtherKeys Shift+; -> ":"
+		panel.handleInput("\u0085"); // C1 control char (NEL) must be ignored
+		let rendered = plain(panel.render(80));
+		expect(rendered).toContain("filter: M:");
+		expect(rendered).toContain("Mermaid:Diagrams");
+		expect(rendered).not.toContain("Auto-compact");
+
+		panel.handleInput("\x1b[127;2u"); // Kitty Shift+Backspace
+		panel.handleInput("\x1b[27;2;127~"); // modifyOtherKeys Shift+Backspace
+		rendered = plain(panel.render(80));
+		expect(rendered).toContain("filter: type to filter");
+		expect(rendered).toContain("Auto-compact");
+	});
+
+	it("toggles with Kitty CSI-u Space on an empty filter and appends space when filtering", () => {
+		const changes: Array<[string, string]> = [];
+		const panel = new SettingsPanel(
+			[{ id: "a", label: "Auto compact", currentValue: "true", values: ["true", "false"] }],
+			{ onChange: (id, value) => changes.push([id, value]), onCancel: () => {} },
+		);
+
+		panel.handleInput("\x1b[32u"); // Kitty CSI-u Space on empty filter -> toggle
+		expect(changes).toEqual([["a", "false"]]);
+		expect(plain(panel.render(80))).toContain("filter: type to filter");
+
+		panel.handleInput("a");
+		panel.handleInput("\x1b[32u"); // Kitty CSI-u Space while filtering -> append space
+		panel.handleInput("c");
+		expect(changes).toEqual([["a", "false"]]);
+		expect(plain(panel.render(80))).toContain("filter: a c");
+	});
+
 	it("is shown with the app's own centred overlay options", () => {
 		let overlayOptions: unknown;
 		let shown: SettingsSelectorComponent | undefined;

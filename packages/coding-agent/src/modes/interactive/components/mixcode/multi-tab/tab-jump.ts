@@ -10,6 +10,7 @@
  */
 import {
 	type Component,
+	decodePrintableKey,
 	fuzzyFilter,
 	getKeybindings,
 	type TuiMouseEvent,
@@ -406,7 +407,12 @@ export class TabJumpComponent implements Component {
 		}
 		// Only printable input types into the query; every other control key is swallowed,
 		// because the composer behind the overlay must never see a key pressed here.
-		if (data.length > 0 && !/[\x00-\x1f\x7f]/.test(data)) this.setQuery(this.query + data);
+		const printable = decodePrintableKey(data);
+		if (printable !== undefined) {
+			this.setQuery(this.query + printable);
+			return;
+		}
+		if (data.length > 0 && !/[\x00-\x1f\x7f\u0080-\u009f]/.test(data)) this.setQuery(this.query + data);
 	}
 
 	/** Replace the query, keeping the highlight on the tab it was on while that tab survives. */

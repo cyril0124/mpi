@@ -11,6 +11,7 @@
  */
 import {
 	type Component,
+	decodePrintableKey,
 	fuzzyFilter,
 	getKeybindings,
 	type SettingItem,
@@ -433,11 +434,13 @@ export class SettingsPanelBody implements Component {
 			return;
 		}
 		const keybindings = getKeybindings();
+		const printable = decodePrintableKey(data);
+		const isSpace = data === " " || printable === " ";
 		if (keybindings.matches(data, "tui.select.up")) {
 			this.move(-1);
 		} else if (keybindings.matches(data, "tui.select.down")) {
 			this.move(1);
-		} else if (keybindings.matches(data, "tui.select.confirm") || (data === " " && this.filterQuery.length === 0)) {
+		} else if (keybindings.matches(data, "tui.select.confirm") || (isSpace && this.filterQuery.length === 0)) {
 			this.activate();
 		} else if (keybindings.matches(data, "tui.select.cancel")) {
 			// Escape clears a typed filter first and closes the panel only when it is empty.
@@ -447,7 +450,9 @@ export class SettingsPanelBody implements Component {
 			return;
 		} else if (keybindings.matches(data, "tui.editor.deleteCharBackward")) {
 			this.setFilter(this.filterQuery.slice(0, -1));
-		} else if (data.length > 0 && !/[\x00-\x1f\x7f]/.test(data)) {
+		} else if (printable !== undefined) {
+			this.setFilter(this.filterQuery + printable);
+		} else if (data.length > 0 && !/[\x00-\x1f\x7f\u0080-\u009f]/.test(data)) {
 			this.setFilter(this.filterQuery + data);
 		}
 	}

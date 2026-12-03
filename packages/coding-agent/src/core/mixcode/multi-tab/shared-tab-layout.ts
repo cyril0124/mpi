@@ -1,4 +1,5 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { getDefaultSessionDir } from "../../session-manager.ts";
 import {
 	forgetOpenTabs,
@@ -348,6 +349,7 @@ export class SharedTabLayout {
 		if (!file || existsSync(file)) return;
 		const header = sessionManager.getHeader();
 		if (!header) throw new Error(`Session has no header: ${sessionManager.getSessionId()}`);
+		mkdirSync(dirname(file), { recursive: true });
 		writeFileSync(
 			file,
 			`${[header, ...sessionManager.getEntries()].map((entry) => JSON.stringify(entry)).join("\n")}\n`,

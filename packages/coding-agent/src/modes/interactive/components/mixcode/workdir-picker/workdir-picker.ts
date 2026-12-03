@@ -9,7 +9,13 @@
  * badge in the dock is what answers the pointer.
  */
 import { basename, sep } from "node:path";
-import { type Component, getKeybindings, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import {
+	type Component,
+	decodePrintableKey,
+	getKeybindings,
+	truncateToWidth,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
 import { theme } from "../../../theme/theme.ts";
 import { primaryKeyGlyphText } from "../key-hints.ts";
 import { padLine, windowStart } from "../layout-text.ts";
@@ -156,7 +162,12 @@ export class WorkdirPickerComponent implements Component {
 		}
 		// A printable keystroke filters. Control characters are swallowed here, so the
 		// picker cannot fall through to the composer with them.
-		if (data.length > 0 && !/[\x00-\x1f\x7f]/.test(data)) this.setQuery(this.query + data);
+		const printable = decodePrintableKey(data);
+		if (printable !== undefined) {
+			this.setQuery(this.query + printable);
+			return;
+		}
+		if (data.length > 0 && !/[\x00-\x1f\x7f\u0080-\u009f]/.test(data)) this.setQuery(this.query + data);
 	}
 
 	/** The browsing directory's listing, read once per directory/visibility change. */
