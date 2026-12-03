@@ -14,13 +14,14 @@ Read [MIXCODE.md](../../../MIXCODE.md#upstream-sync) for the rules on which chan
 
 1. Read `UPSTREAM.json` for the current base tag and SHA. Take the target tag from the invocation.
 2. Run `git fetch upstream <tag>`. If the remote is missing, check `git remote -v` and add it with `git remote add upstream https://github.com/earendil-works/pi.git`.
-3. Read upstream `CHANGELOG.md` and compare the incoming diff with the entire fork diff from the base to the current `master`. Review older non-MixCode changes even when the incoming diff leaves their files untouched.
+3. Read upstream `CHANGELOG.md` and compare the incoming diff with the entire fork diff from `<base-commit>` (the `commit` SHA in `UPSTREAM.json`) to the current `master`. Start with overlapping files and core package changes (`packages/{ai,agent,coding-agent,tui}`), then inspect each overlapping file's diff. Review older non-MixCode changes even when the incoming diff leaves their files untouched.
 
    ```sh
-   git log <base>..<tag> --oneline
-   git diff --name-only <base>..<tag>
-   git diff --name-only <base>..master
-   git diff <base>..<tag> -- <file>
+   git rev-list --count <base-commit>..<tag>
+   comm -12 <(git diff --name-only <base-commit>..<tag> | sort) <(git diff --name-only <base-commit>..master | sort)
+   git diff --name-only <base-commit>..<tag> -- packages/ai packages/agent packages/coding-agent packages/tui scripts nix
+   git diff --name-only <base-commit>..master
+   git diff <base-commit>..<tag> -- <file>
    ```
 
 | Area | Paths | Review and conflict handling |
@@ -75,10 +76,10 @@ A request for release news alone authorizes only the preview.
    ### Removed
    ```
 
-4. Run `npm install --ignore-scripts` in the candidate checkout. Hydrate model data with the target tag's `nix/model-catalog.json` revision. Use the typed catalog URL from `nix/package.nix`, verify its SHA-256, and pass the JSON to `node packages/ai/scripts/hydrate-model-catalog.ts <catalog.json>`. Run `npm run build:offline`, then `npm run check` and `./test-all.sh`. Use the tag's generated TypeScript wrappers. If the pin is unavailable or fails verification, report the failure before choosing another input.
+4. In the candidate checkout, refresh lockfiles when dependencies changed (`npm install --package-lock-only --ignore-scripts` and `npm run install-lock:coding-agent`), then run `npm install --ignore-scripts`. Hydrate model data with the target tag's `nix/model-catalog.json` revision. Use the typed catalog URL from `nix/package.nix`, verify its SHA-256, and pass the JSON to `node packages/ai/scripts/hydrate-model-catalog.ts <catalog.json>`. Run `npm run build:offline`, then `npm run check` and `./test-all.sh`. Use the tag's generated TypeScript wrappers. If the pin is unavailable or fails verification, report the failure before choosing another input.
 5. Run the regression scenarios identified during preview. For session lifecycle changes, cover a run that finishes behind another tab and verify its recorded output on return. Fix failures caused by the merge. If a failure also reproduces on the target tag, report it before changing upstream code. Save the check and test logs and record the candidate commit and catalog revision.
-6. Stage only sync changes and commit with `git commit -m "feat: merge upstream pi <tag>"`. Review `git diff <tag> HEAD` against `MIXCODE.md`, including changes outside the incoming range. Verify both parents and exactly one line from `git log --first-parent --oneline <pre-merge-head>..HEAD`.
-7. For `run-verify`, complete **Independent verification** first. In the original checkout, fetch the candidate SHA locally if it is in a separate clone. Confirm `master` still points to `<pre-merge-head>` and fast-forward it with `git merge --ff-only --no-overwrite-ignore <candidate>`. Stop and report if Git refuses. Report the merge and verification results, then continue to **Optimizations**.
+6. Stage only sync changes and commit with `git commit -m "feat: merge upstream pi <tag>"`. Set `PI_ALLOW_LOCKFILE_CHANGE=1` when lockfiles changed so the pre-commit hook accepts them. Review `git diff <tag> HEAD` against `MIXCODE.md`, including changes outside the incoming range. Verify both parents and exactly one line from `git log --first-parent --oneline <pre-merge-head>..HEAD`.
+7. For `run-verify`, complete **Independent verification** first. In the original checkout, fetch the candidate SHA locally if it is in a separate clone. Confirm `master` still points to `<pre-merge-head>` and fast-forward it with `git merge --ff-only --no-overwrite-ignore <candidate>`. Stop and report if Git refuses. If `package-lock.json` changed in `<pre-merge-head>..HEAD`, smoke-test `env -u PI_PACKAGE_DIR bash run.sh --version` in the original checkout so local `node_modules` syncs and the launcher reports `<tag>`. Report the merge and verification results, then continue to **Optimizations**.
 
 ## 3. Independent verification
 

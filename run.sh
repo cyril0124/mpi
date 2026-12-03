@@ -5,13 +5,17 @@ repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 workdir="$(pwd)"
 cd "$repo_dir"
 
-# Repair partial installs as well as missing dependencies.
+# Repair partial installs and refresh node_modules after lockfile updates.
 # Probing tsgo is what TypeScript 7 retired: typescript@7 ships `tsc` only, so the probe failed
 # on every launch and reinstalled the whole workspace first.
+install_stamp="node_modules/.mixcode-install-stamp"
 if [ ! -x node_modules/.bin/tsc ] ||
   [ ! -f node_modules/typebox/build/index.mjs ] ||
-  [ ! -f node_modules/typebox/build/index.d.mts ]; then
+  [ ! -f node_modules/typebox/build/index.d.mts ] ||
+  { [ -f package-lock.json ] && [ package-lock.json -nt "$install_stamp" ]; }; then
   bun install --force --ignore-scripts --no-save
+  mkdir -p node_modules
+  touch "$install_stamp"
 fi
 
 export PATH="$repo_dir/node_modules/.bin:$PATH"

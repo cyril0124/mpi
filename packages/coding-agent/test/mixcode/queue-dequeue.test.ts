@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Agent } from "@earendil-works/pi-agent-core";
-import { getModel } from "@earendil-works/pi-ai/compat";
+import { type FauxProviderRegistration, registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgentSession } from "../../src/core/agent-session.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
@@ -14,11 +14,13 @@ import { createTestResourceLoader } from "../utilities.ts";
 describe("AgentSession queue dequeue/restore", () => {
 	let session: AgentSession;
 	let tempDir: string;
+	let fauxProvider: FauxProviderRegistration;
 
 	beforeEach(async () => {
 		tempDir = join(tmpdir(), `pi-queue-dequeue-test-${Date.now()}`);
 		mkdirSync(tempDir, { recursive: true });
-		const model = getModel("anthropic", "claude-sonnet-4-6")!;
+		fauxProvider = registerFauxProvider();
+		const model = fauxProvider.getModel();
 		const agent = new Agent({
 			getApiKey: () => "test-key",
 			initialState: { model, systemPrompt: "Test", tools: [] },
@@ -44,6 +46,7 @@ describe("AgentSession queue dequeue/restore", () => {
 
 	afterEach(() => {
 		session.dispose();
+		fauxProvider.unregister();
 		if (tempDir && existsSync(tempDir)) {
 			rmSync(tempDir, { recursive: true });
 		}
