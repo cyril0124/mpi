@@ -269,7 +269,9 @@ The layout appears in full before any of it is built: the tab bar gives every pe
 straight away, and Home (the visible surface) lists every persisted tab as a card, each carrying its
 spinner and the phase its tab is in. The tabs are then built one at a time, in the recorded order, so
 one session is in memory at a time and the session that opens is MixCode Home — with the tab that was
-focused last selected in the roster, not opened.
+focused last selected in the roster, not opened. During restore, `tab` and `shift+tab` skip tabs
+whose sessions are still being built. If you open a tab during restore, it stays focused as the
+remaining tabs finish loading.
 
 A tab whose extension opens a dialog from its `session_start` handler parks there rather than
 finishing, and the queue moves on to the next tab instead of waiting for the answer. The parked tab

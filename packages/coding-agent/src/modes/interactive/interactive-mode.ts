@@ -2250,6 +2250,16 @@ export class InteractiveMode {
 		// race the loader into opening a tab it is about to open itself. publish() is a
 		// no-op before start(), so persistOpenTabs() calls during the restore are ignored.
 		this.tabs.start();
+		// Shared layout startup can restore an unread badge cleared by a switch during loading.
+		const mountedId = this.activeTabIdForUi;
+		if (
+			!this.homeSelection.active &&
+			mountedId &&
+			mountedId !== startupTabId &&
+			this.tabManager?.get(mountedId)?.unread
+		) {
+			this.tabManager.activate(mountedId);
+		}
 
 		// Startup keeps the fork's restored tab focus; Home is reached with `left`, the tab
 		// cycle, or the home chip.
@@ -3608,8 +3618,11 @@ export class InteractiveMode {
 	private cycleTab(delta: number): void {
 		const manager = this.tabManager;
 		if (!manager) return;
-		const currentId = this.homeSelection.active ? HOME_TAB_ID : manager.getActive().id;
-		const nextId = nextTabId(currentId, this.homeRoster(), delta);
+		const currentId = this.homeSelection.active ? HOME_TAB_ID : (this.activeTabIdForUi ?? manager.getActive().id);
+		// Skip placeholder rows whose runtimes have not been built yet during startup restore,
+		// so Tab/Shift+Tab keeps cycling among Home and already-loaded tabs instead of stalling.
+		const liveRoster = this.homeRoster().filter((entry) => entry.tab !== undefined);
+		const nextId = nextTabId(currentId, liveRoster, delta);
 		if (nextId === currentId) return;
 		if (nextId === HOME_TAB_ID) {
 			void this.activateHome();
@@ -3707,11 +3720,13 @@ export class InteractiveMode {
 		// startup restore moves the focus without switching the UI, so the two can
 		// disagree and skipping the switch would leave the previous transcript up.
 		if (tab.id === this.activeTabIdForUi) {
+			if (current.id !== tab.id) manager.activate(tab.id);
 			// Home cleared the composer and parked the tab's input listeners. The mounted
 			// tab skips the full switch that would restore both.
 			if (leavingHome) {
 				this.setEditorText(tab.draftInput);
 				this.attachExtensionTerminalInputListeners(tab.id);
+				InteractiveMode.handoverFor(this).mountPendingTabChrome(tab);
 			}
 			// The bound tab is already the one to focus, so nothing is rebuilt and the
 			// render path that seeds the composer history does not run; seed it here.
@@ -3731,8 +3746,13 @@ export class InteractiveMode {
 		// Home's composer is ephemeral: never store its text as a tab draft, and a command Home
 		// dispatched keeps its own text there until it returns. The manager's focus can already
 		// be `tab` while another tab's UI is mounted, so only save when the tab being left is a
-		// different one.
-		if (!leavingHome && InteractiveMode.commandsFor(this).homeCommandDepth === 0 && current.id !== tab.id) {
+		// different one that actually owns the mounted composer.
+		if (
+			!leavingHome &&
+			InteractiveMode.commandsFor(this).homeCommandDepth === 0 &&
+			current.id !== tab.id &&
+			(this.activeTabIdForUi === undefined || current.id === this.activeTabIdForUi)
+		) {
 			manager.setDraft(current.id, this.editorText());
 		}
 		const active = manager.activate(tab.id);
@@ -4703,8 +4723,8 @@ export class InteractiveMode {
 					// that same id, so the shared set keeps one id per tab rather than gaining a
 					// second one the next start would restore as another tab.
 					const tab = sessionPath
-						? await manager.openSessionTab(sessionPath, { title, workdir, id: sessionId })
-						: await manager.createTab({ title, workdir, id: sessionId, sessionId });
+						? await manager.openSessionTab(sessionPath, { title, workdir, id: sessionId, focus: false })
+						: await manager.createTab({ title, workdir, id: sessionId, sessionId, focus: false });
 					if (tabMeta?.color) manager.setColor(tab.id, tabMeta.color);
 					restoredTabs.push({
 						id: tab.id,
@@ -4786,13 +4806,19 @@ export class InteractiveMode {
 			// A startup session outside the layout is the transient tab the restore replaces.
 			if (!startupInLayout && manager.size > 1) await manager.closeTab(initialId);
 			this.applyRestoredTabTitles(manager, restoredTabs);
-			// Home stays the surface: the persisted tab becomes the manager's focus and
-			// the selected roster row, not the open transcript.
-			const active = restoredTabs.find((item) => item.id === activeSessionId)?.id;
-			const target = active ?? manager.list()[0]?.id ?? manager.getActive().id;
-			manager.activate(target);
-			syncHomeSelectionToTab(this.homeSelection, this.homeRoster(), target);
-			for (const item of restoredTabs) manager.setUnread(item.id, item.unread);
+
+			const mountedId = this.homeSelection.active ? undefined : this.activeTabIdForUi;
+			const mountedTab = mountedId ? manager.get(mountedId) : undefined;
+			if (mountedTab) {
+				if (manager.getActive() !== mountedTab) manager.activate(mountedTab.id);
+			} else {
+				const target = restoredTabs.find((item) => item.id === activeSessionId)?.id ?? manager.list()[0]!.id;
+				manager.activate(target);
+				syncHomeSelectionToTab(this.homeSelection, this.homeRoster(), target);
+			}
+			for (const item of restoredTabs) {
+				if (item.id !== mountedTab?.id) manager.setUnread(item.id, item.unread);
+			}
 			// Publish the layout now: sessions created during the restore have new
 			// ids, and the next start must read those instead of the old ones.
 			this.tabsRestoreAttempted = true;

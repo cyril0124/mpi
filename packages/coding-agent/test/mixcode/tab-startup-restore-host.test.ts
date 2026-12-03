@@ -487,4 +487,148 @@ describe("InteractiveMode startup restore contract", () => {
 			await host.dispose();
 		}
 	});
+
+	test("switching to a restored tab during startup loading keeps focus, clears its unread badge, and keeps Tab/Shift+Tab working", async () => {
+		const host = await createStartupHost();
+		const bindA = deferred();
+		const createB = deferred();
+		const a = randomUUID();
+		const b = randomUUID();
+		const c = randomUUID();
+		let initialization: Promise<void> | undefined;
+		try {
+			host.saveSession(a);
+			host.saveSession(b);
+			host.saveSession(c);
+			tabState.writeOpenTabs(host.workdir, [a, b, c], b);
+			tabState.saveTabMeta(host.workdir, [
+				{ sessionId: a, title: "Alpha", unread: true },
+				{ sessionId: b, title: "Beta", unread: false },
+				{ sessionId: c, title: "Gamma", unread: true },
+			]);
+			host.bindActions.set(a, async () => {
+				await bindA.promise;
+			});
+			host.createGates.set(b, createB.promise);
+
+			const cycleTab = Reflect.get(host.mode, "cycleTab").bind(host.mode) as (delta: number) => void;
+			const homeSelection = Reflect.get(host.mode, "homeSelection") as { active: boolean };
+			const activeTabIdForUi = (): string | undefined => Reflect.get(host.mode, "activeTabIdForUi");
+			const flushSwitchQueue = (): Promise<void> =>
+				(Reflect.get(host.mode, "enqueueTabSwitch") as (run: () => Promise<void>) => Promise<void>).call(
+					host.mode,
+					async () => {},
+				);
+
+			initialization = host.mode.init();
+			await vi.waitFor(() => expect(host.trace).toContain(`bind:${a}`));
+			expect(homeSelection.active).toBe(true);
+
+			// Tab from Home enters the already-built Alpha tab while Beta and Gamma are still unloaded.
+			cycleTab(1);
+			await flushSwitchQueue();
+			expect(homeSelection.active).toBe(false);
+			expect(activeTabIdForUi()).toBe(a);
+			expect(host.manager.getActive().id).toBe(a);
+
+			// Pressing Tab again while Beta is still unloaded cycles cleanly back to Home instead of dead-ending.
+			cycleTab(1);
+			await flushSwitchQueue();
+			expect(homeSelection.active).toBe(true);
+
+			// Return to Alpha and stay on it while the remaining tabs finish restoring.
+			cycleTab(1);
+			await flushSwitchQueue();
+			expect(homeSelection.active).toBe(false);
+			expect(activeTabIdForUi()).toBe(a);
+			expect(host.manager.getActive().id).toBe(a);
+
+			bindA.resolve();
+			createB.resolve();
+			await initialization;
+
+			// Restore completion must not hijack manager focus to Beta or re-mark the viewed Alpha tab unread.
+			expect(homeSelection.active).toBe(false);
+			expect(activeTabIdForUi()).toBe(a);
+			expect(host.manager.getActive().id).toBe(a);
+			expect(host.manager.get(a)?.unread).toBe(false);
+			expect(host.manager.get(c)?.unread).toBe(true);
+
+			// Shift+Tab from Alpha returns to Home cleanly instead of deadlocking.
+			cycleTab(-1);
+			await flushSwitchQueue();
+			expect(homeSelection.active).toBe(true);
+
+			// Forward cycling reaches Alpha and Beta in order with manager focus and mounted UI in sync.
+			cycleTab(1);
+			await flushSwitchQueue();
+			expect(activeTabIdForUi()).toBe(a);
+			expect(host.manager.getActive().id).toBe(a);
+			cycleTab(1);
+			await flushSwitchQueue();
+			expect(activeTabIdForUi()).toBe(b);
+			expect(host.manager.getActive().id).toBe(b);
+		} finally {
+			bindA.resolve();
+			createB.resolve();
+			await initialization;
+			await host.dispose();
+		}
+	});
+
+	test("returning from Home to an already-mounted tab syncs manager focus after restore moved it behind Home", async () => {
+		const host = await createStartupHost();
+		const bindA = deferred();
+		const a = randomUUID();
+		const b = randomUUID();
+		let initialization: Promise<void> | undefined;
+		try {
+			host.saveSession(a);
+			host.saveSession(b);
+			tabState.writeOpenTabs(host.workdir, [a, b], b);
+			host.bindActions.set(a, async () => {
+				await bindA.promise;
+			});
+
+			const cycleTab = Reflect.get(host.mode, "cycleTab").bind(host.mode) as (delta: number) => void;
+			const homeSelection = Reflect.get(host.mode, "homeSelection") as { active: boolean };
+			const activeTabIdForUi = (): string | undefined => Reflect.get(host.mode, "activeTabIdForUi");
+			const flushSwitchQueue = (): Promise<void> =>
+				(Reflect.get(host.mode, "enqueueTabSwitch") as (run: () => Promise<void>) => Promise<void>).call(
+					host.mode,
+					async () => {},
+				);
+
+			initialization = host.mode.init();
+			await vi.waitFor(() => expect(host.trace).toContain(`bind:${a}`));
+
+			// Visit Alpha while it is still binding, then return to Home before restore finishes.
+			await host.activate(host.manager.get(a)!);
+			expect(activeTabIdForUi()).toBe(a);
+			await host.activateHome();
+			expect(homeSelection.active).toBe(true);
+
+			bindA.resolve();
+			await initialization;
+
+			// Restore finished on Home with Beta selected in manager while Alpha remained the mounted UI tab.
+			expect(homeSelection.active).toBe(true);
+			expect(host.manager.getActive().id).toBe(b);
+
+			// Activating Alpha from Home must sync manager focus to Alpha as well.
+			await host.activate(host.manager.get(a)!);
+			expect(homeSelection.active).toBe(false);
+			expect(activeTabIdForUi()).toBe(a);
+			expect(host.manager.getActive().id).toBe(a);
+
+			// Shift+Tab from Alpha must return cleanly to Home.
+			cycleTab(-1);
+			await flushSwitchQueue();
+			expect(homeSelection.active).toBe(true);
+		} finally {
+			bindA.resolve();
+			await initialization;
+			await host.dispose();
+		}
+	});
 });

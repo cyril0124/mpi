@@ -426,7 +426,7 @@ export class TabManager {
 	 * that the next start would restore as an extra tab.
 	 */
 	async createTab(
-		options: { title?: string; workdir?: string; id?: string; sessionId?: string } = {},
+		options: { title?: string; workdir?: string; id?: string; sessionId?: string; focus?: boolean } = {},
 	): Promise<AgentTab> {
 		const active = this.getActive();
 		const cwd = options.workdir ?? active.runtime.cwd;
@@ -440,9 +440,11 @@ export class TabManager {
 		});
 		const title = this.resolveTabTitle(options.title);
 		const tab = this.attachTab(title, runtime, options.id);
-		const previous = this.getActive();
-		this.setActive(tab);
-		this.transferZenMode(previous, tab);
+		if (options.focus !== false) {
+			const previous = this.getActive();
+			this.setActive(tab);
+			this.transferZenMode(previous, tab);
+		}
 		this.notifyLayoutChanged();
 		this.onTabsChanged();
 		return tab;
@@ -459,6 +461,7 @@ export class TabManager {
 			title?: string;
 			workdir?: string;
 			id?: string;
+			focus?: boolean;
 			projectTrustContextFactory?: (cwd: string) => ProjectTrustContext;
 		} = {},
 	): Promise<AgentTab> {
@@ -478,9 +481,11 @@ export class TabManager {
 		});
 		const title = this.resolveTabTitle(options.title);
 		const tab = this.attachTab(title, runtime, options.id);
-		const previous = this.getActive();
-		this.setActive(tab);
-		this.transferZenMode(previous, tab);
+		if (options.focus !== false) {
+			const previous = this.getActive();
+			this.setActive(tab);
+			this.transferZenMode(previous, tab);
+		}
 		this.notifyLayoutChanged();
 		this.onTabsChanged();
 		return tab;

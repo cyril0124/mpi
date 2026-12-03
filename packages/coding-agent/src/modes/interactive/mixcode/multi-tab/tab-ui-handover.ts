@@ -388,7 +388,7 @@ export class TabUiHandover {
 	/** Mount a finished bind on its mounted tab; defer background resources until its next switch. */
 	mountBoundTabChrome(tab: AgentTab): void {
 		const { runtime, extensions, view } = this.ports;
-		if (extensions.controller.activeTabIdForUi !== tab.id) {
+		if (view.homeActive || extensions.controller.activeTabIdForUi !== tab.id) {
 			this.pendingResourceBlocks.add(tab.id);
 			return;
 		}
@@ -399,6 +399,12 @@ export class TabUiHandover {
 		extensions.showResources();
 		extensions.controller.focusTabInteractions(tab.id);
 		view.ui.requestRender();
+	}
+
+	/** Complete a bind mount that finished while Home covered this already-mounted tab. */
+	mountPendingTabChrome(tab: AgentTab): void {
+		if (!this.pendingResourceBlocks.delete(tab.id)) return;
+		this.mountBoundTabChrome(tab);
 	}
 
 	/** Remember the row the mounted tab is showing so its next visit resumes there. */
