@@ -199,6 +199,20 @@ export {
 	isHomeCommandInput,
 	type RestoringTabEntry,
 } from "./home/home-controller.ts";
+export {
+	bashAlreadyRunningWarning,
+	interruptArmMessage,
+	isConversationMessage,
+	isUserMessageBlock,
+	type MixcodeInteractiveModeOptions,
+	QUEUE_EDIT_ARM_WINDOW_MS,
+	QUIT_CONFIRM_WIDTH,
+	queueEditArmMessage,
+	runInTabConsole,
+	SINGLE_SESSION_TAB_ID,
+	TAB_BAR_MAX_ROWS_SHARE,
+	type TranscriptBlocksCache,
+} from "./interactive-helpers.ts";
 export { responseModelNoticeText } from "./model-mismatch/notice.ts";
 export { rememberTabPrompt } from "./multi-tab/prompt-history.ts";
 export { TabController } from "./multi-tab/tab-controller.ts";

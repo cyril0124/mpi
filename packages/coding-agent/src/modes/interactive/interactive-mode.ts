@@ -73,11 +73,7 @@ import {
 	parseSkillBlock,
 	resolveTreeNavigationTarget,
 } from "../../core/agent-session.ts";
-import {
-	type AgentSessionRuntime,
-	type CreateAgentSessionRuntimeFactory,
-	SessionImportFileNotFoundError,
-} from "../../core/agent-session-runtime.ts";
+import { type AgentSessionRuntime, SessionImportFileNotFoundError } from "../../core/agent-session-runtime.ts";
 import type { AgentSessionRuntimeDiagnostic } from "../../core/agent-session-services.ts";
 import {
 	CACHE_TTL_MS,
@@ -205,6 +201,7 @@ import {
 	activeToast,
 	adjustHomeSelectionAfterClose,
 	type BatchCommandHost,
+	bashAlreadyRunningWarning,
 	bindActiveTabShimmerRedraw,
 	bindRuntimeCallbacksImpl,
 	bindTabLoadingRedraw,
@@ -261,9 +258,12 @@ import {
 	InlineWidgetsComponent,
 	type InlineWidgetTabState,
 	type InputMetaData,
+	interruptArmMessage,
 	isContextLimitActive,
+	isConversationMessage,
 	isHomeCommandInput,
 	isProjectSkillsOnlyEnabled,
+	isUserMessageBlock,
 	isWorkingStatus,
 	type LoadRestoredTabsOptions,
 	listTrash,
@@ -271,6 +271,7 @@ import {
 	type MetaAction,
 	type MixCodeSettings,
 	MixcodeDockFooter,
+	type MixcodeInteractiveModeOptions,
 	MixcodePromptEditor,
 	mixcodeSettingsFilePath,
 	nextTabId,
@@ -279,12 +280,14 @@ import {
 	parseFollowUpArgs,
 	pauseFollowUps,
 	popQueuedMessage,
-	primaryKeyGlyphText,
+	QUEUE_EDIT_ARM_WINDOW_MS,
+	QUIT_CONFIRM_WIDTH,
 	type QueueKind,
 	QueuePreviewComponent,
 	type QueuePreviewData,
 	type QueuePreviewHints,
 	QuitConfirmComponent,
+	queueEditArmMessage,
 	type RestoringTabEntry,
 	type ResumeTabHost,
 	type RuntimeCallbackHost,
@@ -299,15 +302,17 @@ import {
 	resumeFollowUps,
 	retractableUserMessage,
 	runBatchCommand,
+	runInTabConsole,
 	runStartupBatchScript,
-	runWithConsoleTab,
 	SETTINGS_PANEL_HEIGHT_PERCENT,
 	SETTINGS_PANEL_WIDTH_PERCENT,
 	type SessionActionHost,
 	type SharedTabLayout,
+	SINGLE_SESSION_TAB_ID,
 	splitCompactArguments,
 	submitFollowUps,
 	syncFollowUpPreview,
+	TAB_BAR_MAX_ROWS_SHARE,
 	type TabArgumentOption,
 	TabBar,
 	type TabBarItem,
@@ -324,6 +329,7 @@ import {
 	type TabUiHandoverPorts,
 	type ToastHost,
 	type ToastType,
+	type TranscriptBlocksCache,
 	TurnController,
 	tabBusyReason,
 	trashDir,
@@ -519,10 +525,6 @@ function quoteIfNeeded(value: string): string {
 	return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-function isConversationMessage(message: AgentMessage): boolean {
-	return message.role === "user" || message.role === "assistant" || message.role === "toolResult";
-}
-
 /** Arguments that open the session in a new process, or undefined while the session has no file to open. */
 function getResumeArgs(sessionManager: SessionManager): string[] | undefined {
 	if (!sessionManager.isPersisted()) return undefined;
@@ -589,7 +591,7 @@ const RADIUS_LOGIN_INTRO = "Radius is a service crafted for Pi by the builders o
 /**
  * Options for InteractiveMode initialization.
  */
-export interface InteractiveModeOptions {
+export interface InteractiveModeOptions extends MixcodeInteractiveModeOptions {
 	/** Providers that were migrated to auth.json (shows warning) */
 	migratedProviders?: string[];
 	/** Diagnostics collected before the interactive TUI was initialized. */
@@ -600,8 +602,6 @@ export interface InteractiveModeOptions {
 	autoTrustOnReloadCwd?: string;
 	/** Initial message to send on startup (can include @file content) */
 	initialMessage?: string;
-	/** Batch script to execute after the TUI is initialized. */
-	initialBatch?: { script: string; args: string[] };
 	/** Images to attach to the initial message */
 	initialImages?: ImageContent[];
 	/** Additional messages to send after the initial message */
@@ -621,74 +621,6 @@ export interface InteractiveModeOptions {
 	programResumeToken?: string;
 	/** Restriction and resource flags as typed (`Args.resumeFlags`), repeated in the OSC 7577 resume command. */
 	programResumeFlags?: readonly string[];
-	/**
-	 * Factory used to create additional agent runtimes for multi-tab sessions.
-	 * When omitted the instance stays single-session (one tab, no tab bar).
-	 */
-	createRuntime?: CreateAgentSessionRuntimeFactory;
-}
-
-/** Fixed width of the quit dialog: one sentence and two buttons. */
-const QUIT_CONFIRM_WIDTH = 72;
-
-/**
- * Share of the terminal rows the tab bar may take before its chips collapse into
- * the overflow counts; the bar must not push the transcript off the screen.
- */
-const TAB_BAR_MAX_ROWS_SHARE = 0.1;
-
-// The command list the editor's autocomplete and the command palette share lives in
-// `./mixcode/command-list.ts`, next to the palette that also reads it.
-
-/**
- * Run agent work inside the console scope of the tab that owns it, so the lines the
- * work emits carry that tab's title in `/console-history`. A single-session instance
- * without a tab manager, and a harness driving one method on a hand-built `this`,
- * pass no tab and the work runs unwrapped.
- */
-function runInTabConsole<T>(tab: AgentTab | undefined, fn: () => Promise<T>): Promise<T> {
-	return tab ? runWithConsoleTab(tab.title, fn) : fn();
-}
-
-/** Tab id the inline widget state uses when the session runs without a tab manager. */
-const SINGLE_SESSION_TAB_ID = "session";
-
-/** How long the s/f queue-edit choice stays armed after the dequeue key. */
-const QUEUE_EDIT_ARM_WINDOW_MS = 1000;
-
-function bashAlreadyRunningWarning(): string {
-	return `A bash command is already running. Press ${keyText("app.interrupt")} to cancel it first.`;
-}
-
-/** Prompt for the armed interrupt confirm, naming the key the binding currently carries. */
-function interruptArmMessage(): string {
-	return `${keyDisplayText("app.interrupt")} again: stop`;
-}
-
-/** Prompt for the armed queue-edit choice, naming the keys the bindings currently carry. */
-function queueEditArmMessage(): string {
-	const steer = primaryKeyGlyphText("app.queueEdit.steer");
-	const followUp = primaryKeyGlyphText("app.queueEdit.followUp");
-	const cancel = primaryKeyGlyphText("app.queueEdit.cancel");
-	return `${steer}: Steer · ${followUp}: Follow-up · ${cancel}: cancel`;
-}
-
-/**
- * True for the transcript blocks that render a user message. The alternate
- * screen's own prompt jump matches OSC 133 markers, which assistant replies
- * carry too; the block's type is the only place that tells a user message apart.
- */
-function isUserMessageBlock(block: Component): block is UserMessageComponent {
-	return block instanceof UserMessageComponent;
-}
-
-/** Flattened blocks for the windowed transcript, with the child lists they were built from. */
-interface TranscriptBlocksCache {
-	documentChildren: readonly Component[];
-	chatChildren: readonly Component[];
-	documentLength: number;
-	chatLength: number;
-	blocks: Component[];
 }
 
 interface ExtensionChangelogUpdate {
@@ -748,60 +680,14 @@ function getDroppedReasoning(message: AssistantMessage): DroppedReasoning | unde
 }
 
 export class InteractiveMode {
-	private extensionUiController: ExtensionUiController | undefined;
-
-	private tabHandover: TabUiHandover | undefined;
-
 	private runtimeHost: AgentSessionRuntime;
-	private tabManager: TabManager | undefined;
-	private readonly tabs: TabController;
-	private tabBarContainer: Container | undefined;
-	/** MixCode Home selection and filter; `active` means Home is the rendered surface. */
-	private readonly homeSelection = createHomeSelection();
-	/** Extension packages the startup check found outdated; Home lists them above the roster. */
-	private packageUpdates: string[] = [];
-	private homeView: HomeView | undefined;
-	private homeController: HomeController | undefined;
-	private tabRestoreController: TabRestoreController | undefined;
-	/** Last context reading, reused until the active session's messages or model change. */
-	private contextUsageCache:
-		| {
-				session: AgentSession;
-				source: readonly AgentMessage[];
-				length: number;
-				model: AgentSession["state"]["model"];
-				value: ContextUsage | undefined;
-		  }
-		| undefined;
-	/** Stopper for the interval that repaints the active tab's title shimmer. */
-	private stopTabShimmerRedraw: (() => void) | undefined;
-	/** Stopper for the interval that animates the working indicators drawn outside the editor. */
-	private stopWorkingIndicatorRedraw: (() => void) | undefined;
-	/** Stopper for the interval that repaints a loading chip's spinner. */
-	private stopTabLoadingRedraw: (() => void) | undefined;
-	/** Workdir that scopes the persisted open-tab layout. */
-	private readonly tabsWorkdir: string;
-	/** Vim-mode state used when no tab manager exists (single-session fallback). */
-	private fallbackVimState: VimTabState | undefined;
-	private overlayPickerController: OverlayPickerController | undefined;
-	private workdirController: WorkdirController | undefined;
-
-	/** Set once the startup restore has been attempted; gates layout persistence. */
-	private tabsRestoreAttempted = false;
-	/** Shared tab layout: owns delta-aware publishing and peer sync. */
-	private sharedTabLayout: SharedTabLayout | undefined;
-	/** Messages the shared layout already reported, so a repeating sync failure warns once. */
-	private readonly sharedLayoutErrorShown = new Set<string>();
 	private renderer: TuiMainScreen | TuiAltScreen;
 	private ui: TUI;
 	private mainScreenRenderState: TuiMainScreenRenderState | undefined;
 	private loadedResourcesContainer: Container;
 	private chatContainer: Container;
 	private documentContainer: Container;
-	/** Fullscreen transcript: renders only the visible blocks of the chat. */
-	private windowedTranscript: WindowedTranscript;
 	private transcriptScrollView: TuiLayouts.ScrollView | undefined;
-	private transcriptBlocksCache: TranscriptBlocksCache | undefined;
 	private fullscreenLayoutRoot: Component | undefined;
 	private pendingMessagesContainer: Container;
 	private statusContainer: Container;
@@ -834,10 +720,6 @@ export class InteractiveMode {
 	private lastSigintTime = 0;
 	private lastEscapeTime = 0;
 	private changelogMarkdown: string | undefined = undefined;
-	/** Console notice panel: the box bridged console lines are painted into. */
-	private consoleNotice:
-		| { component: ConsoleNotice; handle: OverlayHandle; unsubscribe: () => void; width: number }
-		| undefined;
 	private extensionChangelogUpdates: ExtensionChangelogUpdate[] = [];
 	private startupNoticesShown = false;
 	/** Last cache-warming notice, extended in place while it is the last chat line. */
@@ -848,8 +730,6 @@ export class InteractiveMode {
 	private lastStatusSpacer: Spacer | undefined = undefined;
 	private lastStatusText: Text | undefined = undefined;
 	private lastStatusMessage = "";
-	private compactionHistorySpacer: Spacer | undefined = undefined;
-	private compactionHistoryText: Text | undefined = undefined;
 	private managedToolStatusStarted = false;
 
 	// Streaming message tracking
@@ -881,10 +761,89 @@ export class InteractiveMode {
 	// Track if editor is in bash mode (text starts with !)
 	private isBashMode = false;
 
+	// Shutdown state
+	private shutdownRequested = false;
+
+	/** Reports working, blocked, done, and error states to terminals that support OSC 7501. */
+	private readonly programStatus = new ProgramStatusReporter(
+		() => this.ui.terminal,
+		() => this.sessionManager.getSessionName(),
+	);
+
+	/** Reports how to resume the session to terminals that support OSC 7577. Undefined without a token. */
+	private programResume: ProgramResumeReporter | undefined;
+
+	/** The `/bug` hint is shown at most once per session so error output stays readable. */
+	private bugReportHintShown = false;
+	private installChangeWarningShown = false;
+
+	// Header container that holds the built-in or custom header
+	private headerContainer: Container;
+
+	// Built-in header (logo + keybinding hints + changelog)
+	private builtInHeader: Component | undefined = undefined;
+	private options: InteractiveModeOptions;
+	private readonly onRightClickPaste = (): void => {
+		void this.handleRightClickPaste();
+	};
+	private autoTrustOnReloadCwd: string | undefined;
+	private themeController: InteractiveThemeController;
+
+	// MixCode state and controllers
+	private extensionUiController: ExtensionUiController | undefined;
+	private tabHandover: TabUiHandover | undefined;
+	private turnController: TurnController | undefined;
+	private forkCommands: ForkCommands | undefined;
+	private homeController: HomeController | undefined;
+	private tabRestoreController: TabRestoreController | undefined;
+	private overlayPickerController: OverlayPickerController | undefined;
+	private workdirController: WorkdirController | undefined;
+	private tabManager: TabManager | undefined;
+	private readonly tabs: TabController;
+	private tabBarContainer: Container | undefined;
+	/** MixCode Home selection and filter; `active` means Home is the rendered surface. */
+	private readonly homeSelection = createHomeSelection();
+	/** Extension packages the startup check found outdated; Home lists them above the roster. */
+	private packageUpdates: string[] = [];
+	private homeView: HomeView | undefined;
+	/** Last context reading, reused until the active session's messages or model change. */
+	private contextUsageCache:
+		| {
+				session: AgentSession;
+				source: readonly AgentMessage[];
+				length: number;
+				model: AgentSession["state"]["model"];
+				value: ContextUsage | undefined;
+		  }
+		| undefined;
+	/** Stopper for the interval that repaints the active tab's title shimmer. */
+	private stopTabShimmerRedraw: (() => void) | undefined;
+	/** Stopper for the interval that animates the working indicators drawn outside the editor. */
+	private stopWorkingIndicatorRedraw: (() => void) | undefined;
+	/** Stopper for the interval that repaints a loading chip's spinner. */
+	private stopTabLoadingRedraw: (() => void) | undefined;
+	/** Workdir that scopes the persisted open-tab layout. */
+	private readonly tabsWorkdir: string;
+	/** Vim-mode state used when no tab manager exists (single-session fallback). */
+	private fallbackVimState: VimTabState | undefined;
+	/** Set once the startup restore has been attempted; gates layout persistence. */
+	private tabsRestoreAttempted = false;
+	/** Shared tab layout: owns delta-aware publishing and peer sync. */
+	private sharedTabLayout: SharedTabLayout | undefined;
+	/** Messages the shared layout already reported, so a repeating sync failure warns once. */
+	private readonly sharedLayoutErrorShown = new Set<string>();
+	/** Fullscreen transcript: renders only the visible blocks of the chat. */
+	private windowedTranscript: WindowedTranscript;
+	private transcriptBlocksCache: TranscriptBlocksCache | undefined;
+	/** Console notice panel: the box bridged console lines are painted into. */
+	private consoleNotice:
+		| { component: ConsoleNotice; handle: OverlayHandle; unsubscribe: () => void; width: number }
+		| undefined;
+	private compactionHistorySpacer: Spacer | undefined = undefined;
+	private compactionHistoryText: Text | undefined = undefined;
 	// Track pending bash components (shown in pending area, moved to chat on submit), one list per
 	// tab: the pending area belongs to the tab that parked the component.
 	private readonly pendingBashComponents = new Map<string, BashExecutionComponent[]>();
-
 	/** Parked compaction messages, one queue per tab. */
 	private readonly compactionQueues = new Map<string, CompactionQueuedMessage[]>();
 	/** Follow-up rounds and steer/follow-up queue bookkeeping (see core/mixcode/follow-up/). */
@@ -906,34 +865,16 @@ export class InteractiveMode {
 	private interruptArmTimer: NodeJS.Timeout | undefined;
 	/** Prompt painted while the interrupt is armed, so the window clears the toast it showed. */
 	private interruptArmMessage: string | undefined;
-	private turnController: TurnController | undefined;
-
 	/** Deadline of the armed queue-edit choice (s/f) after the dequeue key; 0 = unarmed. */
 	private queueEditArmDeadline = 0;
 	/** Timer that drops the choice toast when the arm window ends. */
 	private queueEditArmTimer: NodeJS.Timeout | undefined;
 	/** Prompt painted while the choice is armed, so the window clears the toast it showed. */
 	private queueEditArmMessage: string | undefined;
-
-	// Shutdown state
-	private shutdownRequested = false;
-
-	/** Reports working, blocked, done, and error states to terminals that support OSC 7501. */
-	private readonly programStatus = new ProgramStatusReporter(
-		() => this.ui.terminal,
-		() => this.sessionManager.getSessionName(),
-	);
-
-	/** Reports how to resume the session to terminals that support OSC 7577. Undefined without a token. */
-	private programResume: ProgramResumeReporter | undefined;
 	/** Undefined until startup chooses its surface, null on Home or after close, otherwise the committed tab. */
 	private programResumeTabId: string | null | undefined;
 	/** A /workdir rebind adopts its cwd before the saved header can be rewritten. */
 	private readonly pendingResumeWorkdirs = new WeakMap<AgentSessionRuntime, { file: string; cwd: string }>();
-
-	/** The `/bug` hint is shown at most once per session so error output stays readable. */
-	private bugReportHintShown = false;
-	private installChangeWarningShown = false;
 	private dockWidgets!: DockWidgetBudget;
 	private widgetPanel!: WidgetPanelComponent;
 	/**
@@ -960,19 +901,6 @@ export class InteractiveMode {
 	};
 	/** Set when the settings file could not be read; reported once the UI is up. */
 	private mixcodeSettingsError: string | undefined;
-
-	// Header container that holds the built-in or custom header
-	private headerContainer: Container;
-
-	// Built-in header (logo + keybinding hints + changelog)
-	private builtInHeader: Component | undefined = undefined;
-	private options: InteractiveModeOptions;
-	private readonly onRightClickPaste = (): void => {
-		void this.handleRightClickPaste();
-	};
-	private autoTrustOnReloadCwd: string | undefined;
-	private themeController: InteractiveThemeController;
-	private forkCommands: ForkCommands | undefined;
 
 	// Convenience accessors
 	private get session(): AgentSession {
@@ -1014,77 +942,13 @@ export class InteractiveMode {
 		// Key the persisted tab layout on the startup workdir, so the same value
 		// is used for both writing and restoring regardless of the active tab.
 		this.tabsWorkdir = runtimeHost.cwd;
-		this.tabs = new TabController({
-			runtimeHost,
-			createRuntime: options.createRuntime,
-			initialTitle: this.session.sessionManager.getSessionName() ?? "Agent-01",
-			agentDir: runtimeHost.services.agentDir,
-			workdir: this.tabsWorkdir,
-			sessionDir: this.runtimeHost.session.sessionManager.getSessionDir(),
-			onTabsChanged: () => {
-				clampHomeSelectedTabIndex(this.homeSelection, this.homeRoster());
-				this.ui.requestRender();
-			},
-			onLayoutChanged: () => this.persistOpenTabs(),
-			onTabClosed: (tabId, removedIndex) => {
-				if (this.programResumeTabId === tabId) {
-					this.programResumeTabId = null;
-					this.programResume?.report();
-				}
-				adjustHomeSelectionAfterClose(this.homeSelection, this.homeRoster(), removedIndex);
-				this.homeController?.deleteTabCache(tabId);
-				clearHomeTabCache(tabId);
-				this.followUpStates.delete(tabId);
-				this.pendingBashComponents.delete(tabId);
-				this.compactionQueues.delete(tabId);
-				this.promptHistory.delete(tabId);
-			},
-			onTabSettled: (tabId) => {
-				// The mounted subscription moves these blocks to chat. A parked tab will replay the recorded output.
-				if (this.activeTabIdForUi !== tabId || !this.unsubscribe) this.pendingBashComponents.delete(tabId);
-			},
-			// Ring the bell when a tab the user is not looking at finishes.
-			onBackgroundCompletion: () => this.ui.terminal.write("\x07"),
-			onBackgroundRunFailed: (tabId) => {
-				// A tab behind another one never reaches the focused session's turn checkpoints, so its
-				// failed run pauses its own queue instead of letting the waiting rounds be dispatched
-				// into the session that just failed.
-				const state = this.followUpStates.get(tabId);
-				if (state) pauseFollowUps(state);
-			},
-			onCompactionEnd: (tabId, willRetry) => {
-				// The tab's compaction ended while another tab held the focus, so its `compaction_end`
-				// reaches this callback instead of the focused session's event handler.
-				InteractiveMode.releaseCompactionClaim(this, this.tabManager?.get(tabId)?.runtime.session);
-				this.flushParkedCompactionQueue(tabId, willRetry);
-			},
-			configureRuntime: (runtime) => this.bindRuntimeCallbacks(runtime),
-			enqueueTabSwitch: (op) => this.enqueueTabSwitch(op),
-			refreshActiveTab: async () => {
-				const manager = this.tabManager;
-				if (manager) await this.switchActiveTab(manager.getActive());
-			},
-			disposeTabUi: (id) => this.disposeTabUi(id),
-			onTabOpened: (tab) => this.queueTabBind(tab),
-			onError: (error) => {
-				if (this.terminalLost) return;
-				const msg = error instanceof Error ? error.message : String(error);
-				if (!this.sharedLayoutErrorShown.has(msg)) {
-					this.sharedLayoutErrorShown.add(msg);
-					this.showWarning(`Tab sync: ${msg}`);
-				}
-			},
-		});
+		this.tabs = this.createMixcodeTabController(runtimeHost, options);
 		this.tabManager = this.tabs.manager;
 		this.sharedTabLayout = this.tabs.sharedLayout;
 		if (!options.createRuntime) this.bindRuntimeCallbacks(this.runtimeHost);
 		this.activeTabIdForUi = this.tabManager?.getActive().id;
 		this.version = VERSION;
-		try {
-			this.mixcodeSettings = loadMixCodeSettings(mixcodeSettingsFilePath());
-		} catch (error) {
-			this.mixcodeSettingsError = error instanceof Error ? error.message : String(error);
-		}
+		this.loadInitialMixcodeSettings();
 		this.renderer = createInteractiveTui({
 			tuiMode,
 			showHardwareCursor: this.settingsManager.getShowHardwareCursor(),
@@ -1410,38 +1274,13 @@ export class InteractiveMode {
 			scrollbarThumbStyle: (text) => theme.fg("scrollbarThumb", text),
 		});
 		this.transcriptScrollView = viewport.transcript;
-		this.homeView = new HomeView({
-			getModel: () => this.getHomeViewModel(),
-			// The scroll view's viewport is the row budget; before the first layout
-			// a conservative estimate keeps the page from ever overflowing it.
-			getHeight: () => this.transcriptScrollView?.viewportHeight || this.homeHeightFallback(),
-			onAction: (action) => void this.runHomeAction(action),
-		});
-		this.tabBarContainer = new Container();
-		this.tabBarContainer.addChild(
-			new TabBar(
-				() => this.getTabBarModel(),
-				(id) => {
-					// A chip click is chrome, and chrome is dropped while another surface owns the
-					// keyboard: a floating overlay or a selector in the editor slot. Acting behind either
-					// would switch tabs under a surface the user is working in.
-					if (this.ui.hasCapturingOverlay() || this.activeSelectorToken !== undefined) return;
-					// Re-clicking the chip of the tab already focused opens Tab Jump instead of
-					// re-activating it: the chip is then the second way into the switcher.
-					if (id === (this.homeSelection.active ? HOME_TAB_ID : this.tabManager?.getActive().id)) {
-						this.showTabJump();
-						return;
-					}
-					void this.activateTabById(id);
-				},
-			),
-		);
+		this.initMixcodeTabChrome();
 		this.fullscreenLayoutRoot = new TuiLayouts.VStack([
-			{ component: this.tabBarContainer, basis: "auto", grow: 0, shrink: 1, minSize: 0 },
+			{ component: this.tabBarContainer!, basis: "auto", grow: 0, shrink: 1, minSize: 0 },
 			{ component: viewport.root, basis: 0, grow: 1, shrink: 1, minSize: 1 },
 		]);
 		this.mountInteractiveTui(this.renderer, [
-			this.tabBarContainer,
+			this.tabBarContainer!,
 			this.documentContainer,
 			this.pendingMessagesContainer,
 			this.statusContainer,
@@ -1472,32 +1311,7 @@ export class InteractiveMode {
 		}
 		this.programStatus.report();
 		this.programResume?.report();
-		// The tab bar only exists alongside a tab manager; without one there is no
-		// chip to shimmer, so no repaint loop is started. Home carries no wave, and
-		// nothing wears the wave while it is the rendered surface.
-		if (this.tabManager) {
-			this.stopTabShimmerRedraw = bindActiveTabShimmerRedraw(
-				() => this.ui.requestRender(),
-				() => (this.homeSelection.active ? undefined : this.tabManager?.activeTab()?.activatedAt),
-			);
-			// A working indicator drawn outside the editor changes with nothing but the
-			// clock, so it brings its own repaint loop.
-			this.stopWorkingIndicatorRedraw = bindWorkingIndicatorRedraw(
-				() => this.ui.requestRender(),
-				() => this.workingIndicatorAnimating(),
-			);
-			// A loading chip spins off the wall clock, so it needs a repaint while any
-			// tab is still coming up: the persisted chips before their runtimes exist,
-			// then each restored tab until it is bound.
-			this.stopTabLoadingRedraw = bindTabLoadingRedraw(
-				() => this.ui.requestRender(),
-				() => this.restoringTabs.length > 0 || (this.tabManager?.list().some((tab) => tab.loading) ?? false),
-			);
-		}
-		if (this.mixcodeSettingsError) {
-			this.showWarning(this.mixcodeSettingsError);
-			this.mixcodeSettingsError = undefined;
-		}
+		this.startMixcodeRedrawLoops();
 		this.ensurePngTranscoder();
 
 		this.themeController.applyFromSettings();
@@ -1623,30 +1437,7 @@ export class InteractiveMode {
 		// Initialize available provider count for footer display
 		await this.updateAvailableProviderCount();
 
-		// A fresh startup tab can give way to Home. An explicit selection made during restore also takes precedence.
-		await this.restoreOpenTabsOnStartup();
-		if (this.programResumeTabId === undefined) this.programResumeTabId = startupTabId;
-		this.programResume?.report();
-
-		// SharedTabLayout.start() seeds the union snapshot and begins peer polling.
-		// It runs once the startup restore has settled, so the first published baseline
-		// is the restored layout, not the transient startup tab, and the first poll cannot
-		// race the loader into opening a tab it is about to open itself. publish() is a
-		// no-op before start(), so persistOpenTabs() calls during the restore are ignored.
-		this.tabs.start();
-		// Shared layout startup can restore an unread badge cleared by a switch during loading.
-		const mountedId = this.activeTabIdForUi;
-		if (
-			!this.homeSelection.active &&
-			mountedId &&
-			mountedId !== startupTabId &&
-			this.tabManager?.get(mountedId)?.unread
-		) {
-			this.tabManager.activate(mountedId);
-		}
-
-		// Startup keeps the fork's restored tab focus; Home is reached with `left`, the tab
-		// cycle, or the home chip.
+		await this.finishMixcodeStartupRestore(startupTabId);
 
 		// Flush the completed startup state before loading the remaining syntax grammars.
 		this.ui.renderNow();
@@ -3190,71 +2981,12 @@ export class InteractiveMode {
 	// =========================================================================
 
 	private setupKeyHandlers(): void {
-		// Vim mode owns every key while it is active; unbound keys are swallowed so
-		// they cannot reach the editor. Tab/tool/thinking actions pass through.
-		this.defaultEditor.onVimKey = (data) => this.handleVimKeyInput(data);
-		// Empty-queue `ctrl+u` arms vim entry; `u` or another `ctrl+u` confirms it.
-		// A draft in the composer and a working session leave the arm open; a queued
-		// message blocks it, because `ctrl+u` edits that queue (the dequeue
-		// keybinding), so the arm declines and the key falls through. The arm needs
-		// the modal surface as well: without the fullscreen viewport there is nothing
-		// to enter, and Home covers the tab transcript it drives.
-		this.defaultEditor.onVimEnterArmKey = (data) => {
-			const state = this.vimTabState();
-			if (state.active) return false;
-			const canEnter =
-				this.viewportTui() !== undefined &&
-				!this.homeSelection.active &&
-				this.compactionQueuedMessages.length === 0 &&
-				!this.hasQueuedMessages() &&
-				!isShowingAutocomplete(this.editor);
-			const result = handleVimEnterArmKey(state, data, this.createVimHost(), canEnter, Date.now());
-			if (result.entered) this.refreshVimChrome();
-			return result.consumed;
-		};
-		// An armed queue-edit choice (s/f after the dequeue key) takes the next key.
-		this.defaultEditor.onQueueEditArmKey = (data) => this.handleQueueEditArmKey(data);
+		InteractiveMode.bindMixcodeEditorKeyHooks(this);
 
 		// Set up handlers on defaultEditor - they use this.editor for text access
 		// so they work correctly regardless of which editor is active
 		this.defaultEditor.onEscape = () => {
-			// Home is a navigation surface that owns an ephemeral composer, so `Escape` stays inert
-			// there: neither the interrupt nor the double-escape selector belongs to it.
-			if (this.homeSelection.active) return;
-			// A compaction or a branch summary owns the session, so `Escape` cancels it, as its
-			// status indicator says. `isCompacting` covers both, and aborting the one that is not
-			// running is a no-op, so this follows the tab in front like every other state.
-			if (this.session.isCompacting) {
-				this.session.abortCompaction();
-				this.session.abortBranchSummary();
-				this.endInterruptArm();
-				return;
-			}
-			// An automatic retry owns the session too, so `Escape` cancels it, as its status indicator
-			// says. The mounted session reports its own retry state, so this follows the tab in front.
-			if (this.session.isRetrying) {
-				this.session.abortRetry();
-				this.endInterruptArm();
-				return;
-			}
-			// A queued steer message sends immediately: abort the run and flush the
-			// steer queue as one turn. Follow-up rounds are never promoted.
-			if (this.tryFlushSteerQueue()) {
-				this.endInterruptArm();
-				return;
-			}
-			if (this.session.isStreaming) {
-				// The first Escape only arms: the confirmed second one retracts a turn
-				// that produced no output yet, and aborts otherwise.
-				if (this.isInterruptArmed()) {
-					this.endInterruptArm();
-					void this.retractOrAbortTurn();
-					return;
-				}
-				this.armInterrupt();
-				return;
-			}
-			this.endInterruptArm();
+			if (InteractiveMode.handleMixcodeEscapePrefix(this)) return;
 			if (this.session.isBashRunning) {
 				this.session.abortBash();
 			} else if (this.isBashMode) {
@@ -3407,43 +3139,9 @@ export class InteractiveMode {
 			text = text.trim();
 			if (!text) return;
 
-			// Manager focus can advance before the composer switches. Capture the mounted owner,
-			// or Home's selected recipient, before binding yields to another key or tab switch.
-			const fromHome = this.homeSelection.active;
-			let submitTab: AgentTab | undefined;
-			if (fromHome) {
-				submitTab = homeSelectedTab(this.homeSelection, this.homeRoster())?.tab;
-			} else {
-				submitTab = this.tabManager?.get(this.activeTabIdForUi ?? "") ?? this.tabManager?.activeTab();
-			}
-			if (fromHome && !submitTab) return;
-			const submitSession = submitTab?.runtime.session ?? this.session;
-
-			if (fromHome && !(await this.attachHomeSelectionForSubmit(submitTab))) return;
-			await this.ensureSessionBoundForSubmit(submitTab);
-			// Closing the owner or replacing its session while binding must not redirect the input.
-			if (
-				submitTab &&
-				(this.tabManager?.get(submitTab.id) !== submitTab || submitTab.runtime.session !== submitSession)
-			) {
-				return;
-			}
-
-			// Run Home commands through submitHomeCommand so the tab's parked draft survives the command.
-			if (fromHome && submitTab && isHomeCommandInput(text)) {
-				await this.activateTab(submitTab);
-				await this.submitHomeCommand(text);
-				return;
-			}
-
-			// Local commands need their tab mounted; ordinary prompts can run in the background.
-			if (submitTab && isHomeCommandInput(text)) {
-				if (this.homeSelection.active || this.activeTabIdForUi !== submitTab.id) {
-					await this.activateTab(submitTab);
-				} else if (this.tabManager?.activeTab()?.id !== submitTab.id) {
-					this.tabManager?.activate(submitTab.id);
-				}
-			}
+			const resolved = await InteractiveMode.resolveMixcodeSubmitTarget(this, text);
+			if (!resolved) return;
+			const { submitTab, submitSession } = resolved;
 
 			// Fork commands own their parsing and explicit behavior overrides. Declining input must
 			// stay synchronous: yielding here lets a focus change reroute the submitted message.
@@ -10757,5 +10455,275 @@ export class InteractiveMode {
 		this.chatContainer.clear();
 		this.renderInitialMessages();
 		this.ui.requestRender();
+	}
+
+	private createMixcodeTabController(
+		runtimeHost: AgentSessionRuntime,
+		options: InteractiveModeOptions,
+	): TabController {
+		return new TabController({
+			runtimeHost,
+			createRuntime: options.createRuntime,
+			initialTitle: this.session.sessionManager.getSessionName() ?? "Agent-01",
+			agentDir: runtimeHost.services.agentDir,
+			workdir: this.tabsWorkdir,
+			sessionDir: this.runtimeHost.session.sessionManager.getSessionDir(),
+			onTabsChanged: () => {
+				clampHomeSelectedTabIndex(this.homeSelection, this.homeRoster());
+				this.ui.requestRender();
+			},
+			onLayoutChanged: () => this.persistOpenTabs(),
+			onTabClosed: (tabId, removedIndex) => {
+				if (this.programResumeTabId === tabId) {
+					this.programResumeTabId = null;
+					this.programResume?.report();
+				}
+				adjustHomeSelectionAfterClose(this.homeSelection, this.homeRoster(), removedIndex);
+				this.homeController?.deleteTabCache(tabId);
+				clearHomeTabCache(tabId);
+				this.followUpStates.delete(tabId);
+				this.pendingBashComponents.delete(tabId);
+				this.compactionQueues.delete(tabId);
+				this.promptHistory.delete(tabId);
+			},
+			onTabSettled: (tabId) => {
+				// The mounted subscription moves these blocks to chat. A parked tab will replay the recorded output.
+				if (this.activeTabIdForUi !== tabId || !this.unsubscribe) this.pendingBashComponents.delete(tabId);
+			},
+			// Ring the bell when a tab the user is not looking at finishes.
+			onBackgroundCompletion: () => this.ui.terminal.write("\x07"),
+			onBackgroundRunFailed: (tabId) => {
+				// A tab behind another one never reaches the focused session's turn checkpoints, so its
+				// failed run pauses its own queue instead of letting the waiting rounds be dispatched
+				// into the session that just failed.
+				const state = this.followUpStates.get(tabId);
+				if (state) pauseFollowUps(state);
+			},
+			onCompactionEnd: (tabId, willRetry) => {
+				// The tab's compaction ended while another tab held the focus, so its `compaction_end`
+				// reaches this callback instead of the focused session's event handler.
+				InteractiveMode.releaseCompactionClaim(this, this.tabManager?.get(tabId)?.runtime.session);
+				this.flushParkedCompactionQueue(tabId, willRetry);
+			},
+			configureRuntime: (runtime) => this.bindRuntimeCallbacks(runtime),
+			enqueueTabSwitch: (op) => this.enqueueTabSwitch(op),
+			refreshActiveTab: async () => {
+				const manager = this.tabManager;
+				if (manager) await this.switchActiveTab(manager.getActive());
+			},
+			disposeTabUi: (id) => this.disposeTabUi(id),
+			onTabOpened: (tab) => this.queueTabBind(tab),
+			onError: (error) => {
+				if (this.terminalLost) return;
+				const msg = error instanceof Error ? error.message : String(error);
+				if (!this.sharedLayoutErrorShown.has(msg)) {
+					this.sharedLayoutErrorShown.add(msg);
+					this.showWarning(`Tab sync: ${msg}`);
+				}
+			},
+		});
+	}
+
+	private loadInitialMixcodeSettings(): void {
+		try {
+			this.mixcodeSettings = loadMixCodeSettings(mixcodeSettingsFilePath());
+		} catch (error) {
+			this.mixcodeSettingsError = error instanceof Error ? error.message : String(error);
+		}
+	}
+
+	private initMixcodeTabChrome(): void {
+		this.homeView = new HomeView({
+			getModel: () => this.getHomeViewModel(),
+			// The scroll view's viewport is the row budget; before the first layout
+			// a conservative estimate keeps the page from ever overflowing it.
+			getHeight: () => this.transcriptScrollView?.viewportHeight || this.homeHeightFallback(),
+			onAction: (action) => void this.runHomeAction(action),
+		});
+		this.tabBarContainer = new Container();
+		this.tabBarContainer.addChild(
+			new TabBar(
+				() => this.getTabBarModel(),
+				(id) => {
+					// A chip click is chrome, and chrome is dropped while another surface owns the
+					// keyboard: a floating overlay or a selector in the editor slot. Acting behind either
+					// would switch tabs under a surface the user is working in.
+					if (this.ui.hasCapturingOverlay() || this.activeSelectorToken !== undefined) return;
+					// Re-clicking the chip of the tab already focused opens Tab Jump instead of
+					// re-activating it: the chip is then the second way into the switcher.
+					if (id === (this.homeSelection.active ? HOME_TAB_ID : this.tabManager?.getActive().id)) {
+						this.showTabJump();
+						return;
+					}
+					void this.activateTabById(id);
+				},
+			),
+		);
+	}
+
+	private startMixcodeRedrawLoops(): void {
+		// The tab bar only exists alongside a tab manager; without one there is no
+		// chip to shimmer, so no repaint loop is started. Home carries no wave, and
+		// nothing wears the wave while it is the rendered surface.
+		if (this.tabManager) {
+			this.stopTabShimmerRedraw = bindActiveTabShimmerRedraw(
+				() => this.ui.requestRender(),
+				() => (this.homeSelection.active ? undefined : this.tabManager?.activeTab()?.activatedAt),
+			);
+			// A working indicator drawn outside the editor changes with nothing but the
+			// clock, so it brings its own repaint loop.
+			this.stopWorkingIndicatorRedraw = bindWorkingIndicatorRedraw(
+				() => this.ui.requestRender(),
+				() => this.workingIndicatorAnimating(),
+			);
+			// A loading chip spins off the wall clock, so it needs a repaint while any
+			// tab is still coming up: the persisted chips before their runtimes exist,
+			// then each restored tab until it is bound.
+			this.stopTabLoadingRedraw = bindTabLoadingRedraw(
+				() => this.ui.requestRender(),
+				() => this.restoringTabs.length > 0 || (this.tabManager?.list().some((tab) => tab.loading) ?? false),
+			);
+		}
+		if (this.mixcodeSettingsError) {
+			this.showWarning(this.mixcodeSettingsError);
+			this.mixcodeSettingsError = undefined;
+		}
+	}
+
+	private async finishMixcodeStartupRestore(startupTabId: string | undefined): Promise<void> {
+		// A fresh startup tab can give way to Home. An explicit selection made during restore also takes precedence.
+		await this.restoreOpenTabsOnStartup();
+		if (this.programResumeTabId === undefined) this.programResumeTabId = startupTabId;
+		this.programResume?.report();
+
+		// SharedTabLayout.start() seeds the union snapshot and begins peer polling.
+		// It runs once the startup restore has settled, so the first published baseline
+		// is the restored layout, not the transient startup tab, and the first poll cannot
+		// race the loader into opening a tab it is about to open itself. publish() is a
+		// no-op before start(), so persistOpenTabs() calls during the restore are ignored.
+		this.tabs.start();
+		// Shared layout startup can restore an unread badge cleared by a switch during loading.
+		const mountedId = this.activeTabIdForUi;
+		if (
+			!this.homeSelection.active &&
+			mountedId &&
+			mountedId !== startupTabId &&
+			this.tabManager?.get(mountedId)?.unread
+		) {
+			this.tabManager.activate(mountedId);
+		}
+	}
+
+	private static bindMixcodeEditorKeyHooks(mode: InteractiveMode): void {
+		// Vim mode owns every key while it is active; unbound keys are swallowed so
+		// they cannot reach the editor. Tab/tool/thinking actions pass through.
+		mode.defaultEditor.onVimKey = (data) => mode.handleVimKeyInput(data);
+		// Empty-queue `ctrl+u` arms vim entry; `u` or another `ctrl+u` confirms it.
+		// A draft in the composer and a working session leave the arm open; a queued
+		// message blocks it, because `ctrl+u` edits that queue (the dequeue
+		// keybinding), so the arm declines and the key falls through. The arm needs
+		// the modal surface as well: without the fullscreen viewport there is nothing
+		// to enter, and Home covers the tab transcript it drives.
+		mode.defaultEditor.onVimEnterArmKey = (data) => {
+			const state = mode.vimTabState();
+			if (state.active) return false;
+			const canEnter =
+				mode.viewportTui() !== undefined &&
+				!mode.homeSelection.active &&
+				mode.compactionQueuedMessages.length === 0 &&
+				!mode.hasQueuedMessages() &&
+				!isShowingAutocomplete(mode.editor);
+			const result = handleVimEnterArmKey(state, data, mode.createVimHost(), canEnter, Date.now());
+			if (result.entered) mode.refreshVimChrome();
+			return result.consumed;
+		};
+		// An armed queue-edit choice (s/f after the dequeue key) takes the next key.
+		mode.defaultEditor.onQueueEditArmKey = (data) => mode.handleQueueEditArmKey(data);
+	}
+
+	private static handleMixcodeEscapePrefix(mode: InteractiveMode): boolean {
+		// Home is a navigation surface that owns an ephemeral composer, so `Escape` stays inert
+		// there: neither the interrupt nor the double-escape selector belongs to it.
+		if (mode.homeSelection.active) return true;
+		// A compaction or a branch summary owns the session, so `Escape` cancels it, as its
+		// status indicator says. `isCompacting` covers both, and aborting the one that is not
+		// running is a no-op, so this follows the tab in front like every other state.
+		if (mode.session.isCompacting) {
+			mode.session.abortCompaction();
+			mode.session.abortBranchSummary();
+			mode.endInterruptArm();
+			return true;
+		}
+		// An automatic retry owns the session too, so `Escape` cancels it, as its status indicator
+		// says. The mounted session reports its own retry state, so this follows the tab in front.
+		if (mode.session.isRetrying) {
+			mode.session.abortRetry();
+			mode.endInterruptArm();
+			return true;
+		}
+		// A queued steer message sends immediately: abort the run and flush the
+		// steer queue as one turn. Follow-up rounds are never promoted.
+		if (mode.tryFlushSteerQueue()) {
+			mode.endInterruptArm();
+			return true;
+		}
+		if (mode.session.isStreaming) {
+			// The first Escape only arms: the confirmed second one retracts a turn
+			// that produced no output yet, and aborts otherwise.
+			if (mode.isInterruptArmed()) {
+				mode.endInterruptArm();
+				void mode.retractOrAbortTurn();
+				return true;
+			}
+			mode.armInterrupt();
+			return true;
+		}
+		mode.endInterruptArm();
+		return false;
+	}
+
+	private static async resolveMixcodeSubmitTarget(
+		mode: InteractiveMode,
+		text: string,
+	): Promise<{ submitTab: AgentTab | undefined; submitSession: AgentSession } | undefined> {
+		// Manager focus can advance before the composer switches. Capture the mounted owner,
+		// or Home's selected recipient, before binding yields to another key or tab switch.
+		const fromHome = mode.homeSelection.active;
+		let submitTab: AgentTab | undefined;
+		if (fromHome) {
+			submitTab = homeSelectedTab(mode.homeSelection, mode.homeRoster())?.tab;
+		} else {
+			submitTab = mode.tabManager?.get(mode.activeTabIdForUi ?? "") ?? mode.tabManager?.activeTab();
+		}
+		if (fromHome && !submitTab) return undefined;
+		const submitSession = submitTab?.runtime.session ?? mode.session;
+
+		if (fromHome && !(await mode.attachHomeSelectionForSubmit(submitTab))) return undefined;
+		await mode.ensureSessionBoundForSubmit(submitTab);
+		// Closing the owner or replacing its session while binding must not redirect the input.
+		if (
+			submitTab &&
+			(mode.tabManager?.get(submitTab.id) !== submitTab || submitTab.runtime.session !== submitSession)
+		) {
+			return undefined;
+		}
+
+		// Run Home commands through submitHomeCommand so the tab's parked draft survives the command.
+		if (fromHome && submitTab && isHomeCommandInput(text)) {
+			await mode.activateTab(submitTab);
+			await mode.submitHomeCommand(text);
+			return undefined;
+		}
+
+		// Local commands need their tab mounted; ordinary prompts can run in the background.
+		if (submitTab && isHomeCommandInput(text)) {
+			if (mode.homeSelection.active || mode.activeTabIdForUi !== submitTab.id) {
+				await mode.activateTab(submitTab);
+			} else if (mode.tabManager?.activeTab()?.id !== submitTab.id) {
+				mode.tabManager?.activate(submitTab.id);
+			}
+		}
+
+		return { submitTab, submitSession };
 	}
 }
