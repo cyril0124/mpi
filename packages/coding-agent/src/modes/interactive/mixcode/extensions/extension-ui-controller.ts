@@ -286,10 +286,14 @@ export class ExtensionUiController {
 					existing?.dispose?.();
 					map.delete(key);
 				}
-				if (content === undefined) return;
-				const component = Array.isArray(content) ? scope.buildExtensionWidget(content) : content(scope.ui, theme);
-				const target = widgetOptions?.placement === "belowEditor" ? ui.widgetsBelow : ui.widgetsAbove;
-				target.set(key, component);
+				if (content !== undefined) {
+					const component = Array.isArray(content) ? scope.buildExtensionWidget(content) : content(scope.ui, theme);
+					const target = widgetOptions?.placement === "belowEditor" ? ui.widgetsBelow : ui.widgetsAbove;
+					target.set(key, component);
+				}
+				// A tab already on screen shares its live widget maps with `ui`, so it only
+				// needs a render request; otherwise the parked widget mounts on its next focus.
+				if (tabOnScreen()) scope.ui.requestRender();
 			},
 			setFooter: (factory) => {
 				scope.tabExtensionUi(tabId).footerFactory = factory;
@@ -348,9 +352,13 @@ export class ExtensionUiController {
 	tabExtensionUi(tabId: string): TabExtensionUi {
 		let ui = this.tabUi.get(tabId);
 		if (!ui) {
+			// When creating a record for the already-mounted tab, alias its widget maps to
+			// the live maps so a tab-scoped `setWidget` updates the mounted dock directly
+			// and survives a subsequent `detachTabUi` or `attachTabUi`.
+			const isMounted = tabId === this.activeTabIdForUi;
 			ui = {
-				widgetsAbove: new Map(),
-				widgetsBelow: new Map(),
+				widgetsAbove: isMounted ? this.extensionWidgetsAbove : new Map(),
+				widgetsBelow: isMounted ? this.extensionWidgetsBelow : new Map(),
 				footerFactory: undefined,
 				headerFactory: undefined,
 				statuses: new Map(),
@@ -628,6 +636,8 @@ export class ExtensionUiController {
 		const resetCoversMountedTab = tabId === undefined || tabId === this.activeTabIdForUi;
 		if (resetCoversMountedTab && this.activeTabIdForUi !== undefined) {
 			const mountedRecord = this.tabExtensionUi(this.activeTabIdForUi);
+			mountedRecord.widgetsAbove = this.extensionWidgetsAbove;
+			mountedRecord.widgetsBelow = this.extensionWidgetsBelow;
 			mountedRecord.autocompleteWrappers.length = 0;
 			this.autocompleteProviderWrappers = mountedRecord.autocompleteWrappers;
 		} else if (tabId === undefined) {

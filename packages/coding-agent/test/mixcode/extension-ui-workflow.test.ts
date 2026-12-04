@@ -297,4 +297,38 @@ describe("extension UI controller workflows", () => {
 			host.dispose();
 		}
 	});
+
+	test("a mounted tab-scoped setWidget renders live, survives tab switches, and clears live", async () => {
+		const host = await createExtensionUiHost();
+		const controller = new ExtensionUiController(host);
+		host.bindController(controller);
+		try {
+			// Mount tab-b before any tabUi record exists (the same state a batch tab reaches
+			// after focus moves onto it and an extension later installs a widget).
+			host.switchTab("tab-b");
+			const tabBContext = ExtensionUiController.createTabScopedExtensionUIContext(host.createTabScope(), "tab-b");
+			const tabAContext = ExtensionUiController.createTabScopedExtensionUIContext(host.createTabScope(), "tab-a");
+
+			tabBContext.setWidget("cron", ["CRON-TAB-B"], { placement: "belowEditor" });
+			tabAContext.setWidget("cron", ["CRON-TAB-A"], { placement: "belowEditor" });
+			const mountedB = await host.capture();
+			expect(mountedB).toContain("CRON-TAB-B");
+			expect(mountedB).not.toContain("CRON-TAB-A");
+
+			// Switching away and back preserves both tabs' widgets independently.
+			host.switchTab("tab-a");
+			const mountedA = await host.capture();
+			expect(mountedA).toContain("CRON-TAB-A");
+			expect(mountedA).not.toContain("CRON-TAB-B");
+
+			host.switchTab("tab-b");
+			expect(await host.capture()).toContain("CRON-TAB-B");
+
+			// Clearing the widget while mounted removes it immediately.
+			tabBContext.setWidget("cron", undefined);
+			expect(await host.capture()).not.toContain("CRON-TAB-B");
+		} finally {
+			host.dispose();
+		}
+	});
 });
