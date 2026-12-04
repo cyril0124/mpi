@@ -17,6 +17,10 @@ point `## [Unreleased]` at the new tag.
 
 ### Removed
 
+- Removed the fork-only `/system-prompt` and `/system-tools` slash commands along with their
+  `core/mixcode/system-inspection/` helpers, simplifying `showInspectionOutput` to serve
+  `/console-history` directly.
+
 ## base pi v1.7.0 — 2026-12-03
 
 ### Added

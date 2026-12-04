@@ -46,8 +46,6 @@ export interface ForkCommandHost {
 		thinking(searchTerm?: string): void;
 		contextLimit(args: string): void;
 		consoleHistory(): Promise<void>;
-		systemPrompt(): Promise<void>;
-		systemTools(args: string): Promise<void>;
 		palette(): void;
 		jump(): void;
 		externalEditor(draft: string): Promise<boolean>;
@@ -141,19 +139,6 @@ export class ForkCommands {
 		if (text.startsWith("/console-history ")) {
 			this.host.actions.error("Usage: /console-history");
 			return true;
-		}
-		if (text === "/system-prompt") {
-			this.consumeCommandText();
-			return handled(this.host.actions.systemPrompt());
-		}
-		if (text.startsWith("/system-prompt ")) {
-			this.host.actions.error("Usage: /system-prompt");
-			return true;
-		}
-		if (text === "/system-tools" || text.startsWith("/system-tools ")) {
-			const args = text.startsWith("/system-tools ") ? text.slice("/system-tools ".length) : "";
-			this.consumeCommandText();
-			return handled(this.host.actions.systemTools(args));
 		}
 		if (text === "/palette") {
 			this.consumeCommandText();

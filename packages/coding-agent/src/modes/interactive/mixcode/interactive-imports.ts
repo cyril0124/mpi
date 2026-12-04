@@ -81,10 +81,6 @@ export { sessionFileHasConversation } from "../../../core/mixcode/session-file-c
 export { listTrash, moveToTrash, restoreFromTrash, trashDir } from "../../../core/mixcode/session-trash.ts";
 export { persistSessionCwd, writeSessionFile } from "../../../core/mixcode/session-workdir.ts";
 export { reloadSettingsAcrossTabs } from "../../../core/mixcode/settings-tab-sync.ts";
-export { type EditorFlagRequest, parseEditorFlag } from "../../../core/mixcode/system-inspection/editor-flag.ts";
-export { getEffectiveSystemPrompt } from "../../../core/mixcode/system-inspection/effective-system-prompt.ts";
-export { renderSystemPromptSectionStats } from "../../../core/mixcode/system-inspection/system-prompt-stats.ts";
-export { renderSystemToolsText } from "../../../core/mixcode/system-inspection/system-tools.ts";
 export {
 	activeToast,
 	clearToast,

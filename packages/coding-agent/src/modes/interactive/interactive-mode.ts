@@ -97,7 +97,6 @@ import type {
 	ExtensionWidgetOptions,
 	MarkdownTransformer,
 	ProjectTrustContext,
-	ToolInfo,
 	UserBashEventResult,
 	WorkingIndicatorOptions,
 } from "../../core/extensions/index.ts";
@@ -230,7 +229,6 @@ import {
 	DEFAULT_SHOW_RESPONSE_MODEL_NOTICES,
 	DockWidgetBudget,
 	discardFollowUps,
-	type EditorFlagRequest,
 	type ExtensionTerminalInputSubscription,
 	ExtensionUiController,
 	editorCardChrome,
@@ -241,7 +239,6 @@ import {
 	ForkCommands,
 	flushSteerQueue,
 	getConsoleHistory,
-	getEffectiveSystemPrompt,
 	HOME_TAB_ID,
 	type HomeAction,
 	HomeController,
@@ -276,7 +273,6 @@ import {
 	mixcodeSettingsFilePath,
 	nextTabId,
 	OverlayPickerController,
-	parseEditorFlag,
 	parseFollowUpArgs,
 	pauseFollowUps,
 	popQueuedMessage,
@@ -293,8 +289,6 @@ import {
 	type RuntimeCallbackHost,
 	reloadSettingsAcrossTabs,
 	rememberTabPrompt,
-	renderSystemPromptSectionStats,
-	renderSystemToolsText,
 	resetVimTabState,
 	resolveOutputEditor,
 	responseModelNoticeText,
@@ -7779,8 +7773,6 @@ export class InteractiveMode {
 				thinking: (searchTerm) => mode.handleThinkingCommand(searchTerm),
 				contextLimit: (args) => mode.handleContextLimitCommand(args),
 				consoleHistory: () => mode.handleConsoleHistoryCommand(),
-				systemPrompt: () => mode.handleSystemPromptCommand(),
-				systemTools: (args) => mode.handleSystemToolsCommand(args),
 				palette: () => mode.showCommandPalette(),
 				jump: () => mode.showTabJump(),
 				externalEditor: (draft) => mode.handleOpenExternalEditor(draft),
@@ -9971,43 +9963,12 @@ export class InteractiveMode {
 	}
 
 	/**
-	 * `/system-prompt` shows the prompt the provider receives: the replayed
-	 * transcript system message, or the base render before the first request records
-	 * one. The footer breaks the prompt into its named sections.
-	 */
-	private async handleSystemPromptCommand(): Promise<void> {
-		const effective = getEffectiveSystemPrompt(this.session);
-		let text = effective?.text ?? this.session.systemPrompt;
-		if (effective) text += renderSystemPromptSectionStats(effective.sections, text);
-		await this.showInspectionOutput(text, { title: "System Prompt" });
-	}
-
-	/** `/system-tools` shows every active tool definition, with a per-tool size breakdown. */
-	private async handleSystemToolsCommand(args: string): Promise<void> {
-		// The report names itself, so it needs no block title.
-		await this.showInspectionOutput(renderSystemToolsText(this.activeToolInfos()), {
-			request: parseEditorFlag(args),
-		});
-	}
-
-	/** Active tools with their source metadata, in the session's tool order. */
-	private activeToolInfos(): ToolInfo[] {
-		const active = new Set(this.session.getActiveToolNames());
-		return this.session.getAllTools().filter((tool) => active.has(tool.name));
-	}
-
-	/**
 	 * Show read-only command output: in the resolved external editor when one is
 	 * available, in a chat block otherwise. The text is handed over to be read, so
 	 * only an editor failure is reported and anything it wrote back is dropped.
 	 */
-	private async showInspectionOutput(
-		text: string,
-		options: { title?: string; request?: EditorFlagRequest } = {},
-	): Promise<void> {
-		const editor = options.request?.editorDisabled
-			? undefined
-			: options.request?.editor || resolveOutputEditor(this.configuredOutputEditor());
+	private async showInspectionOutput(text: string, options: { title?: string } = {}): Promise<void> {
+		const editor = resolveOutputEditor(this.configuredOutputEditor());
 		if (editor) {
 			const result = await this.runExternalEditor(editor, text);
 			if (result.status === "failed") this.showError(`External editor "${editor}" exited with an error.`);

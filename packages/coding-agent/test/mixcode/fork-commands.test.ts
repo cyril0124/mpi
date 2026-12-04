@@ -72,8 +72,6 @@ function commandHost() {
 			thinking: vi.fn(),
 			contextLimit: vi.fn(),
 			consoleHistory: vi.fn(async () => {}),
-			systemPrompt: vi.fn(async () => {}),
-			systemTools: vi.fn(async () => {}),
 			palette: vi.fn(),
 			jump: vi.fn(),
 			externalEditor: vi.fn(async (draft) => {
