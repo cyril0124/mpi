@@ -8,14 +8,14 @@
 默认的 Nerd Font 字形：
 
 ```text
- 󰚩 anthropic/claude-sonnet-4-5     High   ~/proj/pi     [██░░░░░░] 24.1%    main
+ 󰚩 anthropic/claude-sonnet-4-5     High   ~/proj/pi     ━━────── 24.1%    main
  ● pi-subagents
 ```
 
 ASCII 字形：
 
 ```text
- M anthropic/claude-sonnet-4-5    ~ High   ~/proj/pi    # [##------] 24.1%   * main
+ M anthropic/claude-sonnet-4-5    ~ High   ~/proj/pi    # ##------ 24.1%   * main
  ● pi-subagents
 ```
 
@@ -27,7 +27,7 @@ ASCII 字形：
 | thinking 等级 | `` | `~` |
 | 上下文进度条 | `` | `#` |
 | git 分支 | `` | `*` |
-| 进度条格 | `█` `░` | `#` `-` |
+| 进度条格 | `━` `─` | `#` `-` |
 
 ## 模式
 

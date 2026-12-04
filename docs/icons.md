@@ -9,14 +9,14 @@ repaints the row immediately.
 Nerd Font, the default:
 
 ```text
- 󰚩 anthropic/claude-sonnet-4-5     High   ~/proj/pi     [██░░░░░░] 24.1%    main
+ 󰚩 anthropic/claude-sonnet-4-5     High   ~/proj/pi     ━━────── 24.1%    main
  ● pi-subagents
 ```
 
 ASCII:
 
 ```text
- M anthropic/claude-sonnet-4-5    ~ High   ~/proj/pi    # [##------] 24.1%   * main
+ M anthropic/claude-sonnet-4-5    ~ High   ~/proj/pi    # ##------ 24.1%   * main
  ● pi-subagents
 ```
 
@@ -29,7 +29,7 @@ private-use glyph painted there is a box.
 | thinking level | `` | `~` |
 | context meter | `` | `#` |
 | git branch | `` | `*` |
-| meter cells | `█` `░` | `#` `-` |
+| meter cells | `━` `─` | `#` `-` |
 
 ## The mode
 

@@ -13,9 +13,10 @@
  *
  * The glyphs come from `ui.icons.mode`.
  */
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { DEFAULT_ICON_MODE, type IconMode } from "../../../../../core/mixcode/mixcode-settings.ts";
-import { theme } from "../../../theme/theme.ts";
+import { type ThemeColor, theme } from "../../../theme/theme.ts";
 import { formatCwdForFooter } from "../../footer.ts";
 import { homeDir } from "../home-dir.ts";
 import { type IconGlyphs, resolveGlyphs } from "../icons.ts";
@@ -75,7 +76,7 @@ export function renderInputMeta(data: InputMetaData, width: number): InputMetaRe
 	// Absolute xxk/xxk lives on the card's top edge; this row keeps the meter only.
 	const contextBadge = ` ${contextBarAndPercentText(data.contextTokens, data.contextWindow, data.iconMode)} `;
 	const branch = data.gitBranch?.trim();
-	const git = branch ? theme.fg("accent", theme.bold(` ${glyphs.git} ${branch} `)) : "";
+	const git = branch ? theme.fg("dim", ` ${glyphs.git} ${branch} `) : "";
 	// Coverage falls back from the full right block to the meter alone, then to
 	// nothing, so the left block keeps the most room it can.
 	const rightOptions = [git ? `${contextBadge} ${git}` : contextBadge, contextBadge, ""];
@@ -124,14 +125,16 @@ export function contextBarAndPercentText(
 	const percent = contextUsagePercent(tokens, limit);
 	if (percent === undefined) {
 		// Empty meter until the first token count arrives; keep the width stable.
-		return theme.fg("dim", `${glyphs.context} [${glyphs.barEmpty.repeat(CONTEXT_BAR_WIDTH)}] ?%`);
+		return theme.fg("dim", `${glyphs.context} ${glyphs.barEmpty.repeat(CONTEXT_BAR_WIDTH)} ?%`);
 	}
 	const filled = Math.max(0, Math.min(CONTEXT_BAR_WIDTH, Math.round((percent / 100) * CONTEXT_BAR_WIDTH)));
-	const cells = `${glyphs.barFilled.repeat(filled)}${glyphs.barEmpty.repeat(CONTEXT_BAR_WIDTH - filled)}`;
-	const bar = `${glyphs.context} [${cells}] ${percent.toFixed(1)}%`;
-	if (percent >= 80) return theme.fg("error", bar);
-	if (percent >= 50) return theme.fg("accent", bar);
-	return theme.fg("success", bar);
+	const empty = CONTEXT_BAR_WIDTH - filled;
+	const fillColor: ThemeColor = percent >= 80 ? "error" : percent >= 50 ? "warning" : "success";
+	const icon = theme.fg(percent >= 80 ? "error" : "dim", glyphs.context);
+	const filledCells = filled > 0 ? theme.fg(fillColor, glyphs.barFilled.repeat(filled)) : "";
+	const emptyCells = empty > 0 ? theme.fg("dim", glyphs.barEmpty.repeat(empty)) : "";
+	const percentText = theme.fg(percent >= 80 ? "error" : "muted", `${percent.toFixed(1)}%`);
+	return `${icon} ${filledCells}${emptyCells} ${percentText}`;
 }
 
 function contextUsagePercent(tokens: number | null | undefined, limit: number): number | undefined {
@@ -166,6 +169,24 @@ interface MetaMode {
 	gap: string;
 }
 
+const THINKING_LEVELS: Readonly<Record<string, ThinkingLevel>> = {
+	off: "off",
+	minimal: "minimal",
+	low: "low",
+	medium: "medium",
+	high: "high",
+	xhigh: "xhigh",
+	max: "max",
+};
+
+/** Paint the thinking field in its level's border color, or dim when off. */
+function paintThinking(label: string, rawThinking: string): string {
+	const level = THINKING_LEVELS[rawThinking.trim().toLowerCase()];
+	if (!level) return theme.fg("accent", theme.bold(label));
+	if (level === "off") return theme.fg("dim", label);
+	return theme.getThinkingBorderColor(level)(theme.bold(label));
+}
+
 /**
  * The left block, in the richest layout that fits: full model name with the
  * thinking level and the workdir, then the module name, then a truncated model
@@ -191,13 +212,19 @@ function renderInputMetaLeft(
 	];
 	// Strict modes need model, thinking and workdir all visible at natural width.
 	for (let index = 0; index < modes.length - 1; index++) {
-		const candidate = layoutInputMetaLeft(modes[index]!, workdirPath, width, true);
+		const candidate = layoutInputMetaLeft(modes[index]!, thinking, workdirPath, width, true);
 		if (candidate.fits) return candidate;
 	}
-	return layoutInputMetaLeft(modes[modes.length - 1]!, workdirPath, width, false);
+	return layoutInputMetaLeft(modes[modes.length - 1]!, thinking, workdirPath, width, false);
 }
 
-function layoutInputMetaLeft(mode: MetaMode, workdirPath: string, width: number, strict: boolean): LeftBlock {
+function layoutInputMetaLeft(
+	mode: MetaMode,
+	rawThinking: string,
+	workdirPath: string,
+	width: number,
+	strict: boolean,
+): LeftBlock {
 	const pieces: Array<{ action?: MetaAction; text: string }> = [];
 	let remaining = Math.max(0, width - 2);
 	let workdirIntact = false;
@@ -214,7 +241,7 @@ function layoutInputMetaLeft(mode: MetaMode, workdirPath: string, width: number,
 
 	if (remaining >= thinkingWidth) {
 		pieces.push({ text: mode.gap });
-		pieces.push({ action: "thinking", text: theme.fg("accent", theme.bold(mode.thinking)) });
+		pieces.push({ action: "thinking", text: paintThinking(mode.thinking, rawThinking) });
 		remaining -= gapWidth + thinkingWidth;
 	} else if (strict) {
 		return { text: "", regions: [], fits: false, workdirIntact: false };
@@ -227,12 +254,12 @@ function layoutInputMetaLeft(mode: MetaMode, workdirPath: string, width: number,
 			return { text: "", regions: [], fits: false, workdirIntact: false };
 		}
 		pieces.push({ text: mode.gap });
-		pieces.push({ action: "workdir", text: theme.fg("accent", workdirPath) });
+		pieces.push({ action: "workdir", text: theme.fg("muted", workdirPath) });
 		workdirIntact = true;
 	} else if (workdirBudget >= 4) {
 		pieces.push({ text: mode.gap });
 		const workdir = compactWorkdir(workdirPath, workdirBudget);
-		pieces.push({ action: "workdir", text: theme.fg("accent", workdir) });
+		pieces.push({ action: "workdir", text: theme.fg("muted", workdir) });
 		// Segment-compressed paths are fine; `...` truncation counts as obscured.
 		workdirIntact = !workdir.includes("...");
 	}

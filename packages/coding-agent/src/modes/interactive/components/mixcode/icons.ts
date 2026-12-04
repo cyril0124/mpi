@@ -26,8 +26,8 @@ const NERD_GLYPHS: IconGlyphs = {
 	thinking: "\uf0eb",
 	context: "\uf0c9",
 	git: "\ue0a0",
-	barFilled: "█",
-	barEmpty: "░",
+	barFilled: "━",
+	barEmpty: "─",
 };
 
 const ASCII_GLYPHS: IconGlyphs = {
