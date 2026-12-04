@@ -24,6 +24,9 @@ export const DEFAULT_BOXED_HIDDEN_THINKING = true;
 /** The response model mismatch notice shows under a reply unless the user turns it off. */
 export const DEFAULT_SHOW_RESPONSE_MODEL_NOTICES = true;
 
+/** Ambient Home launcher animation (logo shimmer and subtle background stars). */
+export const DEFAULT_HOME_ANIMATION = true;
+
 /** How the meta row picks its glyphs: probe the terminal, or force one alphabet. */
 export const ICON_MODES = ["auto", "nerd", "ascii"] as const;
 export type IconMode = (typeof ICON_MODES)[number];
@@ -38,6 +41,7 @@ export interface MixCodeSettings {
 		boxedHiddenThinking: boolean;
 		icons: { mode: IconMode };
 		showResponseModelNotices: boolean;
+		homeAnimation: boolean;
 	};
 }
 
@@ -63,6 +67,11 @@ export function writeBoxedHiddenThinkingSetting(settingsFile: string, enabled: b
 /** Write the response model mismatch notice default; other keys survive, as above. */
 export function writeShowResponseModelNoticesSetting(settingsFile: string, enabled: boolean): void {
 	writeUiSettings(settingsFile, (ui) => ({ ...ui, showResponseModelNotices: enabled }));
+}
+
+/** Write the Home launcher animation setting; other keys survive, as above. */
+export function writeHomeAnimationSetting(settingsFile: string, enabled: boolean): void {
+	writeUiSettings(settingsFile, (ui) => ({ ...ui, homeAnimation: enabled }));
 }
 
 /**
@@ -106,6 +115,7 @@ export function loadMixCodeSettings(settingsFile: string): MixCodeSettings {
 				DEFAULT_SHOW_RESPONSE_MODEL_NOTICES,
 				settingsFile,
 			),
+			homeAnimation: parseBoolean(ui.homeAnimation, "homeAnimation", DEFAULT_HOME_ANIMATION, settingsFile),
 		},
 	};
 }
@@ -117,6 +127,7 @@ function defaultMixCodeSettings(): MixCodeSettings {
 			boxedHiddenThinking: DEFAULT_BOXED_HIDDEN_THINKING,
 			icons: { mode: DEFAULT_ICON_MODE },
 			showResponseModelNotices: DEFAULT_SHOW_RESPONSE_MODEL_NOTICES,
+			homeAnimation: DEFAULT_HOME_ANIMATION,
 		},
 	};
 }

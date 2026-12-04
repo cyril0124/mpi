@@ -16,6 +16,7 @@ import {
 import { visibleRosterIndices } from "../../../../../core/mixcode/home/home-state.ts";
 import { isWorkingStatus } from "../../../../../core/mixcode/multi-tab/types.ts";
 import { theme } from "../../../theme/theme.ts";
+import { keyGlyphText } from "../key-hints.ts";
 import { compactWorkdir, padLine, windowStart } from "../layout-text.ts";
 import { tabColorPaint } from "../multi-tab/tab-bar.ts";
 import { tabStatusGlyph, WORKING_INDICATOR_FRAMES, WORKING_INDICATOR_INTERVAL_MS } from "../multi-tab/tab-glyphs.ts";
@@ -51,8 +52,6 @@ export interface HomeViewModel {
 	workingCount: number;
 	/** Tabs parked on an extension dialog; the masthead says how many wait on the user. */
 	waitingCount: number;
-	/** Outdated extension packages the startup check reported; absent when it found none. */
-	packageUpdates?: readonly string[];
 	agents: readonly HomeAgentEntry[];
 	selectedIndex: number;
 	nonIdleOnly: boolean;
@@ -60,8 +59,8 @@ export interface HomeViewModel {
 	overlayOpen: boolean;
 }
 
-/** Action a button on the heading fires. */
-export type HomeAction = "new-session" | "resume";
+/** Action a button on the masthead or heading fires. */
+export type HomeAction = "home" | "new-session" | "resume";
 
 interface ActionRegion {
 	action: HomeAction;
@@ -75,8 +74,6 @@ interface ActionRegion {
 /** Action button labels; the compact form is used when the full one does not fit. */
 const NEW_SESSION_LABEL = " + New session ";
 const NEW_SESSION_COMPACT_LABEL = " + New ";
-/** Command that updates the outdated extension packages the masthead reports. */
-const PACKAGE_UPDATE_COMMAND = "pi update --extensions";
 const PREVIEW_HEIGHT_PERCENT = 15;
 const MIN_PREVIEW_ROWS = 4;
 const DEFAULT_PREVIEW_ROWS = 6;
@@ -113,13 +110,14 @@ const CARD_TEXT_PREFIX = "  ⎿ ";
 type HeadingLayout = "heading-first" | "actions-first";
 
 /**
- * The `+ New session` / `[ Resume ]` buttons. Capture state is per rendered
- * viewport: a resize or an overlay opening resets it, so a stale press can never
- * fire against a button that moved.
+ * The `[ ← Home ]`, `+ New session`, and `[ Resume ]` buttons. Capture state is
+ * per rendered viewport: a resize or an overlay opening resets it, so a stale
+ * press can never fire against a button that moved.
  */
 export class HomeActions {
 	pending = false;
-	private regions: ActionRegion[] = [];
+	private mastheadRegions: ActionRegion[] = [];
+	private headingRegions: ActionRegion[] = [];
 	private hovered?: HomeAction;
 	private pressed?: HomeAction;
 	private viewport = "";
@@ -135,9 +133,34 @@ export class HomeActions {
 	}
 
 	reset(): void {
-		this.regions = [];
+		this.mastheadRegions = [];
+		this.headingRegions = [];
 		this.hovered = undefined;
 		this.pressed = undefined;
+	}
+
+	clearHeading(): void {
+		this.headingRegions = [];
+		if (this.hovered === "new-session" || this.hovered === "resume") this.hovered = undefined;
+		if (this.pressed === "new-session" || this.pressed === "resume") this.pressed = undefined;
+	}
+
+	/** Render the clickable `[ ← Home ]` button beside the `AGENTS` badge on the masthead row. */
+	renderHomeButton(label: string, origin: { x: number; y: number }): string {
+		const regions: ActionRegion[] = [{ action: "home", label, x: origin.x, y: origin.y }];
+		const previous = this.mastheadRegions[0];
+		if (!previous || previous.x !== origin.x || previous.y !== origin.y || previous.label !== label) {
+			if (this.hovered === "home") this.hovered = undefined;
+			if (this.pressed === "home") this.pressed = undefined;
+		}
+		this.mastheadRegions = regions;
+		return this.paint(regions[0]!);
+	}
+
+	clearMasthead(): void {
+		this.mastheadRegions = [];
+		if (this.hovered === "home") this.hovered = undefined;
+		if (this.pressed === "home") this.pressed = undefined;
 	}
 
 	/**
@@ -163,14 +186,14 @@ export class HomeActions {
 			{ action: "resume", label: "[ Resume ]" },
 		];
 		if (width < visibleWidth(buttons[0]!.label)) {
-			this.reset();
+			this.clearHeading();
 			return heading ? [heading] : [];
 		}
 		if (width < visibleWidth(buttons[0]!.label) + 1 + visibleWidth(buttons[1]!.label)) buttons.pop();
 		const buttonWidth = buttons.reduce((total, button) => total + visibleWidth(button.label), 0) + buttons.length - 1;
 		const inline = Boolean(heading) && visibleWidth(heading) + 2 + buttonWidth <= width;
 		if (!inline && heading && maxRows < 2 && layout === "heading-first") {
-			this.reset();
+			this.clearHeading();
 			return [heading];
 		}
 		const separateHeading = !inline && Boolean(heading) && maxRows >= 2;
@@ -183,15 +206,15 @@ export class HomeActions {
 			return region;
 		});
 		if (
-			this.regions.length !== regions.length ||
+			this.headingRegions.length !== regions.length ||
 			regions.some((region, index) => {
-				const previous = this.regions[index];
+				const previous = this.headingRegions[index];
 				return previous?.x !== region.x || previous.y !== region.y || previous.label !== region.label;
 			})
 		) {
-			this.reset();
+			this.clearHeading();
 		}
-		this.regions = regions;
+		this.headingRegions = regions;
 		const bar = regions.map((region) => this.paint(region)).join(" ");
 		if (inline) return [heading + " ".repeat(startX - visibleWidth(heading)) + bar];
 		return separateHeading ? [heading, bar] : [bar];
@@ -199,7 +222,8 @@ export class HomeActions {
 
 	/** Hit-test one mouse event. Only press/release/hover transitions are reported. */
 	handleMouse(mouse: TuiMouseEvent): { consume: boolean; changed: boolean; action?: HomeAction } {
-		const region = this.regions.find(
+		const allRegions = [...this.mastheadRegions, ...this.headingRegions];
+		const region = allRegions.find(
 			(candidate) =>
 				mouse.y === candidate.y && mouse.x >= candidate.x && mouse.x < candidate.x + visibleWidth(candidate.label),
 		);
@@ -246,7 +270,8 @@ export class HomeActions {
 		}
 		if (pressed) return `\x1b[7m${accent}\x1b[27m`;
 		if (hovered) return theme.bg("selectedBg", accent);
-		return `${theme.fg("borderMuted", "[")}${theme.fg("text", " Resume ")}${theme.fg("borderMuted", "]")}`;
+		const inner = label.startsWith("[") && label.endsWith("]") ? label.slice(1, -1) : label;
+		return `${theme.fg("borderMuted", "[")}${theme.fg("text", inner)}${theme.fg("borderMuted", "]")}`;
 	}
 }
 
@@ -321,14 +346,30 @@ function renderHome(view: HomeViewModel, width: number, height: number | undefin
 	const inset = width >= WIDE_INSET_WIDTH ? WIDE_INSET : width >= NARROW_INSET_WIDTH ? NARROW_INSET : 0;
 	const bodyWidth = Math.max(0, width - inset * 2);
 	actions.beginFrame(width, height, view.overlayOpen);
-	const brand = `${theme.fg("accent", theme.bold("MixCode"))} ${theme.fg("dim", "/ HOME")}`;
+	const roomy = height === undefined || height >= ROOMY_MASTHEAD_ROWS;
+	const mastheadRow = roomy ? 1 : 0;
+	const returnKey = keyGlyphText("app.home.returnHome") || "←";
+	const backLabel = `[ ${returnKey} Home ]`;
+	const agentsBadge = theme.bg("selectedBg", theme.fg("accent", theme.bold(` AGENTS (${view.agents.length}) `)));
+	const backAndGapWidth = visibleWidth(backLabel) + 2;
+	let mastheadLeft = agentsBadge;
+	if (backAndGapWidth + visibleWidth(agentsBadge) <= bodyWidth) {
+		const backButton = actions.renderHomeButton(backLabel, { x: inset, y: mastheadRow });
+		mastheadLeft = `${backButton}  ${agentsBadge}`;
+	} else {
+		actions.clearMasthead();
+	}
+	const brandVersion = theme.fg("dim", `MixCode v${view.version}`);
+	const mastheadRight =
+		visibleWidth(mastheadLeft) + 2 + visibleWidth(brandVersion) <= bodyWidth
+			? brandVersion
+			: theme.fg("dim", `v${view.version}`);
 	const activity = [
 		view.workingCount ? theme.fg("accent", `${view.workingCount} working`) : "",
 		view.waitingCount ? theme.fg("warning", `${view.waitingCount} input`) : "",
 	]
 		.filter(Boolean)
 		.join(theme.fg("dim", "  ·  "));
-	const roomy = height === undefined || height >= ROOMY_MASTHEAD_ROWS;
 	// The workdir yields whatever the activity counters are not using.
 	const activityWidth = activity ? visibleWidth(activity) + 2 : 0;
 	const workdir = theme.fg(
@@ -337,18 +378,15 @@ function renderHome(view: HomeViewModel, width: number, height: number | undefin
 	);
 	const header = [
 		...(roomy ? [""] : []),
-		lineEnds(brand, theme.fg("dim", `v${view.version}`), bodyWidth),
+		lineEnds(mastheadLeft, mastheadRight, bodyWidth),
 		lineEnds(workdir, activity, bodyWidth),
 		theme.fg("borderMuted", "─".repeat(bodyWidth)),
 		...(roomy ? [""] : []),
 	];
-	const updates = renderPackageUpdateNotice(view.packageUpdates ?? [], bodyWidth);
-	// The roster keeps at least four rows: the notice list is what gets clipped.
-	const headerBudget = height === undefined ? header.length + updates.length : Math.max(0, height - 4);
-	const top = [...header, ...updates].slice(0, headerBudget);
-	if (updates.length > 0 && header.length + updates.length > headerBudget && top.length > header.length) {
-		top[top.length - 1] = theme.fg("warning", `… more package updates · ${PACKAGE_UPDATE_COMMAND}`);
-	}
+	// The roster keeps at least four rows on cramped terminals.
+	const headerBudget = height === undefined ? header.length : Math.max(0, height - 4);
+	if (headerBudget <= mastheadRow) actions.clearMasthead();
+	const top = header.slice(0, headerBudget);
 	const body = renderAgentViewTable(view, bodyWidth, height === undefined ? undefined : height - top.length, actions, {
 		x: inset,
 		y: top.length,
@@ -369,7 +407,9 @@ function renderAgentViewTable(
 	const heading = `${theme.bold("Agents")} ${theme.fg("dim", String(visible.length))}${
 		view.nonIdleOnly ? `  ${theme.bg("selectedBg", " non-idle ")}` : ""
 	}`;
+	const returnKey = keyGlyphText("app.home.returnHome") || "←";
 	const hints = [
+		`${returnKey}: Home`,
 		"↑/↓: select",
 		"→: attach",
 		"Enter: send",
@@ -424,10 +464,10 @@ function renderTinyTable(
 	finish: (lines: string[]) => string[],
 ): string[] {
 	if (budget === 0) {
-		actions.reset();
+		actions.clearHeading();
 		return [];
 	}
-	if (visible.length > 0) actions.reset();
+	if (visible.length > 0) actions.clearHeading();
 	const rows =
 		visible.length === 0
 			? actions.renderHeading("", width, origin, 1, "actions-first")
@@ -483,19 +523,6 @@ function renderStackedTable(
  * the update command, the `Packages:` label, and one line per package. A trailing
  * blank row separates it from the table.
  */
-function renderPackageUpdateNotice(packages: readonly string[], width: number): string[] {
-	if (packages.length === 0) return [];
-	const instruction =
-		theme.fg("muted", "Package updates are available. Run ") + theme.fg("accent", PACKAGE_UPDATE_COMMAND);
-	return [
-		theme.fg("warning", theme.bold("Package Updates Available")),
-		truncateToWidth(instruction, width, "…"),
-		theme.fg("muted", "Packages:"),
-		...packages.map((name) => truncateToWidth(`- ${singleLinePreview(name)}`, width, "…")),
-		"",
-	];
-}
-
 /** Hints joined by two spaces, dropping from the middle until the row fits; `hints` is not modified. */
 function hintText(hints: readonly string[], width: number): string {
 	const kept = [...hints];

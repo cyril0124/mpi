@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createHomeSelection } from "../../src/core/mixcode/home/home-state.ts";
 import { type ForkCommandHost, ForkCommands } from "../../src/modes/interactive/mixcode/commands/fork-commands.ts";
 
 /** Build the live composer, routing and action collaborators that fork commands dispatch into. */
@@ -8,7 +9,7 @@ function commandHost() {
 	let activeId: string | undefined = "A";
 	// Draft parked on the tab Home's roster has selected while Home covers it.
 	const parkedDraft = "parked draft";
-	const homeSelection = { active: false, selectedIndex: 0, nonIdleOnly: false };
+	const homeSelection = createHomeSelection();
 	const trace: string[] = [];
 	const errors: string[] = [];
 	const editor = {

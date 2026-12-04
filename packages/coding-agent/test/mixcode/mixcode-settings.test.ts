@@ -219,6 +219,7 @@ function mixcodeRowConfig(): SettingsConfig {
 		boxedHiddenThinking: true,
 		iconMode: "nerd",
 		showResponseModelNotices: true,
+		homeAnimation: true,
 	};
 }
 

@@ -12,6 +12,49 @@ import type { TabStatus } from "../multi-tab/types.ts";
 /** Sentinel id of the Home surface in the tab cycle; never a session id. */
 export const HOME_TAB_ID = "home";
 
+/**
+ * Built-in slash commands allowed from the MixCode Home launch page.
+ * Session-scoped, transcript-only, and tab-mutating commands stay off Home so
+ * running a slash command there cannot silently act on an unseen background tab.
+ */
+export const HOME_LAUNCHER_SLASH_COMMANDS: ReadonlySet<string> = new Set([
+	"workdir",
+	"model",
+	"thinking",
+	"scoped-models",
+	"resume",
+	"resume-trash",
+	"new-session",
+	"batch",
+	"jump",
+	"tab",
+	"settings",
+	"login",
+	"logout",
+	"editor",
+	"console-history",
+	"palette",
+	"quit",
+]);
+
+/** Extract the slash command name without its leading `/`, or undefined for non-slash input. */
+export function parseSlashCommandName(text: string): string | undefined {
+	const trimmed = text.trim();
+	if (!trimmed.startsWith("/")) return undefined;
+	const spaceIndex = trimmed.indexOf(" ");
+	const name = spaceIndex === -1 ? trimmed.slice(1) : trimmed.slice(1, spaceIndex);
+	return name || undefined;
+}
+
+/** True when `text` is a slash command permitted on the MixCode Home launch page. */
+export function isAllowedHomeLauncherCommand(text: string): boolean {
+	const name = parseSlashCommandName(text);
+	return name !== undefined && HOME_LAUNCHER_SLASH_COMMANDS.has(name);
+}
+
+/** Which Home surface is in front: an agent tab (`none`), the launcher (`home`), or the Agents roster (`agents`). */
+export type HomeSurface = "none" | "home" | "agents";
+
 /** Minimal tab shape the roster logic needs. */
 export interface HomeRosterTab {
 	id: string;
@@ -21,8 +64,10 @@ export interface HomeRosterTab {
 
 /** Mutable Home surface state, owned by the interactive mode. */
 export interface HomeSelectionState {
-	/** True while Home is the rendered surface. */
+	/** True while either Home surface (`home` or `agents`) covers the agent tabs. */
 	active: boolean;
+	/** Which Home surface is rendered, or `"none"` while an agent tab is in front. */
+	surface: HomeSurface;
 	/** Index into the agent tab list; see {@link clampHomeSelectedTabIndex}. */
 	selectedIndex: number;
 	/** When true the roster hides idle tabs. */
@@ -31,7 +76,23 @@ export interface HomeSelectionState {
 
 /** Initial Home selection: inactive, on the first tab, filter off. */
 export function createHomeSelection(): HomeSelectionState {
-	return { active: false, selectedIndex: 0, nonIdleOnly: false };
+	return { active: false, surface: "none", selectedIndex: 0, nonIdleOnly: false };
+}
+
+/** Switch which Home surface is in front, keeping `active` synchronized with `surface`. */
+export function setHomeSurface(state: HomeSelectionState, surface: HomeSurface): void {
+	state.surface = surface;
+	state.active = surface !== "none";
+}
+
+/** True while the centered Home launcher is the surface in front. */
+export function isHomeLauncherActive(state: HomeSelectionState): boolean {
+	return state.active && state.surface === "home";
+}
+
+/** True while the Agents overview roster is the surface in front. */
+export function isAgentsSurfaceActive(state: HomeSelectionState): boolean {
+	return state.active && state.surface !== "home";
 }
 
 /**

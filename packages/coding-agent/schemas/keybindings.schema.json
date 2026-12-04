@@ -329,7 +329,7 @@
     },
     "app.home.returnHome": {
       "$ref": "#/$defs/KeybindingValue",
-      "description": "Return to MixCode Home when the composer is empty"
+      "description": "Open Agents from a tab, or return to MixCode Home from Agents, when the composer is empty"
     },
     "app.widgets.panel": {
       "$ref": "#/$defs/KeybindingValue",
@@ -353,23 +353,23 @@
     },
     "app.home.selectPrevious": {
       "$ref": "#/$defs/KeybindingValue",
-      "description": "Select the previous agent on MixCode Home"
+      "description": "Select the previous agent on MixCode Agents"
     },
     "app.home.selectNext": {
       "$ref": "#/$defs/KeybindingValue",
-      "description": "Select the next agent on MixCode Home"
+      "description": "Select the next agent on MixCode Agents"
     },
     "app.home.attach": {
       "$ref": "#/$defs/KeybindingValue",
-      "description": "Attach to the selected agent on MixCode Home"
+      "description": "Attach to the selected agent on MixCode Agents"
     },
     "app.home.send": {
       "$ref": "#/$defs/KeybindingValue",
-      "description": "Send the composer to the selected agent"
+      "description": "Launch an agent from Home or send to the selected agent on Agents"
     },
     "app.home.toggleNonIdle": {
       "$ref": "#/$defs/KeybindingValue",
-      "description": "Toggle the MixCode Home non-idle filter"
+      "description": "Toggle the MixCode Agents non-idle filter"
     },
     "app.session.tree": {
       "$ref": "#/$defs/KeybindingValue",

@@ -9,6 +9,7 @@
 import { type AutocompleteItem, fuzzyFilter, type SlashCommand } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../core/agent-session.ts";
 import { FOLLOW_UP_BATCH_FLAG } from "../../../core/mixcode/follow-up/runtime-follow-up-queue.ts";
+import { HOME_LAUNCHER_SLASH_COMMANDS } from "../../../core/mixcode/home/home-state.ts";
 import { TAB_COLOR_NAMES } from "../../../core/mixcode/multi-tab/types.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../../core/slash-commands.ts";
 import type { SourceInfo } from "../../../core/source-info.ts";
@@ -28,6 +29,8 @@ export type CommandSource = {
 	tabArguments(): TabArgumentOption[];
 	/** Widget keys of the active tab, offered as `/widgets` argument completions. */
 	widgetKeys(): string[];
+	/** When true, restrict commands to the MixCode Home launch allowlist. */
+	homeLauncher?: boolean;
 };
 
 /** One open agent tab offered as a `/tab` argument completion. */
@@ -263,6 +266,12 @@ export function collectSlashCommands(source: CommandSource): SlashCommand[] {
 			const completions = widgetArgumentCompletions(source.widgetKeys(), prefix);
 			return completions.length > 0 ? completions : null;
 		};
+	}
+
+	// On the Home launch surface, keep only allowlisted builtins so neither `/`
+	// autocomplete nor the command palette offers session-scoped commands.
+	if (source.homeLauncher) {
+		return slashCommands.filter((command) => HOME_LAUNCHER_SLASH_COMMANDS.has(command.name));
 	}
 
 	// Convert prompt templates to SlashCommand format for autocomplete

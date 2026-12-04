@@ -46,7 +46,7 @@ afterEach(() => {
 	rmSync(root, { recursive: true, force: true });
 });
 
-async function createStartupHost() {
+async function createStartupHost(tuiMode: "regular" | "fullscreen" = "regular") {
 	const workdir = join(root, "project");
 	const sessionDir = join(root, "sessions");
 	mkdirSync(workdir, { recursive: true });
@@ -106,7 +106,7 @@ async function createStartupHost() {
 		sessionManager: SessionManager.create(workdir, sessionDir),
 	});
 	const runtime = new AgentSessionRuntime(initial.session, initial.services, createRuntime);
-	const mode = new InteractiveMode(runtime, { terminal, tuiMode: "regular", createRuntime });
+	const mode = new InteractiveMode(runtime, { terminal, tuiMode, createRuntime });
 	const tabs = Reflect.get(mode, "tabs") as TabController;
 	expect(tabs).toBeInstanceOf(TabController);
 	const manager = tabs.manager!;
@@ -628,6 +628,62 @@ describe("InteractiveMode startup restore contract", () => {
 		} finally {
 			bindA.resolve();
 			await initialization;
+			await host.dispose();
+		}
+	});
+
+	test("cold start without persisted tabs lands on centered Home and switches to Agents cleanly", async () => {
+		const host = await createStartupHost();
+		try {
+			await host.mode.init();
+			const homeSelection = Reflect.get(host.mode, "homeSelection") as { active: boolean; surface: string };
+			expect(homeSelection.active).toBe(true);
+			expect(homeSelection.surface).toBe("home");
+
+			const homeFrame = await host.capture();
+			expect(homeFrame).toContain(" HOME ");
+			expect(homeFrame).toContain("MixCode / HOME");
+			expect(homeFrame).toContain("Ask MixCode to build, fix, or explain...");
+			expect(homeFrame).toContain("[ Agents (1) ]");
+
+			const activateAgents = Reflect.get(host.mode, "activateAgents").bind(host.mode) as () => Promise<void>;
+			await activateAgents();
+			expect(homeSelection.active).toBe(true);
+			expect(homeSelection.surface).toBe("agents");
+
+			const agentsFrame = await host.capture();
+			expect(agentsFrame).toContain("Home › AGENTS");
+			expect(agentsFrame).toContain(" AGENTS (1) ");
+			expect(agentsFrame).toContain("[ ← Home ]");
+			expect(agentsFrame).toContain("←: Home");
+		} finally {
+			await host.dispose();
+		}
+	});
+
+	test("fullscreen layout centers editor on Home and pins editor at the bottom on Agents and Agent tabs", async () => {
+		const host = await createStartupHost("fullscreen");
+		try {
+			await host.mode.init();
+
+			const editorTopRow = (frame: string): number => frame.split("\n").findIndex((line) => line.includes("╭"));
+
+			const homeFrame = await host.capture();
+			const homeEditorRow = editorTopRow(homeFrame);
+			expect(homeEditorRow).toBeGreaterThan(8);
+			expect(homeEditorRow).toBeLessThan(35);
+
+			const activateAgents = Reflect.get(host.mode, "activateAgents").bind(host.mode) as () => Promise<void>;
+			await activateAgents();
+			const agentsFrame = await host.capture();
+			const agentsEditorRow = editorTopRow(agentsFrame);
+			expect(agentsEditorRow).toBeGreaterThanOrEqual(45);
+
+			await host.activate(host.manager.getActive());
+			const tabFrame = await host.capture();
+			const tabEditorRow = editorTopRow(tabFrame);
+			expect(tabEditorRow).toBeGreaterThanOrEqual(44);
+		} finally {
 			await host.dispose();
 		}
 	});

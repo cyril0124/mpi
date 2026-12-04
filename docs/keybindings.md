@@ -55,12 +55,12 @@ Context-scoped, so a key may appear once per surface.
 | `app.tabJump.selectPrevious` | `up`, `ctrl+k`, `shift+tab` | Tab Jump: move the highlight up |
 | `app.tabJump.selectNext` | `down`, `ctrl+j`, `tab` | Tab Jump: move the highlight down |
 | `app.tabJump.toggleNonIdle` | `ctrl+f` | Tab Jump: show only tabs with something to report |
-| `app.home.returnHome` | `left` | return to MixCode Home when the composer is empty — see [MixCode Home](home.md) |
-| `app.home.selectPrevious` | `up` | Home: previous agent |
-| `app.home.selectNext` | `down` | Home: next agent |
-| `app.home.attach` | `right` | Home: attach to the highlighted agent |
-| `app.home.send` | `enter` | Home: send the composer to the highlighted agent |
-| `app.home.toggleNonIdle` | `ctrl+f` | Home: non-idle filter |
+| `app.home.returnHome` | `left` | open Agents from a tab, or return to MixCode Home from Agents, when the composer is empty — see [MixCode Home](home.md) |
+| `app.home.selectPrevious` | `up` | Agents: previous agent |
+| `app.home.selectNext` | `down` | Agents: next agent |
+| `app.home.attach` | `right` | Agents: attach to the highlighted agent |
+| `app.home.send` | `enter` | Home: launch an agent; Agents: send the composer to the highlighted agent |
+| `app.home.toggleNonIdle` | `ctrl+f` | Agents: non-idle filter |
 | `app.widgets.panel` | `right` | toggle the widget side panel when the composer is empty — see [Widget Layout](widget-layout.md) |
 | `app.workdir.parent` | `left` | workdir picker: go to the parent directory |
 | `app.workdir.enterDir` | `tab` | workdir picker: enter the highlighted directory |
@@ -123,9 +123,9 @@ choice, so none of those can be taken from them; above every other app id.
 
 `Escape` walks a fixed list and stops at the first step that applies:
 
-1. MixCode Home is on screen: nothing happens. Home is a navigation surface that owns an ephemeral
-   composer, so `Escape` never reaches the tab behind it; interrupt that run from its own tab, and
-   leave Home with `right` on a row or `tab`.
+1. MixCode Home or Agents is on screen: nothing happens. Both are navigation surfaces that own an
+   ephemeral composer, so `Escape` never reaches the tab behind them; interrupt that run from its
+   own tab, and leave with `tab` (or `right` on a row in Agents).
 2. A compaction or a branch summary is running on the tab on screen: it is cancelled, which is what
    the status line that announced it says. One running on a tab behind another one is left alone;
    switch to that tab to cancel it.

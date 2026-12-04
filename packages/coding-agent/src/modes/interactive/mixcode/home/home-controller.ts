@@ -1,17 +1,36 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import { type Api, getSupportedThinkingLevels, type Model } from "@earendil-works/pi-ai";
 import type { Component, Container, EditorComponent, TUI } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../../core/agent-session.ts";
+import { THINKING_LEVEL_OPTIONS } from "../../../../core/defaults.ts";
 import {
 	clampHomeSelectedTabIndex,
 	type HomeRosterTab,
 	type HomeSelectionState,
+	type HomeSurface,
 	homeSelectedTab,
+	isAgentsSurfaceActive,
+	isAllowedHomeLauncherCommand,
+	isHomeLauncherActive,
 	moveHomeSelection,
+	parseSlashCommandName,
+	setHomeSurface,
 	syncHomeSelectionToTab,
 	toggleHomeNonIdleOnly,
 	visibleRosterIndices,
 } from "../../../../core/mixcode/home/home-state.ts";
+import type { IconMode } from "../../../../core/mixcode/mixcode-settings.ts";
 import type { AgentTab, TabManager } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { isWorkingStatus, type TabColorName, type TabLoadingPhase } from "../../../../core/mixcode/multi-tab/types.ts";
+import type { ToastType } from "../../../../core/mixcode/toast/toast.ts";
+import { resolvePath } from "../../../../utils/paths.ts";
+import type {
+	HomeLauncherAction,
+	HomeLauncherModel,
+	HomeLauncherView,
+} from "../../components/mixcode/home/home-launcher-view.ts";
 import {
 	type HomeCard,
 	type HomeSnapshot,
@@ -21,6 +40,13 @@ import {
 import type { HomeAction, HomeView, HomeViewModel } from "../../components/mixcode/home/home-view.ts";
 import type { WindowedTranscript } from "../../components/mixcode/windowed-chat/windowed-transcript.ts";
 import type { StatusIndicator } from "../../components/status-indicator.ts";
+
+/** Pre-launch overrides chosen on MixCode Home before spawning or reusing an agent tab. */
+export interface HomeLaunchConfig {
+	workdir?: string;
+	model?: Model<Api>;
+	thinkingLevel?: ThinkingLevel;
+}
 
 /** Persisted tab placeholder shown in the Home roster before its runtime finishes loading. */
 export interface RestoringTabEntry {
@@ -49,8 +75,11 @@ export interface HomeControllerHost {
 	readonly restoringTabs: readonly RestoringTabEntry[];
 	readonly homeSelection: HomeSelectionState;
 	readonly homeView: HomeView | undefined;
+	readonly homeLauncherView: HomeLauncherView | undefined;
 	readonly version: string;
 	readonly tabsWorkdir: string;
+	readonly iconMode: IconMode;
+	readonly homeAnimation: boolean;
 	readonly packageUpdates: readonly string[];
 	readonly activeTabIdForUi: string | undefined;
 	readonly ui: TUI;
@@ -84,6 +113,17 @@ export interface HomeControllerHost {
 	tabWaitingForInput(tabId: string): boolean;
 	activateTab(tab: AgentTab): Promise<void>;
 	activateHome(): Promise<void>;
+	activateAgents(): Promise<void>;
+	mountHomeSurface(surface: HomeSurface): void;
+	defaultLaunchModel(): Model<Api> | undefined;
+	defaultLaunchThinkingLevel(): ThinkingLevel;
+	setDefaultModelAndProvider(provider: string, id: string): void;
+	setDefaultThinkingLevel(level: ThinkingLevel): void;
+	setupAutocompleteProvider(): void;
+	openWorkdirPicker(options: { startDir: string; onChoose: (dir: string) => void }): void;
+	createLaunchTab(workdir: string): Promise<AgentTab | undefined>;
+	notifyToast(type: ToastType, message: string): void;
+	showError(message: string): void;
 	submitHomeCommand(text: string): Promise<void>;
 	recordPromptHistory(text: string, tab: AgentTab | undefined): void;
 	restoreFailedPrompt(text: string, tab: AgentTab | undefined, session: AgentSession, error: unknown): void;
@@ -102,11 +142,12 @@ export function isHomeCommandInput(text: string): boolean {
 	return text.startsWith("/") || text.startsWith("!");
 }
 
-/** Owns MixCode Home surface transitions, roster projection, card snapshots, and Home key actions. */
+/** Owns MixCode Home surface transitions, launch config, roster projection, card snapshots, and key actions. */
 export class HomeController {
-	private activationQueued = false;
+	private pendingSurface: "home" | "agents" | undefined;
 	private parkedFooter: Component[] | undefined;
 	private parkedStatus: Component[] | undefined;
+	private readonly launchConfig: HomeLaunchConfig = {};
 	private readonly messageCache = new Map<string, HomeSnapshot>();
 	private readonly host: HomeControllerHost;
 
@@ -116,6 +157,121 @@ export class HomeController {
 
 	deleteTabCache(tabId: string): void {
 		this.messageCache.delete(tabId);
+	}
+
+	getLaunchConfig(): Readonly<HomeLaunchConfig> {
+		return this.launchConfig;
+	}
+
+	resolvedLaunchWorkdir(): string {
+		return this.launchConfig.workdir ?? this.host.tabsWorkdir;
+	}
+
+	resolvedLaunchModel(): Model<Api> | undefined {
+		return this.launchConfig.model ?? this.host.defaultLaunchModel();
+	}
+
+	resolvedLaunchThinkingLevel(): ThinkingLevel {
+		return this.launchConfig.thinkingLevel ?? this.host.defaultLaunchThinkingLevel();
+	}
+
+	setLaunchWorkdir(workdir: string): void {
+		this.launchConfig.workdir = workdir;
+		this.host.ui.requestRender();
+	}
+
+	setLaunchModel(model: Model<Api>): void {
+		this.launchConfig.model = model;
+		this.host.ui.requestRender();
+	}
+
+	setLaunchThinkingLevel(level: ThinkingLevel): void {
+		this.launchConfig.thinkingLevel = level;
+		this.host.updateEditorBorderColor();
+		this.host.ui.requestRender();
+	}
+
+	/** Thinking levels supported by the currently selected Home launch model. */
+	launchThinkingLevels(): ThinkingLevel[] {
+		const model = this.resolvedLaunchModel();
+		if (!model) return [...THINKING_LEVEL_OPTIONS];
+		return getSupportedThinkingLevels(model) as ThinkingLevel[];
+	}
+
+	/** Cycle the pre-launch thinking level when on Home; returns false off Home. */
+	tryCycleLaunchThinkingLevel(): boolean {
+		if (!isHomeLauncherActive(this.host.homeSelection)) return false;
+		const levels = this.launchThinkingLevels();
+		if (levels.length <= 1) {
+			this.host.notifyToast("info", "Selected model does not support thinking");
+			return true;
+		}
+		const current = this.resolvedLaunchThinkingLevel();
+		const index = levels.indexOf(current);
+		const next = levels[(index + 1) % levels.length]!;
+		this.setLaunchThinkingLevel(next);
+		this.host.notifyToast("info", `Home thinking level: ${next}`);
+		return true;
+	}
+
+	/** Apply a chosen thinking level to Home's pre-launch config when on Home; returns false off Home. */
+	trySelectLaunchThinkingLevel(level: ThinkingLevel, persist: boolean): boolean {
+		if (!isHomeLauncherActive(this.host.homeSelection)) return false;
+		this.setLaunchThinkingLevel(level);
+		if (persist) this.host.setDefaultThinkingLevel(level);
+		this.host.notifyToast("info", persist ? `Default thinking level: ${level}` : `Home thinking level: ${level}`);
+		return true;
+	}
+
+	/** Apply a chosen model to Home's pre-launch config when on Home; returns false off Home. */
+	trySelectLaunchModel(model: Model<Api>, persist: boolean, onDone?: () => void): boolean {
+		if (!isHomeLauncherActive(this.host.homeSelection)) return false;
+		this.setLaunchModel(model);
+		if (persist) this.host.setDefaultModelAndProvider(model.provider, model.id);
+		onDone?.();
+		this.host.notifyToast(
+			"info",
+			persist ? `Default model: ${model.provider}/${model.id}` : `Home model: ${model.id}`,
+		);
+		return true;
+	}
+
+	/** Handle `/workdir [path]` on Home by updating the pre-launch workdir; returns false off Home. */
+	tryHandleLaunchWorkdirCommand(target: string): boolean {
+		if (!isHomeLauncherActive(this.host.homeSelection)) return false;
+		if (!target) {
+			this.tryOpenLaunchWorkdirPicker();
+			return true;
+		}
+		const resolved = resolvePath(target, this.resolvedLaunchWorkdir());
+		let isDir = false;
+		try {
+			isDir = fs.statSync(resolved).isDirectory();
+		} catch {
+			isDir = false;
+		}
+		if (!isDir) {
+			this.host.notifyToast("error", `workdir not found or not a directory: ${resolved}`);
+			return true;
+		}
+		this.setLaunchWorkdir(resolved);
+		this.host.setupAutocompleteProvider();
+		this.host.notifyToast("info", `Home workdir: ${resolved}`);
+		return true;
+	}
+
+	/** Open the workdir picker bound to Home's pre-launch workdir when on Home; returns false off Home. */
+	tryOpenLaunchWorkdirPicker(): boolean {
+		if (!isHomeLauncherActive(this.host.homeSelection)) return false;
+		this.host.openWorkdirPicker({
+			startDir: this.resolvedLaunchWorkdir(),
+			onChoose: (dir) => {
+				this.setLaunchWorkdir(dir);
+				this.host.setupAutocompleteProvider();
+				this.host.notifyToast("info", `Home workdir: ${dir}`);
+			},
+		});
+		return true;
 	}
 
 	/**
@@ -155,52 +311,62 @@ export class HomeController {
 		};
 	}
 
-	/**
-	 * Show MixCode Home: the transcript makes way for the Agent View, the
-	 * composer is cleared, and the roster selects the agent that was focused.
-	 */
+	/** Show MixCode Home: centered launcher composer with pre-launch config and Agents/Resume entry points. */
 	async activateHome(): Promise<void> {
+		await this.activateSurface("home");
+	}
+
+	/** Show MixCode Agents: the agent roster and conversation preview overview. */
+	async activateAgents(): Promise<void> {
+		await this.activateSurface("agents");
+	}
+
+	private async activateSurface(target: "home" | "agents"): Promise<void> {
 		const manager = this.host.tabManager;
-		if (!manager || this.host.homeSelection.active || this.activationQueued) return;
+		if (!manager || this.host.homeSelection.surface === target || this.pendingSurface === target) return;
 		// Guard synchronously: the state flips inside the queued callback, so a second
 		// call arriving before it runs would otherwise save an already-cleared composer
 		// over the tab's draft.
-		this.activationQueued = true;
+		this.pendingSurface = target;
 		// Queued like any other surface change, so a pending tab switch cannot land
 		// after Home and have its own `leaveHome` undo this activation.
 		await this.host.enqueueTabSwitch(async () => {
-			this.activationQueued = false;
-			this.host.clearCompactionHistoryNotice();
-			manager.setDraft(manager.getActive().id, this.host.editorText());
-			syncHomeSelectionToTab(this.host.homeSelection, this.host.homeRoster(), manager.getActive().id);
-			// Entering Home from an agent the filter hides must still select a visible row.
-			clampHomeSelectedTabIndex(this.host.homeSelection, this.host.homeRoster());
-			// Home covers every tab, so a parked dialog is not shown here either; the chip and
-			// the roster card report the wait until the user goes back to the tab.
-			// Mounting is keyed to the attached tab, which is not always the manager's focus.
-			if (this.host.activeTabIdForUi) {
-				this.host.parkTabInteractions(this.host.activeTabIdForUi);
-				this.host.detachExtensionTerminalInputListeners(this.host.activeTabIdForUi);
+			this.pendingSurface = undefined;
+			if (this.host.homeSelection.surface === target) return;
+			const enteringFromTab = !this.host.homeSelection.active;
+			if (enteringFromTab) {
+				this.host.clearCompactionHistoryNotice();
+				manager.setDraft(manager.getActive().id, this.host.editorText());
+				syncHomeSelectionToTab(this.host.homeSelection, this.host.homeRoster(), manager.getActive().id);
+				// Entering from an agent the filter hides must still select a visible row.
+				clampHomeSelectedTabIndex(this.host.homeSelection, this.host.homeRoster());
+				// Home and Agents cover every tab, so a parked dialog is not shown here either;
+				// the chip and the roster card report the wait until the user goes back to the tab.
+				if (this.host.activeTabIdForUi) {
+					this.host.parkTabInteractions(this.host.activeTabIdForUi);
+					this.host.detachExtensionTerminalInputListeners(this.host.activeTabIdForUi);
+				}
+				this.host.setProgramResumeTabId(null);
+				this.host.reportProgramResume();
+				// Home covers every tab: the tab behind it is not the one being watched, so a run that
+				// finishes here becomes the unread completion the roster and the chip can report.
+				manager.setHomeInFront(true);
+				// Vim is a modal surface over an agent transcript; Home is a different
+				// surface, so the composer must not stay locked behind it.
+				this.host.leaveVimMode();
+				this.host.parkFooterForHome();
+				this.host.hideStatusForHome();
+				// Home owns the viewport now, so the tab behind it keeps its own row for its return.
+				if (this.host.activeTabIdForUi) this.host.captureScroll(this.host.activeTabIdForUi);
 			}
-			this.host.homeSelection.active = true;
-			this.host.setProgramResumeTabId(null);
-			this.host.reportProgramResume();
-			// Home covers every tab: the tab behind it is not the one being watched, so a run that
-			// finishes here becomes the unread completion the roster and the chip can report.
-			manager.setHomeInFront(true);
+			this.host.homeView?.resetCapture();
+			this.host.homeLauncherView?.resetCapture();
+			setHomeSurface(this.host.homeSelection, target);
 			this.host.applyFullscreenScrollbarSetting();
-			// Vim is a modal surface over an agent transcript; Home is a different
-			// surface, so the composer must not stay locked behind it.
-			this.host.leaveVimMode();
 			this.host.setEditorText("");
 			this.host.updateEditorBorderColor();
-			this.host.parkFooterForHome();
-			this.host.hideStatusForHome();
 			this.host.requestWidgetRender();
-			// Home owns the scroll view now, so the tab behind it keeps its own row for its return.
-			if (this.host.activeTabIdForUi) this.host.captureScroll(this.host.activeTabIdForUi);
-			this.host.documentContainer.clear();
-			if (this.host.homeView) this.host.documentContainer.addChild(this.host.homeView);
+			this.host.mountHomeSurface(target);
 			// The transcript's blocks are a different set now; drop the windowed height table.
 			this.host.windowedTranscript?.resetMeasurements();
 			this.host.transcriptScrollView?.scrollToStart();
@@ -212,11 +378,13 @@ export class HomeController {
 	/** Put the bound tab's transcript back and drop Home's ephemeral composer text. */
 	leaveHome(): void {
 		if (!this.host.homeSelection.active) return;
-		this.host.homeSelection.active = false;
+		setHomeSurface(this.host.homeSelection, "none");
 		// An agent transcript is back in front, so the focused tab is the watched one again.
 		this.host.tabManager?.setHomeInFront(false);
-		this.host.applyFullscreenScrollbarSetting();
 		this.host.homeView?.resetCapture();
+		this.host.homeLauncherView?.resetCapture();
+		this.host.mountHomeSurface("none");
+		this.host.applyFullscreenScrollbarSetting();
 		this.host.setEditorText("");
 		this.host.updateEditorBorderColor();
 		this.host.restoreFooterAfterHome();
@@ -290,7 +458,6 @@ export class HomeController {
 				const snapshot = this.snapshotFor(entry.tab);
 				return { card: this.cardFor(entry.tab, snapshot), messages: snapshot.messages };
 			}),
-			packageUpdates: this.host.packageUpdates,
 			selectedIndex: this.host.homeSelection.selectedIndex,
 			nonIdleOnly: this.host.homeSelection.nonIdleOnly,
 			// A dialog that opens over the page must drop any captured button press.
@@ -312,10 +479,14 @@ export class HomeController {
 		return Math.max(4, this.host.ui.terminal.rows - barRows - 6);
 	}
 
-	/** Run a heading button's command on the tab the roster has selected. */
+	/** Run a masthead or heading button action on the Agents view. */
 	async runAction(action: HomeAction): Promise<void> {
 		const manager = this.host.tabManager;
 		if (!manager || !this.host.homeSelection.active) return;
+		if (action === "home") {
+			await this.host.activateHome();
+			return;
+		}
 		// Dim the buttons and ignore further presses until the command finishes.
 		this.host.homeView?.setActionPending(true);
 		this.host.ui.requestRender();
@@ -332,10 +503,53 @@ export class HomeController {
 		}
 	}
 
-	/** `up`/`down` on Home. Declines the key anywhere else so the editor keeps it. */
+	/** Lightweight view model for the centered Home launcher; avoids reading transcript snapshots. */
+	getLauncherModel(): HomeLauncherModel {
+		const roster = this.host.homeRoster();
+		const model = this.resolvedLaunchModel();
+		const thinking = this.resolvedLaunchThinkingLevel();
+		return {
+			version: this.host.version,
+			workdir: this.host.displayWorkdir(this.resolvedLaunchWorkdir()),
+			model: this.host.displayOverride("model") ?? (model ? `${model.provider}/${model.id}` : "-"),
+			thinking:
+				this.host.displayOverride("thinking") ??
+				(thinking ? thinking.charAt(0).toUpperCase() + thinking.slice(1) : "Off"),
+			iconMode: this.host.iconMode,
+			agentCount: roster.length,
+			workingCount: roster.filter((entry) => isWorkingStatus(entry.status)).length,
+			waitingCount: roster.filter((entry) => entry.tab !== undefined && this.host.tabWaitingForInput(entry.tab.id))
+				.length,
+			loadingCount: roster.filter((entry) => !entry.tab || entry.tab.loading).length,
+			packageUpdates: this.host.packageUpdates,
+			overlayOpen: this.host.ui.hasOverlay(),
+			animate: this.host.homeAnimation,
+		};
+	}
+
+	/** Run a launcher action button (`[ Agents (...) ]` or `[ Resume ]`). */
+	async runLauncherAction(action: HomeLauncherAction): Promise<void> {
+		const manager = this.host.tabManager;
+		if (!manager || !isHomeLauncherActive(this.host.homeSelection)) return;
+		if (action === "agents") {
+			if (this.host.homeRoster().length > 0) await this.host.activateAgents();
+			return;
+		}
+		this.host.homeLauncherView?.setActionPending(true);
+		this.host.ui.requestRender();
+		try {
+			await this.host.submitHomeCommand("/resume");
+		} finally {
+			this.host.homeLauncherView?.setActionPending(false);
+			this.host.homeLauncherView?.resetCapture();
+			this.host.ui.requestRender();
+		}
+	}
+
+	/** `up`/`down` on Agents. Declines the key on Home or tabs so the editor keeps it. */
 	handleSelect(delta: number): boolean {
 		const manager = this.host.tabManager;
-		if (!manager || !this.host.homeSelection.active || this.host.ui.hasOverlay()) return false;
+		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasOverlay()) return false;
 		if (this.host.isShowingAutocomplete()) return false;
 		const roster = this.host.homeRoster();
 		if (roster.length === 0) return false;
@@ -348,7 +562,7 @@ export class HomeController {
 
 	handleToggleNonIdle(): boolean {
 		const manager = this.host.tabManager;
-		if (!manager || !this.host.homeSelection.active || this.host.ui.hasOverlay()) return false;
+		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasOverlay()) return false;
 		if (this.host.isShowingAutocomplete()) return false;
 		const roster = this.host.homeRoster();
 		if (roster.length === 0) return false;
@@ -357,10 +571,10 @@ export class HomeController {
 		return true;
 	}
 
-	/** `right` on Home: attach to the selected agent. An empty composer is required. */
+	/** `right` on Agents with an empty composer attaches to the selected agent; declined on Home. */
 	handleAttach(): boolean {
 		const manager = this.host.tabManager;
-		if (!manager || !this.host.homeSelection.active || this.host.ui.hasOverlay()) return false;
+		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasOverlay()) return false;
 		if (this.host.isShowingAutocomplete()) return false;
 		if (this.host.editorText().length > 0) return false;
 		const roster = this.host.homeRoster();
@@ -373,9 +587,9 @@ export class HomeController {
 	}
 
 	/**
-	 * `enter` on Home. Plain text goes to the selected tab's session while Home
-	 * keeps focus; a `/command` or `!shell` acts on the bound session, so it
-	 * attaches first and then submits through the normal dispatcher.
+	 * `enter` on Home or Agents.
+	 * - On Home: launch a new agent (or reuse a clean startup tab) with the pre-launch config and attach.
+	 * - On Agents: send plain text to the selected tab while keeping focus, or attach for `/command` / `!shell`.
 	 *
 	 * `data` is the raw key: the `enter` binding also matches a bare newline
 	 * (`ctrl+j`), which must keep inserting a newline in the composer.
@@ -385,6 +599,9 @@ export class HomeController {
 		if (!manager || !this.host.homeSelection.active || this.host.ui.hasOverlay()) return false;
 		if (this.host.isShowingAutocomplete()) return false;
 		if (data === "\n") return false;
+		if (isHomeLauncherActive(this.host.homeSelection)) {
+			return this.handleLaunchSend();
+		}
 		const roster = this.host.homeRoster();
 		if (roster.length === 0) return false;
 		const text = (this.host.editor.getExpandedText?.() ?? this.host.editorText()).trim();
@@ -419,14 +636,104 @@ export class HomeController {
 		return true;
 	}
 
-	/** `left` from an agent tab with an empty composer returns to Home. */
+	private handleLaunchSend(): boolean {
+		const text = (this.host.editor.getExpandedText?.() ?? this.host.editorText()).trim();
+		if (!text) return true;
+		if (text.startsWith("!")) {
+			this.host.notifyToast(
+				"warning",
+				"Shell commands (!) are not available on Home. Start or open an agent tab first.",
+			);
+			return true;
+		}
+		if (text.startsWith("/")) {
+			if (!isAllowedHomeLauncherCommand(text)) {
+				const name = parseSlashCommandName(text);
+				this.host.notifyToast(
+					"warning",
+					name
+						? `/${name} is not available on Home. Start or open an agent tab first.`
+						: "Slash command is not available on Home. Start or open an agent tab first.",
+				);
+				return true;
+			}
+			this.host.setEditorText("");
+			void this.host.submitHomeCommand(text);
+			return true;
+		}
+		this.host.setEditorText("");
+		void this.launchPrompt(text);
+		return true;
+	}
+
+	private async launchPrompt(text: string): Promise<void> {
+		const manager = this.host.tabManager;
+		if (!manager) return;
+		const targetWorkdir = this.resolvedLaunchWorkdir();
+		const tab = this.findReusableEmptyTab(targetWorkdir) ?? (await this.host.createLaunchTab(targetWorkdir));
+		if (!tab) {
+			if (isHomeLauncherActive(this.host.homeSelection) && !this.host.editorText()) {
+				this.host.setEditorText(text);
+			}
+			return;
+		}
+		const session = tab.runtime.session;
+		try {
+			if (this.launchConfig.model && session.model !== this.launchConfig.model) {
+				await session.setModel(this.launchConfig.model, { persist: false });
+			}
+			if (this.launchConfig.thinkingLevel) {
+				session.setThinkingLevel(this.launchConfig.thinkingLevel, { persist: false });
+			}
+		} catch (error) {
+			this.host.showError(error instanceof Error ? error.message : String(error));
+		}
+		await this.host.activateTab(tab);
+		this.host.recordPromptHistory(text, tab);
+		this.host
+			.runInTabConsole(tab, () => session.prompt(text))
+			.then(
+				() => this.host.ui.requestRender(),
+				(error: unknown) => this.host.restoreFailedPrompt(text, tab, session, error),
+			);
+	}
+
+	/**
+	 * Reuse the lone untouched startup tab on a cold launch when it sits in the
+	 * requested workdir, avoiding an orphan empty `Agent 1` tab beside the first prompt.
+	 */
+	private findReusableEmptyTab(targetWorkdir: string): AgentTab | undefined {
+		const manager = this.host.tabManager;
+		if (!manager || this.host.restoringTabs.length > 0) return undefined;
+		const tabs = manager.list();
+		if (tabs.length !== 1) return undefined;
+		const only = tabs[0]!;
+		if (only.loading || only.status !== "idle") return undefined;
+		const session = only.runtime.session;
+		if (session.isStreaming || session.messages.length > 0) return undefined;
+		if (path.resolve(only.runtime.cwd) !== path.resolve(targetWorkdir)) return undefined;
+		return only;
+	}
+
+	/**
+	 * `left` with an empty composer steps left along `Home <-> Agents <-> Agent Tab`:
+	 * - From an agent tab: opens Agents.
+	 * - From Agents: returns to Home.
+	 */
 	handleReturn(): boolean {
 		const manager = this.host.tabManager;
-		if (!manager || this.host.homeSelection.active || this.host.ui.hasOverlay()) return false;
+		if (!manager || this.host.ui.hasOverlay()) return false;
 		if (this.host.isShowingAutocomplete()) return false;
 		if (this.host.editorText().length > 0) return false;
-		void this.host.activateHome();
-		return true;
+		if (!this.host.homeSelection.active) {
+			void this.host.activateAgents();
+			return true;
+		}
+		if (isAgentsSurfaceActive(this.host.homeSelection)) {
+			void this.host.activateHome();
+			return true;
+		}
+		return false;
 	}
 
 	/** True when the non-idle filter hides the selected row, so Home cannot act on it. */

@@ -99,6 +99,7 @@ export interface SettingsConfig {
 	boxedHiddenThinking: boolean;
 	iconMode: IconMode;
 	showResponseModelNotices: boolean;
+	homeAnimation: boolean;
 }
 
 export interface SettingsCallbacks {
@@ -142,6 +143,7 @@ export interface SettingsCallbacks {
 	onBoxedHiddenThinkingChange: (enabled: boolean) => void;
 	onIconModeChange: (mode: IconMode) => void;
 	onShowResponseModelNoticesChange: (enabled: boolean) => void;
+	onHomeAnimationChange: (enabled: boolean) => void;
 	/** Called after any row changed, so a caller can bring other surfaces onto the new value. */
 	onSettingsChanged?: () => void;
 	onCancel: () => void;
@@ -842,6 +844,14 @@ export class SettingsSelectorComponent extends Container {
 				currentValue: config.showResponseModelNotices ? "true" : "false",
 				values: ["true", "false"],
 			},
+			{
+				id: "home-animation",
+				label: "Home launch animation",
+				section: "MixCode",
+				description: "Animate the MixCode Home hero logo shimmer and subtle background stars",
+				currentValue: config.homeAnimation ? "true" : "false",
+				values: ["true", "false"],
+			},
 		];
 
 		// Only show image toggle if terminal supports it
@@ -1069,6 +1079,9 @@ export class SettingsSelectorComponent extends Container {
 						break;
 					case "response-model-notices":
 						callbacks.onShowResponseModelNoticesChange(newValue === "true");
+						break;
+					case "home-animation":
+						callbacks.onHomeAnimationChange(newValue === "true");
 						break;
 				}
 				callbacks.onSettingsChanged?.();

@@ -1,7 +1,13 @@
 import type { EditorComponent } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import { emitMarkDone } from "../../../../core/mixcode/extension-event-bus.ts";
-import { HOME_TAB_ID, type HomeSelectionState, selectHomeTabById } from "../../../../core/mixcode/home/home-state.ts";
+import {
+	HOME_LAUNCHER_SLASH_COMMANDS,
+	HOME_TAB_ID,
+	type HomeSelectionState,
+	isHomeLauncherActive,
+	selectHomeTabById,
+} from "../../../../core/mixcode/home/home-state.ts";
 import type { AgentTab, TabManager } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { isTabColorName, TAB_COLOR_NAMES } from "../../../../core/mixcode/multi-tab/types.ts";
 import type { SessionManager } from "../../../../core/session-manager.ts";
@@ -350,9 +356,16 @@ export class ForkCommands {
 	/** Restore the displaced draft to its mounted surface, unless /editor wrote a result. */
 	async runPalette(name: string): Promise<void> {
 		const text = `/${name}`;
-		// Home's composer owns no draft: the tab the submit attaches owns the one this command
-		// displaces, so attach that tab before the composer is read.
-		if (this.host.routing.homeSelection.active) await this.host.routing.attachHomeSelection();
+		if (isHomeLauncherActive(this.host.routing.homeSelection)) {
+			if (!HOME_LAUNCHER_SLASH_COMMANDS.has(name)) {
+				this.host.actions.error(`/${name} is not available on Home. Start or open an agent tab first.`);
+				return;
+			}
+		} else if (this.host.routing.homeSelection.active) {
+			// Agents' composer owns no draft: the tab the submit attaches owns the one this command
+			// displaces, so attach that tab before the composer is read.
+			await this.host.routing.attachHomeSelection();
+		}
 		const draft = this.host.composer.editor.getText();
 		// Every tab shares one composer, so a draft belongs to the surface that mounts it. A command
 		// that switches tabs must hand the draft back there instead of typing it into the tab it

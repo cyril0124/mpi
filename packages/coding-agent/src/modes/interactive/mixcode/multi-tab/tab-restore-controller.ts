@@ -112,32 +112,33 @@ export class TabRestoreController {
 		this.host.tabs?.publishFocus();
 	}
 
-	async restoreOpenTabsOnStartup(): Promise<void> {
+	async restoreOpenTabsOnStartup(): Promise<boolean> {
 		const manager = this.host.tabManager;
 		if (!manager) {
 			this.host.setTabsRestoreAttempted(true);
-			return;
+			return false;
 		}
+		let enteredHome = false;
 		try {
 			const session = this.host.session;
-			if (!session.sessionManager.isPersisted()) return;
+			if (!session.sessionManager.isPersisted()) return false;
 			// A fresh session may still hold a startup `custom` entry, so look for
 			// actual conversation turns to distinguish it from a resumed session.
 			if (session.sessionManager.buildSessionContext().messages.some((m) => this.host.isConversationMessage(m))) {
-				return;
+				return false;
 			}
 
 			// Shared state: open_tabs.json holds the ordered session ids, and
 			// mixcode_state.json holds titles, colors, and workdirs.
 			const stored = readOpenTabs(this.host.tabsWorkdir);
-			if (stored.kind !== "ok" || stored.snapshot.sessionIds.length === 0) return;
+			if (stored.kind !== "ok" || stored.snapshot.sessionIds.length === 0) return false;
 			const snapshot = stored.snapshot;
 			const meta = readTabMeta(this.host.tabsWorkdir);
 			const currentId = session.sessionManager.getSessionId();
 			const sessionDir = session.sessionManager.getSessionDir();
 			// The recorded startup session is already open as this instance's first tab.
 			const entries = snapshot.sessionIds.filter((id) => id !== currentId);
-			if (entries.length === 0) return;
+			if (entries.length === 0) return false;
 			// Sessions sitting in the trash were deleted on purpose. A restore that rebuilt one of
 			// them leaves a placeholder file behind, so the id has to be checked against the trash
 			// rather than against the files on disk. The trash is shared across project directories
@@ -161,6 +162,7 @@ export class TabRestoreController {
 				}),
 			);
 			await this.host.activateHome();
+			enteredHome = true;
 			// Awaited: the loader is what settles the layout, and peer sync must not
 			// start before it, or the poll opens a second tab for every session the
 			// loader has not reached yet. Home is already on screen, so the first
@@ -174,9 +176,11 @@ export class TabRestoreController {
 				activeSessionId: snapshot.activeSessionId,
 				trashedDirsBySessionId,
 			});
+			return true;
 		} catch (error) {
 			this.host.setRestoringTabs([]);
 			this.host.showWarning(`Could not restore tabs: ${error instanceof Error ? error.message : String(error)}`);
+			return enteredHome;
 		} finally {
 			// Persisting stays off while a loader is still building the layout, so a change
 			// the user makes meanwhile cannot write a partial one over the recorded set; the

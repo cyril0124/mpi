@@ -153,6 +153,7 @@ async function bootInline(options: {
 				boxedHiddenThinking: true,
 				icons: { mode: "nerd" },
 				showResponseModelNotices: true,
+				homeAnimation: true,
 			},
 		},
 		transcriptScrollView: undefined,
@@ -610,10 +611,11 @@ describe("inline widget tab state", () => {
 		// Home replaces the document's children while it owns the surface.
 		documentContainer.addChild(new Container());
 		const context = {
-			homeSelection: { active: true },
+			homeSelection: { active: true, surface: "agents" },
 			settingsManager: { getFullscreenScrollbar: () => "always" },
 			transcriptScrollView: { setScrollbar },
 			homeView: { resetCapture: () => {} },
+			mountHomeSurface: () => {},
 			setEditorText: () => {},
 			updateEditorBorderColor: () => {},
 			restoreFooterAfterHome: () => {},

@@ -53,12 +53,12 @@ id。本页说明 fork 重新绑定了什么、新增了哪些 id、composer 按
 | `app.tabJump.selectPrevious` | `up`、`ctrl+k`、`shift+tab` | Tab Jump：上移高亮 |
 | `app.tabJump.selectNext` | `down`、`ctrl+j`、`tab` | Tab Jump：下移高亮 |
 | `app.tabJump.toggleNonIdle` | `ctrl+f` | Tab Jump：只显示有内容的标签页 |
-| `app.home.returnHome` | `left` | 输入框为空时回到 MixCode Home —— 见 [MixCode Home](home.zh.md) |
-| `app.home.selectPrevious` | `up` | Home：上一个 agent |
-| `app.home.selectNext` | `down` | Home：下一个 agent |
-| `app.home.attach` | `right` | Home：接入高亮的 agent |
-| `app.home.send` | `enter` | Home：把输入框内容发给高亮的 agent |
-| `app.home.toggleNonIdle` | `ctrl+f` | Home：非空闲过滤 |
+| `app.home.returnHome` | `left` | 输入框为空时：从 agent 标签页进入 Agents，从 Agents 回到 MixCode Home —— 见 [MixCode Home](home.zh.md) |
+| `app.home.selectPrevious` | `up` | Agents：上一个 agent |
+| `app.home.selectNext` | `down` | Agents：下一个 agent |
+| `app.home.attach` | `right` | Agents：接入高亮的 agent |
+| `app.home.send` | `enter` | Home：启动 agent；Agents：把输入框内容发给高亮的 agent |
+| `app.home.toggleNonIdle` | `ctrl+f` | Agents：非空闲过滤 |
 | `app.widgets.panel` | `right` | 输入框为空时切换挂件侧栏 —— 见 [组件布局](widget-layout.zh.md) |
 | `app.workdir.parent` | `left` | 工作目录选择器：回到上级目录 |
 | `app.workdir.enterDir` | `tab` | 工作目录选择器：进入高亮目录 |
@@ -120,8 +120,8 @@ id。本页说明 fork 重新绑定了什么、新增了哪些 id、composer 按
 
 `Escape` 按固定顺序逐条判断，命中第一条就停止：
 
-1. 屏幕上显示的是 MixCode Home：什么也不做。Home 是导航界面，输入框也是临时的，`Escape` 不会落到它背后的标签页；
-   要中断那一轮就在它自己的标签页上按，离开 Home 则用选中行上的 `→` 或 `tab`。
+1. 屏幕上显示的是 MixCode Home 或 Agents：什么也不做。两个界面都是导航页，输入框也是临时的，`Escape`
+   不会落到背后的标签页；要中断那一轮就在它自己的标签页上按，离开则用 `tab`（或在 Agents 选中行上按 `→`）。
 2. 屏幕上显示的标签页正在压缩或正在生成分支摘要：取消它，正在压缩或正在总结的状态行也是这么提示的。发生在别的
    标签页上时不动它，切到那个标签页再取消。
 3. 屏幕上显示的标签页正在自动重试：取消该重试，正在重试的状态行也是这么提示的。重试发生在别的标签页上时不动它，

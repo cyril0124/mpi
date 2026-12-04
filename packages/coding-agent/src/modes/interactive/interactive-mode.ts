@@ -202,6 +202,7 @@ import {
 	type BatchCommandHost,
 	bashAlreadyRunningWarning,
 	bindActiveTabShimmerRedraw,
+	bindHomeBackdropRedraw,
 	bindRuntimeCallbacksImpl,
 	bindTabLoadingRedraw,
 	bindWorkingIndicatorRedraw,
@@ -224,6 +225,7 @@ import {
 	createVimTabState,
 	createWidgetPanelTabState,
 	DEFAULT_BOXED_HIDDEN_THINKING,
+	DEFAULT_HOME_ANIMATION,
 	DEFAULT_ICON_MODE,
 	DEFAULT_INLINE_WIDGETS,
 	DEFAULT_SHOW_RESPONSE_MODEL_NOTICES,
@@ -239,10 +241,16 @@ import {
 	ForkCommands,
 	flushSteerQueue,
 	getConsoleHistory,
+	HOME_BACKDROP_MIN_HEIGHT,
+	HOME_BACKDROP_MIN_WIDTH,
 	HOME_TAB_ID,
 	type HomeAction,
 	HomeController,
+	type HomeLauncherAction,
+	type HomeLauncherModel,
+	HomeLauncherView,
 	type HomeRosterEntry,
+	type HomeSurface,
 	HomeView,
 	type HomeViewModel,
 	handleResumeIntoTabImpl,
@@ -256,9 +264,11 @@ import {
 	type InlineWidgetTabState,
 	type InputMetaData,
 	interruptArmMessage,
+	isAgentsSurfaceActive,
 	isContextLimitActive,
 	isConversationMessage,
 	isHomeCommandInput,
+	isHomeLauncherActive,
 	isProjectSkillsOnlyEnabled,
 	isUserMessageBlock,
 	isWorkingStatus,
@@ -338,6 +348,7 @@ import {
 	WorkdirController,
 	wireConsoleSink,
 	writeBoxedHiddenThinkingSetting,
+	writeHomeAnimationSetting,
 	writeIconModeSetting,
 	writeInlineWidgetsSetting,
 	writeShowResponseModelNoticesSetting,
@@ -800,6 +811,8 @@ export class InteractiveMode {
 	/** Extension packages the startup check found outdated; Home lists them above the roster. */
 	private packageUpdates: string[] = [];
 	private homeView: HomeView | undefined;
+	private homeLauncherView: HomeLauncherView | undefined;
+	private chatEditorSlot: Container;
 	/** Last context reading, reused until the active session's messages or model change. */
 	private contextUsageCache:
 		| {
@@ -816,6 +829,8 @@ export class InteractiveMode {
 	private stopWorkingIndicatorRedraw: (() => void) | undefined;
 	/** Stopper for the interval that repaints a loading chip's spinner. */
 	private stopTabLoadingRedraw: (() => void) | undefined;
+	/** Stopper for the interval that animates the Home launcher hero shimmer and ambient stars. */
+	private stopHomeBackdropRedraw: (() => void) | undefined;
 	/** Workdir that scopes the persisted open-tab layout. */
 	private readonly tabsWorkdir: string;
 	/** Vim-mode state used when no tab manager exists (single-session fallback). */
@@ -891,6 +906,7 @@ export class InteractiveMode {
 			boxedHiddenThinking: DEFAULT_BOXED_HIDDEN_THINKING,
 			icons: { mode: DEFAULT_ICON_MODE },
 			showResponseModelNotices: DEFAULT_SHOW_RESPONSE_MODEL_NOTICES,
+			homeAnimation: DEFAULT_HOME_ANIMATION,
 		},
 	};
 	/** Set when the settings file could not be read; reported once the UI is up. */
@@ -1007,6 +1023,8 @@ export class InteractiveMode {
 		this.editor = this.defaultEditor;
 		this.editorContainer = new Container();
 		this.editorContainer.addChild(this.editor as Component);
+		this.chatEditorSlot = new Container();
+		this.chatEditorSlot.addChild(this.editorContainer);
 		this.footerDataProvider = new FooterDataProvider(this.sessionManager.getCwd());
 		this.footer = new MixcodeDockFooter(
 			this.session,
@@ -1084,7 +1102,7 @@ export class InteractiveMode {
 	private createBaseAutocompleteProvider(): AutocompleteProvider {
 		return new CombinedAutocompleteProvider(
 			collectSlashCommands(InteractiveMode.commandSource(this)),
-			this.sessionManager.getCwd(),
+			this.mixcodeAutocompleteCwd(),
 			this.fdPath,
 		);
 	}
@@ -1257,7 +1275,7 @@ export class InteractiveMode {
 			pendingMessages: this.pendingMessagesContainer,
 			status: this.statusContainer,
 			widgetsAbove: this.dockWidgets.above,
-			editor: this.editorContainer,
+			editor: this.chatEditorSlot,
 			widgetsBelow: this.dockWidgets.below,
 			footer: this.footerContainer,
 			// The side panel splits the transcript rows while it is visible; the
@@ -1269,17 +1287,14 @@ export class InteractiveMode {
 		});
 		this.transcriptScrollView = viewport.transcript;
 		this.initMixcodeTabChrome();
-		this.fullscreenLayoutRoot = new TuiLayouts.VStack([
-			{ component: this.tabBarContainer!, basis: "auto", grow: 0, shrink: 1, minSize: 0 },
-			{ component: viewport.root, basis: 0, grow: 1, shrink: 1, minSize: 1 },
-		]);
+		this.fullscreenLayoutRoot = this.buildMixcodeFullscreenRoot(viewport.root);
 		this.mountInteractiveTui(this.renderer, [
 			this.tabBarContainer!,
 			this.documentContainer,
 			this.pendingMessagesContainer,
 			this.statusContainer,
 			this.dockWidgets.above,
-			this.editorContainer,
+			this.chatEditorSlot,
 			this.dockWidgets.below,
 			this.footerContainer,
 		]);
@@ -4499,13 +4514,7 @@ export class InteractiveMode {
 	}
 
 	private updateEditorBorderColor(): void {
-		if (this.homeSelection.active) {
-			// Home is not an agent: frame the composer with the neutral thinking colour.
-			this.editor.borderColor = theme.getThinkingBorderColor("off");
-			this.activeStatusIndicator?.invalidate();
-			this.ui.requestRender();
-			return;
-		}
+		if (this.applyMixcodeEditorBorderColor()) return;
 		if (this.vimTabState().active) {
 			// Vim mode is a modal transcript surface; frame the locked editor distinctly.
 			this.editor.borderColor = (str: string) => theme.fg("borderAccent", str);
@@ -4520,6 +4529,7 @@ export class InteractiveMode {
 	}
 
 	private cycleThinkingLevel(): void {
+		if (InteractiveMode.homeFor(this).tryCycleLaunchThinkingLevel()) return;
 		const newLevel = this.session.cycleThinkingLevel();
 		if (newLevel === undefined) {
 			this.showStatus("Current model does not support thinking");
@@ -4997,6 +5007,7 @@ export class InteractiveMode {
 					boxedHiddenThinking: this.mixcodeSettings.ui.boxedHiddenThinking,
 					iconMode: this.mixcodeSettings.ui.icons.mode,
 					showResponseModelNotices: this.mixcodeSettings.ui.showResponseModelNotices,
+					homeAnimation: this.mixcodeSettings.ui.homeAnimation,
 				},
 				{
 					onAutoCompactChange: (enabled) => {
@@ -5188,6 +5199,9 @@ export class InteractiveMode {
 					onShowResponseModelNoticesChange: (enabled) => {
 						this.setShowResponseModelNoticesGlobal(enabled);
 					},
+					onHomeAnimationChange: (enabled) => {
+						this.setHomeAnimationGlobal(enabled);
+					},
 					onNoticeChange: (key, shown) => {
 						this.settingsManager.setNotice(key, shown);
 						// Cache miss, cache warming and compaction notices are derived when the transcript renders.
@@ -5205,7 +5219,7 @@ export class InteractiveMode {
 	}
 
 	private handleThinkingCommand(searchTerm?: string): void {
-		const availableLevels = this.session.getAvailableThinkingLevels();
+		const availableLevels = this.mixcodeThinkingLevels();
 		if (!searchTerm) {
 			this.showThinkingSelector();
 			return;
@@ -5222,6 +5236,7 @@ export class InteractiveMode {
 	}
 
 	private selectThinkingLevel(level: ThinkingLevel, persist: boolean): void {
+		if (InteractiveMode.homeFor(this).trySelectLaunchThinkingLevel(level, persist)) return;
 		try {
 			this.session.setThinkingLevel(level, { persist });
 			this.footer.invalidate();
@@ -5239,8 +5254,8 @@ export class InteractiveMode {
 				done();
 			};
 			const selector = new ThinkingSelectorComponent(
-				this.session.thinkingLevel ?? DEFAULT_THINKING_LEVEL,
-				this.session.getAvailableThinkingLevels(),
+				this.mixcodeCurrentThinkingLevel(),
+				this.mixcodeThinkingLevels(),
 				(level) => selectLevel(level, false),
 				() => {
 					done();
@@ -5261,6 +5276,7 @@ export class InteractiveMode {
 
 		const model = await this.findExactModelMatch(searchTerm);
 		if (model) {
+			if (InteractiveMode.homeFor(this).trySelectLaunchModel(model, false)) return;
 			try {
 				await this.session.setModel(model, { persist: false });
 				this.dropContextLimitOverride();
@@ -5405,6 +5421,7 @@ export class InteractiveMode {
 	private showModelSelector(initialSearchInput?: string): void {
 		this.showSelector((done) => {
 			const selectModel = async (model: Model<any>, persist: boolean) => {
+				if (InteractiveMode.homeFor(this).trySelectLaunchModel(model, persist, done)) return;
 				try {
 					await this.session.setModel(model, { persist });
 					this.dropContextLimitOverride();
@@ -5423,7 +5440,7 @@ export class InteractiveMode {
 			const defaultModel = this.settingsManager.getDefaultModel();
 			const selector = new ModelSelectorComponent(
 				this.ui,
-				this.session.model,
+				this.mixcodeCurrentModel(),
 				this.session.modelRuntime,
 				this.session.scopedModels,
 				(model) => selectModel(model, false),
@@ -7312,12 +7329,7 @@ export class InteractiveMode {
 	}
 
 	stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): void {
-		this.stopTabShimmerRedraw?.();
-		this.stopTabShimmerRedraw = undefined;
-		this.stopWorkingIndicatorRedraw?.();
-		this.stopWorkingIndicatorRedraw = undefined;
-		this.stopTabLoadingRedraw?.();
-		this.stopTabLoadingRedraw = undefined;
+		this.stopMixcodeRedrawLoops();
 		this.disposeActiveSelector();
 		if (this.settingsManager.getShowTerminalProgress()) {
 			this.ui.terminal.setProgress(false);
@@ -7808,11 +7820,20 @@ export class InteractiveMode {
 			get homeView() {
 				return mode.homeView;
 			},
+			get homeLauncherView() {
+				return mode.homeLauncherView;
+			},
 			get version() {
 				return mode.version;
 			},
 			get tabsWorkdir() {
 				return mode.tabsWorkdir;
+			},
+			get iconMode() {
+				return mode.mixcodeSettings.ui.icons.mode;
+			},
+			get homeAnimation() {
+				return mode.mixcodeSettings.ui.homeAnimation;
 			},
 			get packageUpdates() {
 				return mode.packageUpdates;
@@ -7873,6 +7894,18 @@ export class InteractiveMode {
 			tabWaitingForInput: (tabId) => mode.tabWaitingForInput(tabId),
 			activateTab: (tab) => mode.activateTab(tab),
 			activateHome: () => mode.activateHome(),
+			activateAgents: () => mode.activateAgents(),
+			mountHomeSurface: (surface) => mode.mountHomeSurface(surface),
+			defaultLaunchModel: () => mode.session.state.model,
+			defaultLaunchThinkingLevel: () =>
+				mode.settingsManager.getDefaultThinkingLevel() ?? mode.session.thinkingLevel ?? DEFAULT_THINKING_LEVEL,
+			setDefaultModelAndProvider: (provider, id) => mode.settingsManager.setDefaultModelAndProvider(provider, id),
+			setDefaultThinkingLevel: (level) => mode.settingsManager.setDefaultThinkingLevel(level),
+			setupAutocompleteProvider: () => mode.setupAutocompleteProvider(),
+			openWorkdirPicker: (options) => InteractiveMode.workdirFor(mode).openPicker(options),
+			createLaunchTab: (workdir) => mode.createLaunchTab(workdir),
+			notifyToast: (type, message) => mode.notifyToast(type, message),
+			showError: (message) => mode.showError(message),
 			submitHomeCommand: (text) => mode.submitHomeCommand(text),
 			recordPromptHistory: (text, tab) => mode.recordPromptHistory(text, tab),
 			restoreFailedPrompt: (text, tab, session, error) => mode.restoreFailedPrompt(text, tab, session, error),
@@ -8040,6 +8073,7 @@ export class InteractiveMode {
 			loginProviders: () => mode.getLoginProviderOptions(),
 			tabArguments: () => mode.getTabArgumentOptions(),
 			widgetKeys: () => mode.getWidgetKeys(),
+			homeLauncher: isHomeLauncherActive(mode.homeSelection),
 		};
 	}
 
@@ -8250,7 +8284,10 @@ export class InteractiveMode {
 		return {
 			tabs,
 			activeId,
-			home: { id: HOME_TAB_ID, label: "MixCode Home" },
+			home: {
+				id: HOME_TAB_ID,
+				label: isAgentsSurfaceActive(this.homeSelection) ? "Home › AGENTS" : "MixCode Home",
+			},
 			rulePainter: theme.getThinkingBorderColor(this.session.thinkingLevel || "off"),
 			// The bar may wrap, but it must not push the transcript out of the
 			// viewport; the surplus collapses into the overflow counts.
@@ -8441,6 +8478,121 @@ export class InteractiveMode {
 
 	private activateHome(): Promise<void> {
 		return InteractiveMode.homeFor(this).activateHome();
+	}
+
+	private activateAgents(): Promise<void> {
+		return InteractiveMode.homeFor(this).activateAgents();
+	}
+
+	private ensureHomeLauncherView(): HomeLauncherView {
+		if (!this.homeLauncherView) {
+			this.homeLauncherView = new HomeLauncherView({
+				editor: this.editorContainer,
+				getModel: () => this.getHomeLauncherModel(),
+				getHeight: () => this.homeLauncherHeight(),
+				onMetaAction: (action) => this.openMetaPicker(action),
+				onAction: (action) => void this.runHomeLauncherAction(action),
+			});
+		}
+		return this.homeLauncherView;
+	}
+
+	/**
+	 * Mount the requested Home surface without duplicating `editorContainer`:
+	 * - `"home"` moves `editorContainer` into `HomeLauncherView` (fullscreen switches via `VStack` `visible`,
+	 *   and regular mode renders `HomeLauncherView` in `documentContainer`).
+	 * - `"agents"` restores `editorContainer` to the bottom dock and mounts `HomeView` in `documentContainer`.
+	 * - `"none"` restores the chat viewport and bottom dock for the attached agent tab.
+	 */
+	private mountHomeSurface(surface: HomeSurface): void {
+		if (surface === "home") {
+			const launcher = this.ensureHomeLauncherView();
+			this.chatEditorSlot.clear();
+			this.documentContainer.clear();
+			this.documentContainer.addChild(launcher);
+			this.setupAutocompleteProvider();
+			return;
+		}
+		this.chatEditorSlot.clear();
+		this.chatEditorSlot.addChild(this.editorContainer);
+		if (surface === "agents") {
+			this.documentContainer.clear();
+			if (this.homeView) this.documentContainer.addChild(this.homeView);
+		}
+		this.setupAutocompleteProvider();
+	}
+
+	private buildMixcodeFullscreenRoot(viewportRoot: Component): Component {
+		return new TuiLayouts.VStack([
+			{ component: this.tabBarContainer!, basis: "auto", grow: 0, shrink: 1, minSize: 0 },
+			{
+				component: this.ensureHomeLauncherView(),
+				basis: 0,
+				grow: 1,
+				shrink: 1,
+				minSize: 1,
+				visible: () => isHomeLauncherActive(this.homeSelection),
+			},
+			{
+				component: viewportRoot,
+				basis: 0,
+				grow: 1,
+				shrink: 1,
+				minSize: 1,
+				visible: () => !isHomeLauncherActive(this.homeSelection),
+			},
+		]);
+	}
+
+	private mixcodeAutocompleteCwd(): string {
+		return isHomeLauncherActive(this.homeSelection)
+			? InteractiveMode.homeFor(this).resolvedLaunchWorkdir()
+			: this.sessionManager.getCwd();
+	}
+
+	private applyMixcodeEditorBorderColor(): boolean {
+		if (!this.homeSelection.active) return false;
+		const level = isHomeLauncherActive(this.homeSelection)
+			? InteractiveMode.homeFor(this).resolvedLaunchThinkingLevel() || "off"
+			: "off";
+		this.editor.borderColor = theme.getThinkingBorderColor(level);
+		this.activeStatusIndicator?.invalidate();
+		this.ui.requestRender();
+		return true;
+	}
+
+	private mixcodeThinkingLevels(): ThinkingLevel[] {
+		return isHomeLauncherActive(this.homeSelection)
+			? InteractiveMode.homeFor(this).launchThinkingLevels()
+			: this.session.getAvailableThinkingLevels();
+	}
+
+	private mixcodeCurrentThinkingLevel(): ThinkingLevel {
+		return isHomeLauncherActive(this.homeSelection)
+			? InteractiveMode.homeFor(this).resolvedLaunchThinkingLevel()
+			: (this.session.thinkingLevel ?? DEFAULT_THINKING_LEVEL);
+	}
+
+	private mixcodeCurrentModel(): Model<any> | undefined {
+		return isHomeLauncherActive(this.homeSelection)
+			? InteractiveMode.homeFor(this).resolvedLaunchModel()
+			: this.session.model;
+	}
+
+	private async createLaunchTab(workdir: string): Promise<AgentTab | undefined> {
+		const manager = this.tabManager;
+		if (!manager) return undefined;
+		let created: AgentTab | undefined;
+		const create = async () => {
+			created = await manager.createTab({ workdir, focus: false });
+		};
+		try {
+			await (this.sharedTabLayout?.transaction(create) ?? create());
+			return created;
+		} catch (error) {
+			this.showError(`Failed to open tab: ${error instanceof Error ? error.message : String(error)}`);
+			return undefined;
+		}
 	}
 
 	private leaveHome(): void {
@@ -8669,8 +8821,18 @@ export class InteractiveMode {
 		return InteractiveMode.homeFor(this).getViewModel();
 	}
 
+	private getHomeLauncherModel(): HomeLauncherModel {
+		return InteractiveMode.homeFor(this).getLauncherModel();
+	}
+
 	private homeHeightFallback(): number {
 		return InteractiveMode.homeFor(this).heightFallback();
+	}
+
+	private homeLauncherHeight(): number {
+		const width = this.ui.terminal.columns;
+		const barRows = this.tabBarContainer?.render(width).length ?? 0;
+		return Math.max(4, this.ui.terminal.rows - barRows);
 	}
 
 	private async submitHomeCommand(text: string): Promise<void> {
@@ -8679,6 +8841,10 @@ export class InteractiveMode {
 
 	private runHomeAction(action: HomeAction): Promise<void> {
 		return InteractiveMode.homeFor(this).runAction(action);
+	}
+
+	private runHomeLauncherAction(action: HomeLauncherAction): Promise<void> {
+		return InteractiveMode.homeFor(this).runLauncherAction(action);
 	}
 
 	private handleHomeSelect(delta: number): boolean {
@@ -8805,11 +8971,13 @@ export class InteractiveMode {
 		InteractiveMode.extensionUiFor(this).disposeTabUi(tabId);
 	}
 
-	private handleWorkdirCommand(target: string): Promise<void> {
-		return InteractiveMode.workdirFor(this).handleCommand(target);
+	private async handleWorkdirCommand(target: string): Promise<void> {
+		if (InteractiveMode.homeFor(this).tryHandleLaunchWorkdirCommand(target)) return;
+		await InteractiveMode.workdirFor(this).handleCommand(target);
 	}
 
 	private openWorkdirPicker(): void {
+		if (InteractiveMode.homeFor(this).tryOpenLaunchWorkdirPicker()) return;
 		InteractiveMode.workdirFor(this).openPicker();
 	}
 
@@ -8829,7 +8997,7 @@ export class InteractiveMode {
 		InteractiveMode.restoreFor(this).persistExitLayout();
 	}
 
-	private restoreOpenTabsOnStartup(): Promise<void> {
+	private restoreOpenTabsOnStartup(): Promise<boolean> {
 		return InteractiveMode.restoreFor(this).restoreOpenTabsOnStartup();
 	}
 
@@ -9261,6 +9429,22 @@ export class InteractiveMode {
 			);
 		}
 		this.rebuildChatFromMessages();
+	}
+
+	/** Apply `ui.homeAnimation`: persist to MixCode settings and repaint Home immediately. */
+	private setHomeAnimationGlobal(enabled: boolean): void {
+		this.mixcodeSettings = {
+			...this.mixcodeSettings,
+			ui: { ...this.mixcodeSettings.ui, homeAnimation: enabled },
+		};
+		try {
+			writeHomeAnimationSetting(mixcodeSettingsFilePath(), enabled);
+		} catch (error) {
+			this.showWarning(
+				`Failed to save mixcode_settings.json: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+		this.ui.requestRender();
 	}
 
 	private attachExtensionTerminalInputListeners(tabId: string): void {
@@ -10501,6 +10685,7 @@ export class InteractiveMode {
 			getHeight: () => this.transcriptScrollView?.viewportHeight || this.homeHeightFallback(),
 			onAction: (action) => void this.runHomeAction(action),
 		});
+		this.ensureHomeLauncherView();
 		this.tabBarContainer = new Container();
 		this.tabBarContainer.addChild(
 			new TabBar(
@@ -10510,9 +10695,18 @@ export class InteractiveMode {
 					// keyboard: a floating overlay or a selector in the editor slot. Acting behind either
 					// would switch tabs under a surface the user is working in.
 					if (this.ui.hasCapturingOverlay() || this.activeSelectorToken !== undefined) return;
+					if (id === HOME_TAB_ID) {
+						// On Home itself, re-clicking `[Home]` opens Tab Jump; from Agents or any tab, it goes to Home.
+						if (isHomeLauncherActive(this.homeSelection)) {
+							this.showTabJump();
+							return;
+						}
+						void this.activateHome();
+						return;
+					}
 					// Re-clicking the chip of the tab already focused opens Tab Jump instead of
 					// re-activating it: the chip is then the second way into the switcher.
-					if (id === (this.homeSelection.active ? HOME_TAB_ID : this.tabManager?.getActive().id)) {
+					if (!this.homeSelection.active && id === this.tabManager?.getActive().id) {
 						this.showTabJump();
 						return;
 					}
@@ -10544,6 +10738,18 @@ export class InteractiveMode {
 				() => this.ui.requestRender(),
 				() => this.restoringTabs.length > 0 || (this.tabManager?.list().some((tab) => tab.loading) ?? false),
 			);
+			// Animate the Home launcher hero shimmer and ambient margin stars only while
+			// Home itself is unobstructed on a viewport large enough to frame them.
+			this.stopHomeBackdropRedraw = bindHomeBackdropRedraw(
+				() => this.ui.requestRender(),
+				() =>
+					isHomeLauncherActive(this.homeSelection) &&
+					this.mixcodeSettings.ui.homeAnimation &&
+					!this.ui.hasOverlay() &&
+					this.activeSelectorToken === undefined &&
+					this.ui.terminal.columns >= HOME_BACKDROP_MIN_WIDTH &&
+					this.ui.terminal.rows >= HOME_BACKDROP_MIN_HEIGHT,
+			);
 		}
 		if (this.mixcodeSettingsError) {
 			this.showWarning(this.mixcodeSettingsError);
@@ -10551,9 +10757,38 @@ export class InteractiveMode {
 		}
 	}
 
+	private stopMixcodeRedrawLoops(): void {
+		this.stopTabShimmerRedraw?.();
+		this.stopTabShimmerRedraw = undefined;
+		this.stopWorkingIndicatorRedraw?.();
+		this.stopWorkingIndicatorRedraw = undefined;
+		this.stopTabLoadingRedraw?.();
+		this.stopTabLoadingRedraw = undefined;
+		this.stopHomeBackdropRedraw?.();
+		this.stopHomeBackdropRedraw = undefined;
+	}
+
+	private shouldLandOnHomeAtStartup(): boolean {
+		if (!this.tabManager) return false;
+		if (
+			this.options.initialMessage ||
+			(this.options.initialMessages && this.options.initialMessages.length > 0) ||
+			(this.options.initialImages && this.options.initialImages.length > 0) ||
+			this.options.initialBatch
+		) {
+			return false;
+		}
+		// Keep explicit `--continue` / `--resume` invocations inside the restored conversation.
+		if (this.session.messages.length > 0) return false;
+		return true;
+	}
+
 	private async finishMixcodeStartupRestore(startupTabId: string | undefined): Promise<void> {
 		// A fresh startup tab can give way to Home. An explicit selection made during restore also takes precedence.
-		await this.restoreOpenTabsOnStartup();
+		const enteredHomeForRestore = await this.restoreOpenTabsOnStartup();
+		if (!enteredHomeForRestore && !this.homeSelection.active && this.shouldLandOnHomeAtStartup()) {
+			await this.activateHome();
+		}
 		if (this.programResumeTabId === undefined) this.programResumeTabId = startupTabId;
 		this.programResume?.report();
 

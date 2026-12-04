@@ -126,7 +126,7 @@ const APP_KEYBINDINGS = {
 	},
 	"app.home.returnHome": {
 		defaultKeys: "left",
-		description: "Return to MixCode Home when the composer is empty",
+		description: "Open Agents from a tab, or return to MixCode Home from Agents, when the composer is empty",
 	},
 	"app.widgets.panel": {
 		defaultKeys: "right",
@@ -148,11 +148,17 @@ const APP_KEYBINDINGS = {
 		defaultKeys: "ctrl+u",
 		description: "Workdir picker: clear the filter",
 	},
-	"app.home.selectPrevious": { defaultKeys: "up", description: "Select the previous agent on MixCode Home" },
-	"app.home.selectNext": { defaultKeys: "down", description: "Select the next agent on MixCode Home" },
-	"app.home.attach": { defaultKeys: "right", description: "Attach to the selected agent on MixCode Home" },
-	"app.home.send": { defaultKeys: "enter", description: "Send the composer to the selected agent" },
-	"app.home.toggleNonIdle": { defaultKeys: "ctrl+f", description: "Toggle the MixCode Home non-idle filter" },
+	"app.home.selectPrevious": { defaultKeys: "up", description: "Select the previous agent on MixCode Agents" },
+	"app.home.selectNext": { defaultKeys: "down", description: "Select the next agent on MixCode Agents" },
+	"app.home.attach": {
+		defaultKeys: "right",
+		description: "Attach to the selected agent on MixCode Agents",
+	},
+	"app.home.send": {
+		defaultKeys: "enter",
+		description: "Launch an agent from Home or send to the selected agent on Agents",
+	},
+	"app.home.toggleNonIdle": { defaultKeys: "ctrl+f", description: "Toggle the MixCode Agents non-idle filter" },
 	"app.session.tree": { defaultKeys: [], description: "Open session tree" },
 	"app.session.fork": { defaultKeys: [], description: "Fork current session" },
 	"app.session.resume": { defaultKeys: [], description: "Resume a session" },

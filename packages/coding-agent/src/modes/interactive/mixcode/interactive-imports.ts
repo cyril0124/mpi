@@ -36,17 +36,25 @@ export {
 	adjustHomeSelectionAfterClose,
 	clampHomeSelectedTabIndex,
 	createHomeSelection,
+	HOME_LAUNCHER_SLASH_COMMANDS,
 	HOME_TAB_ID,
 	type HomeRosterTab,
+	type HomeSurface,
 	homeSelectedTab,
+	isAgentsSurfaceActive,
+	isAllowedHomeLauncherCommand,
+	isHomeLauncherActive,
 	moveHomeSelection,
 	nextTabId,
+	parseSlashCommandName,
+	setHomeSurface,
 	syncHomeSelectionToTab,
 	toggleHomeNonIdleOnly,
 	visibleRosterIndices,
 } from "../../../core/mixcode/home/home-state.ts";
 export {
 	DEFAULT_BOXED_HIDDEN_THINKING,
+	DEFAULT_HOME_ANIMATION,
 	DEFAULT_ICON_MODE,
 	DEFAULT_INLINE_WIDGETS,
 	DEFAULT_SHOW_RESPONSE_MODEL_NOTICES,
@@ -55,6 +63,7 @@ export {
 	type MixCodeSettings,
 	mixcodeSettingsFilePath,
 	writeBoxedHiddenThinkingSetting,
+	writeHomeAnimationSetting,
 	writeIconModeSetting,
 	writeInlineWidgetsSetting,
 	writeShowResponseModelNoticesSetting,
@@ -120,6 +129,16 @@ export {
 	type QueuePreviewData,
 	type QueuePreviewHints,
 } from "../components/mixcode/follow-up/queue-preview.ts";
+export {
+	bindHomeBackdropRedraw,
+	HOME_BACKDROP_MIN_HEIGHT,
+	HOME_BACKDROP_MIN_WIDTH,
+} from "../components/mixcode/home/home-backdrop.ts";
+export {
+	type HomeLauncherAction,
+	type HomeLauncherModel,
+	HomeLauncherView,
+} from "../components/mixcode/home/home-launcher-view.ts";
 export {
 	clearHomeTabCache,
 	type HomeCard,

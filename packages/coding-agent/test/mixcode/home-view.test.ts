@@ -1,7 +1,11 @@
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { HomeCard } from "../../src/modes/interactive/components/mixcode/home/home-model.ts";
-import { HomeView, type HomeViewModel } from "../../src/modes/interactive/components/mixcode/home/home-view.ts";
+import {
+	type HomeAction,
+	HomeView,
+	type HomeViewModel,
+} from "../../src/modes/interactive/components/mixcode/home/home-view.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 
 /**
@@ -80,5 +84,57 @@ describe("Home loading cards", () => {
 		expect(frame).toContain("2 input");
 		expect(frame).not.toContain("[resources]");
 		expect(frame.match(/\[input\]/g)).toHaveLength(2);
+	});
+
+	it("renders the AGENTS badge, clickable back-to-Home button, and kept return hint", () => {
+		const actions: HomeAction[] = [];
+		const view = new HomeView({
+			getModel: () => ({
+				version: "0.0.0-test",
+				workdir: "/tmp",
+				workingCount: 0,
+				waitingCount: 0,
+				agents: [{ card: idleCard("s1", "Agent-01"), messages: [] }],
+				selectedIndex: 0,
+				nonIdleOnly: false,
+				overlayOpen: false,
+			}),
+			getHeight: () => 24,
+			onAction: (action) => actions.push(action),
+		});
+
+		const lines = view.render(100).map((line) => stripTerminalSequences(line));
+		const frame = lines.join("\n");
+		expect(frame).toContain(" AGENTS (1) ");
+		expect(frame).toContain("[ ← Home ]");
+		expect(frame).toContain("←: Home");
+
+		const backRow = lines.findIndex((line) => line.includes("[ ← Home ]"));
+		const backX = lines[backRow]!.indexOf("[ ← Home ]");
+		const badgeX = lines[backRow]!.indexOf(" AGENTS (1) ");
+		expect(backX).toBeLessThan(badgeX);
+		const mouse = (type: TuiMouseEvent["type"]): TuiMouseEvent => ({
+			type,
+			button: "left",
+			x: backX + 2,
+			y: backRow,
+			screenX: backX + 2,
+			screenY: backRow,
+			width: 100,
+			height: 24,
+			shift: false,
+			alt: false,
+			ctrl: false,
+		});
+		view.handleMouse(mouse("press"));
+		view.handleMouse(mouse("release"));
+		expect(actions).toEqual(["home"]);
+
+		// Even on a narrow terminal, the return hint stays visible in the kept slots.
+		const narrow = view
+			.render(44)
+			.map((line) => stripTerminalSequences(line))
+			.join("\n");
+		expect(narrow).toContain("←: Home");
 	});
 });

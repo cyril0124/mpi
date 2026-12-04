@@ -52,19 +52,19 @@
 | 跨标签页的 `/settings` | 每个终端一个会话，没有可传递的对象 | 修改会让所有打开的标签页重新读取设置文件，并重新应用会话从各自管理器拷贝的值；获得焦点的标签页也会重新读取 | 一个进程持有多个会话，全局配置行必须让它们全部跟随；见 [Agent Tabs](tabs.zh.md#设置) |
 | 鼠标拖拽选中 | 屏幕上任意格子都可选中，原样复制该格子，用反显上色，拖动期间继续跟随新输出 | 只在对话区、输入卡片与 Notice 面板内生效；复制文本会去掉这些区域自身的边框、内缩与按键提示行；高亮使用主题的 `selectedBg`，开启 copy-on-select（默认）时随松手清除，关闭该设置时保留供复制命令取用，并在带指针悬停提示的块内的卡片行上加下划线（悬停提示用的是同一个背景色）；按下会钉住对话区，使流式输出挪不动选中行，松开时若期间有输出或用户滚动过则停在那里 | [鼠标拖拽选中](mouse-selection.zh.md) |
 | 隐藏的 thinking | 关闭隐藏时显示完整思考文本；开启时默认显示斜体 `Thinking...`，显式把标签设为空字符串或纯空白时则不显示整块及其间距 | 开启隐藏时，每个块渲染为跟随流式输出的 3 行尾窗：`Thinking` 标题的耗时在流式期间实时走动、思考停止增长后冻结，左侧竖线后是最后三行可见内容，丢弃了更早内容时首行加 `…`。扩展的非空 `setHiddenThinkingLabel` 仍整块替换；空字符串、纯空白或未设置的标签保留尾窗回退（关闭预览或没有可显示文本时回退为 `Thinking...`），不会隐藏整块；`/settings` 的 `Thinking tail preview` 行可关闭，默认开启 | 尾窗让思考在流式期间保持可读，又不让该块占满整个对话区 |
-| MixCode Home | 没有此页面；transcript 始终显示当前会话 | `home` 伪标签页列出所有已打开 agent 并给出对话预览 | [MixCode Home](home.zh.md) |
-| `left`/`right`/`up`/`down`/`enter`/`ctrl+f` | 编辑器光标、历史、提交 | 在 Home 上用于选择/附着/发送/过滤列表；在 agent 标签页仍归编辑器 | [MixCode Home](home.zh.md) |
+| MixCode Home | 没有此页面；transcript 始终显示当前会话 | `home` 伪标签页包含共享左上角 `[ HOME ]` / `[ Agents (N) ]` 切换徽标的两个视图：居中 Home 启动页（带可点击的启动前工作目录、模型与 thinking 配置行及 `[ Resume ]`，无初始消息且非恢复对话的冷启动默认进入）与 Agents 名册总览（带对话预览） | [MixCode Home](home.zh.md) |
+| `left`/`right`/`up`/`down`/`enter`/`ctrl+f` | 编辑器光标、历史、提交 | 在 agent 标签页空输入框按 `left` 进入 Agents；在 Agents 按 `left` 回 Home，`up`/`down`/`right`/`enter`/`ctrl+f` 分别选择、附着、发送和过滤；在 Home 按 `enter` 启动新 agent（同工作目录下只有一个未动过的启动标签页时直接复用）或执行白名单内的斜杠命令，方向键留在编辑器 | [MixCode Home](home.zh.md) |
 | 应用动作键处理器 | 命中的处理器直接消费该按键 | 处理器可返回 `false` 主动放弃该键，并会收到原始按键数据 | Home 的绑定不能抢走输入框的 `up`/`down`/`left`/`right`/`enter`，而 `enter` 同时匹配裸换行（`ctrl+j`） |
 | 历史归属 | 一个终端一个会话和编辑器 | 历史属于标签页，在每次挂载默认或扩展编辑器后重建；该标签页的原始提交文本和暂存草稿仍可召回 | 替换编辑器不能保留另一页的条目，也不能丢掉被扩展处理的输入 |
 | 历史回溯 | 回溯到的条目，`up` 时光标在其开头、`down` 时在末尾；浏览多行条目时方向键在条目内移动光标 | 回溯到的条目光标一律在末尾；浏览期间方向键继续在条目间步进 | 光标应落在下一次输入的位置，唤回后是追加而不是从头覆盖；浏览也不该被多行条目卡住 |
-| 空输入框 | 不显示任何内容 | agent 标签页提示 `Describe your next change...  @ files  / commands  ← Home · → widgets`，Vim 标签页列出导航键位，Home 上写出目标 agent 并用中性的 thinking 边框色 | 名册明确了目标；Home 自身没有 thinking 等级；输入框也说明它能接受什么。两个按键提示取自实际键位绑定，在不会分栏的 TUI 模式下不显示侧栏那一半 |
+| 空输入框 | 不显示任何内容 | agent 标签页提示 `Describe your next change...  @ files  / commands  ← Agents · → widgets`，Vim 标签页列出导航键位，Home 提示 `Ask MixCode to build, fix, or explain...  @ files  / commands` 并使用启动前 thinking 边框色，Agents 写出目标 agent 并用中性的 thinking 边框色 | Home 有自己的启动前 thinking 等级，Agents 没有独立会话，输入框同时说明它能接受什么；两个按键提示取自实际键位绑定，在不会分栏的 TUI 模式下不显示侧栏那一半 |
 | 交互模式下的控制台输出 | `console.log` 等方法直接写到终端 | 画进底部居中的 `Notice` 弹窗（不进对话记录）；`/console-history` 把最近 1000 行交给外部编辑器打开，带时间戳与产生它的标签页 | [控制台历史](console-history.zh.md) |
 | 输入框边框 | 输入框上下各一条平直的分隔线 | 圆角卡片，上边框承载工作状态、模式徽标、标签页名与精确上下文用量，卡片内文字与左边框之间空出一格 | 输入区无需额外表头即可说明当前 agent 与上下文；见 [输入坞区](input-dock.zh.md) |
 | 编辑器被替换后的 chrome | 无标签栏；扩展替换的编辑器自行绘制边框，不显示 agent 标签 | 当 `setEditorComponent` 提供编辑器时，标签栏下方的分隔线承载标签页名、`[VIM]`/`[ZEN]` 徽标与 `/context-limit` 覆写读数 | 原本承载 agent 名与上下文的卡片随编辑器一同消失，而分隔线每帧都会绘制；见 [输入坞区](input-dock.zh.md) |
 | 编辑器坞区页脚 | 两行：工作目录与会话名，然后是 token 与费用合计加 `percent (auto)`，同一行右侧是模型名与 thinking 等级；注册了扩展状态时再加一行 | 一行 meta：模型、thinking 与工作目录、八格上下文进度条与 git 分支，再接扩展状态行；模型、thinking 与工作目录都可点击，按下即打开各自的选择器 | 标签页名与精确 token 数已由卡片上边框承载，模型标签带 provider，进度条也比百分比更易读；见 [输入坞区](input-dock.zh.md) |
 | meta 行图标 | 页脚以文字写出模型与 thinking 等级，其他内容不带任何字形 | meta 行的两种完整布局给模型与 thinking 各加一个 Nerd Font 图标，上下文进度条与 git 分支同样带图标；`ui.icons.mode`（`nerd`、`ascii`、`auto`）选择字形集，`auto` 会探测终端 | 图标让字段一眼可辨；ASCII 回退保证没有该字体的终端不会画出方框。见 [图标](icons.zh.md) |
 | 工作目录 | 启动时确定：`--workdir` 或进程 cwd；会话整个生命周期都用它 | `/workdir [path]` 把活动标签页切到另一个目录，meta 行上的工作目录徽标打开同一个选择器 | 把标签页指向另一个项目不该意味着重启 agent；见 [工作目录](tabs.zh.md#工作目录) |
-| Home 上的页脚 | 无此页面 | Home 会收起坞区页脚，因此没有 meta 行 | 名册已经列出每个 agent 及其上下文，而 Home 自身没有会话 |
+| Home 上的页脚 | 无此页面 | Home 与 Agents 会收起坞区页脚；Home 在居中输入框下方绘制自己的启动前工作目录、模型与 thinking 配置行 | Agents 名册已经列出每个 agent 及其上下文，Home 自身没有绑定的会话 |
 | 用户消息块 | 带背景的消息文本块 | 同一块内容，但在首行右端显示发送时间（`Sep 29, 9:29 PM`：短月份、日、时、分，取终端自身区域设置），以暗色绘制，正文渲染宽度相应收窄，任何文字都不会压到时间上 | 消息块自身说明了发送时刻，长对话无需打开会话列表就能按时间阅读 |
 | 指针 hover 反馈 | 无提示：列表忽略指针移动，消息区域只响应点击，跳到底部标签只有一种样式 | 指针下的单元格获得选中背景与下划线（标签页 chip、命令面板行、坞区 meta 行的模型与 thinking 字段）；响应点击的消息块整块填充为一个矩形；全屏渲染器在指针离开后告知对应组件，捕获型浮层打开时保持其下方界面无高亮，非捕获型浮层区域外仍保持 hover，终端尺寸变化时清除所有 hover | 本 fork 的可点击界面需要一个不改变键盘选择与活动标签页的提示 |
 | 扩展模块解析 | bun 跑构建产物时保留 jiti 的 `tryNative`（原生 TS 导入），扩展的 `@earendil-works/*` 裸导入因此从环境 `node_modules` 解析 | bun 跑构建产物时改走 `virtualModules`，清单内的 specifier 一律取运行中宿主自己的那份；bun 跑 TypeScript 源码不受影响 | 第二份 `@earendil-works/pi-tui` 会让 `ToolExecutionComponent.prototype` 的补丁打在宿主从未渲染的类上，渲染扩展于是静默退回内置工具行 |

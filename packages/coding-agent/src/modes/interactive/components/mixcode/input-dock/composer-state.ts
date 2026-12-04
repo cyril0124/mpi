@@ -5,7 +5,11 @@
 
 import type { ContextUsage } from "../../../../../core/extensions/types.ts";
 import type { AppKeybinding } from "../../../../../core/keybindings.ts";
-import { type HomeSelectionState, homeSelectedTab } from "../../../../../core/mixcode/home/home-state.ts";
+import {
+	type HomeSelectionState,
+	homeSelectedTab,
+	isHomeLauncherActive,
+} from "../../../../../core/mixcode/home/home-state.ts";
 import type { AgentTab } from "../../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { theme } from "../../../theme/theme.ts";
 import { keyGlyphText, primaryKeyGlyphText } from "../key-hints.ts";
@@ -47,6 +51,9 @@ export interface ComposerContext {
  * to, in vim mode it lists the modal keys, and otherwise it describes the draft.
  */
 export function composerPlaceholder(context: ComposerContext): string {
+	if (isHomeLauncherActive(context.homeSelection)) {
+		return theme.fg("dim", `Ask MixCode to build, fix, or explain...${FILES_COMMANDS_HINT}`);
+	}
 	if (context.homeSelection.active) {
 		const selected = context.tabs ? homeSelectedTab(context.homeSelection, context.tabs) : undefined;
 		return theme.fg(
@@ -107,7 +114,7 @@ function vimKeyHints(): string {
 function composerKeyHints(uiMode: string): string {
 	const home = keyGlyphText("app.home.returnHome");
 	const widgets = uiMode === "fullscreen" ? keyGlyphText("app.widgets.panel") : "";
-	const parts = [home && `${home} Home`, widgets && `${widgets} widgets`].filter(Boolean);
+	const parts = [home && `${home} Agents`, widgets && `${widgets} widgets`].filter(Boolean);
 	return parts.length > 0 ? `  ${parts.join(" · ")}` : "";
 }
 
@@ -115,14 +122,17 @@ function composerKeyHints(uiMode: string): string {
  * Labels for the input card: the active tab's name and its exact context usage.
  */
 export function editorCardChrome(context: ComposerContext): EditorCardChrome {
+	const launcher = isHomeLauncherActive(context.homeSelection);
 	const home = context.homeSelection.active;
 	const tabs = context.tabs;
-	// Home composes for the agent its roster selects rather than the tab in front.
-	const title = home
-		? tabs
-			? homeSelectedTab(context.homeSelection, tabs)?.title
-			: undefined
-		: context.activeTabTitle;
+	// Home launcher composes for a new agent; Agents composes for the agent its roster selects.
+	const title = launcher
+		? "New agent"
+		: home
+			? tabs
+				? homeSelectedTab(context.homeSelection, tabs)?.title
+				: undefined
+			: context.activeTabTitle;
 	const usage = home ? undefined : context.readUsage();
 	const tokens = usage?.tokens ?? undefined;
 	const contextWindow = usage?.contextWindow ?? context.fallbackContextWindow;

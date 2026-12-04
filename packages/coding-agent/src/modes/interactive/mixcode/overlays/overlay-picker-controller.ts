@@ -393,7 +393,7 @@ export class OverlayPickerController {
 	 */
 	private tabJumpEntries(model: TabBarModel): TabJumpEntry[] {
 		return [
-			{ id: HOME_TAB_ID, title: model.home?.label ?? "MixCode Home", status: "idle", unread: false },
+			{ id: HOME_TAB_ID, title: "MixCode Home", status: "idle", unread: false },
 			...model.tabs.map((tab) => ({
 				id: tab.id,
 				title: tab.title,

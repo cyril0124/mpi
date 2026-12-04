@@ -48,17 +48,22 @@ export class WorkdirController {
 
 	/**
 	 * Open the workdir picker over the dock. The picker answers the keyboard only;
-	 * the workdir badge in the meta row opens this same overlay.
+	 * the workdir badge in the meta row (and Home's pre-launch workdir pill) open
+	 * this same overlay.
 	 */
-	openPicker(): void {
+	openPicker(options?: { startDir?: string; onChoose?: (dir: string) => void }): void {
 		// A capturing overlay owns the screen, so a click must not stack a second picker under it.
 		if (this.host.ui.hasCapturingOverlay()) return;
 		let handle: OverlayHandle | undefined;
 		const picker = new WorkdirPickerComponent({
-			startDir: this.host.sessionManager.getCwd(),
+			startDir: options?.startDir ?? this.host.sessionManager.getCwd(),
 			terminalRows: () => this.host.ui.terminal.rows,
 			onChoose: (dir) => {
 				handle?.hide();
+				if (options?.onChoose) {
+					options.onChoose(dir);
+					return;
+				}
 				void this.applyWorkdir(dir);
 			},
 			onCancel: () => handle?.hide(),

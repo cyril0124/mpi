@@ -111,6 +111,7 @@ function settingsConfig(overrides: Partial<SettingsConfig> = {}): SettingsConfig
 		boxedHiddenThinking: true,
 		iconMode: "nerd",
 		showResponseModelNotices: true,
+		homeAnimation: true,
 		...overrides,
 	};
 }

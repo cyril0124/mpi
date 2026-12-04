@@ -9,7 +9,7 @@ replaces pi's status footer.
 
 ```
 ╭─ ↑ 4 ────────────────────────────────────────── Agent-01 · 12.3k/200k ─╮
-│  Describe your next change...  @ files  / commands  ← Home · → widgets │
+│  Describe your next change...  @ files  / commands  ← Agents · → widgets │
 ╰─ ↓ 2 more ─────────────────────────────────────────────────────────────╯
 ```
 
@@ -24,8 +24,8 @@ replaces pi's status footer.
 - The body keeps the card's side borders and holds its text one column off the left border. The
   autocomplete menu stays outside them, indented to the column that text starts in.
 - The context reading switches to the warning colour at 85% of the window the card reports.
-- An empty composer hints the two keys that act on it besides `@` and `/`: `← Home` opens
-  MixCode Home and `→ widgets` toggles the side panel. Both labels follow the configured keybindings,
+- An empty composer hints the two keys that act on it besides `@` and `/`: `← Agents` opens
+  MixCode Agents and `→ widgets` toggles the side panel. Both labels follow the configured keybindings,
   and the panel half is left out in TUI modes that do not split the chat. While vim mode owns the
   composer the hint lists the mode's keys instead: the message jumps, `j`/`k` scrolling, the 10-row
   page keys, the oldest and newest row, and the exit key, each under the key the user has.
@@ -96,7 +96,9 @@ auto-compaction, and Home still shows each agent's context usage. The footer's c
 `(provider)` prefix is gone as a matter of form: the meta row's model label names the provider
 unconditionally.
 
-## Home
+## Home and Agents
 
-Home has no meta row. The composer there targets the agent the roster selects, so the card names
-that agent and carries no context reading of its own.
+Neither Home nor Agents shows the dock meta row. Home renders its composer centered with the title
+`New agent`, framed in the pre-launch thinking colour, above its own clickable workdir, model, and
+thinking bar. Agents keeps the composer at the bottom targeting the selected roster tab, framed in
+the neutral thinking colour with no context reading of its own.
