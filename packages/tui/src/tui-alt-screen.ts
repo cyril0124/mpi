@@ -621,6 +621,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const from = Math.min(Math.max(0, scrollView.scrollTop), lines.length - 1);
 		for (let row = from + direction; row >= 0 && row < lines.length; row += direction) {
 			if (!OSC133_PROMPT_START.test(lines[row] ?? "")) continue;
+			scrollView.syncContentHeight(lines.length);
 			scrollView.scrollTo(row);
 			this.requestViewRender();
 			return true;

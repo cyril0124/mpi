@@ -9593,6 +9593,7 @@ export class InteractiveMode {
 					// newest output, which is where that end already is.
 					const row = target === current ? undefined : blocks[target]?.row;
 					if (row === undefined) return false;
+					view.syncContentHeight(this.windowedTranscript.currentLineCount());
 					view.scrollTo(row);
 					return true;
 				},

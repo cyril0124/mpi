@@ -187,9 +187,10 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
 - `packages/tui/src/mixcode/layout-queries.ts`: `getComponentBox`, the scroll line provider lookup, and
   the materialized-line query
 - `packages/tui/src/components/scroll-view.ts`: `setFollowSuspended` / `isFollowSuspended` /
-  `resumeFollowEnd`, so a pointer gesture can hold the rows it is selecting over; and the relative
-  `scrollBy` delta it accumulates for its windowed child, cleared by absolute jumps and by requests
-  clamped to a standstill
+  `resumeFollowEnd`, so a pointer gesture can hold the rows it is selecting over;
+  `syncContentHeight`, so a caller that measured a windowed child outside layout can update the
+  range before `scrollTo`; and the relative `scrollBy` delta it accumulates for its windowed child,
+  cleared by absolute jumps and ignored on a standstill only when nothing is pending
 - `packages/tui/src/components/box.ts`: `componentAtRow`, so a row inside a padded card resolves to the
   child that painted it (the descent a host walks to find the component a transcript row belongs to)
 - `packages/tui/src/tui.ts`: the overlay mouse dispatch reports the overlay it hit, so a point
@@ -203,7 +204,7 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
   hit-tests against
 - `packages/tui/src/tui-alt-screen.ts`: reads content lines through the provider; selection reads
   only its requested rows so measuring offscreen history cannot invalidate the pointer's row coordinates;
-  public `scrollToPrompt`;
+  public `scrollToPrompt` (which syncs the materialized line count before `scrollTo`);
   an `onCopyResult` option lets the host confirm a clipboard write instead of the screen's own flash,
   and reports the copied text as a grapheme count; tracks the hovered component so the next move
   elsewhere, an overlay, or a pointer capture can send it a leave event; `scrollToEndIndicator`

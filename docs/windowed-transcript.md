@@ -28,11 +28,13 @@ renders only the rows near the viewport. Long conversations scroll at a bounded 
    scroll range and the visible rows consistent with each other, instead of painting an offset the estimates
    produced.
 7. A relative scroll (`ScrollView.scrollBy`: the wheel, the viewport's page keys, vim mode's
-   `ctrl+u` / `ctrl+d`) carries its row delta into the child, which resolves it against the remembered
-   anchor block and measures the rows the moved view will paint before placing it. Measuring an estimated
-   block renumbers every row below it, so resolving the delta against the row number would shift the rows
-   under the reader after the height table resets; against the anchor the move is exactly the requested
-   rows. Absolute jumps (`scrollTo`) keep rendering the offset they were given.
+   `j`/`k` and `ctrl+u` / `ctrl+d`) carries its row delta into the child, which resolves it against
+   the remembered anchor block after measuring the rows the move covers on both sides of the anchor
+   (upward move + top overscan, downward move + viewport + bottom overscan). Measuring an estimated
+   block renumbers every row below it, so resolving the delta against the row number would shift the
+   rows under the reader after the height table resets; against the anchor the move is exactly the
+   requested rows, including when batched repeats cross an estimated bound before the next frame.
+   Absolute jumps (`scrollTo`) keep rendering the offset they were given.
 8. A frame that is not a scroll keeps the rows under the reader. The window covers 20 overscan rows
    above the viewport, so measuring an estimated block up there renumbers every row below it; the frame
    therefore re-resolves its placement against the remembered anchor after its own measurements, and
@@ -44,7 +46,9 @@ renders only the rows near the viewport. Long conversations scroll at a bounded 
    including edits that preserve the line count. Scrolling, dragging a selection and moving the search
    cursor reuse the snapshot. Vim's user-message jumps
    read the matched blocks and their exact rows through `matchingBlocks`, since the preview panel
-   lists every match; one jump measures the whole document once.
+   lists every match; one jump measures the whole document once, and both prompt jumps and vim's
+   user-message jumps sync the measured height onto the scroll view before calling `scrollTo` so
+   targets past the old estimate are not clamped.
 10. A surface swap keeps the row the reader was on. Each tab remembers the block at its viewport top,
    and the incoming tab resolves its own anchor on the next frame instead of reusing the outgoing
    offset; a tab that was at its newest output, or whose transcript was rebuilt while parked, opens

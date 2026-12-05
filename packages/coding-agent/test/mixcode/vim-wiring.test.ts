@@ -273,6 +273,81 @@ describe("vim mode against the real transcript viewport", () => {
 		}
 	});
 
+	it("jumps to the target user message even when real rows exceed the estimated scroll range", async () => {
+		const terminal = new VirtualTerminal(40, 12);
+		const tui = createInteractiveTui({
+			tuiMode: "fullscreen",
+			showHardwareCursor: false,
+			logDirectory: "/tmp",
+			terminal,
+		}) as TuiAltScreen;
+		// Tall replies make the real transcript (~460 rows) far taller than the initial
+		// 4-row-per-block estimate (~180 rows), so jumping from the bottom targets a row
+		// above the stale estimated maxScrollTop.
+		const blocks: Component[] = [];
+		for (let index = 1; index <= 20; index += 1) {
+			blocks.push(new UserMessageComponent(`user-${index}`));
+			blocks.push(new Text(Array.from({ length: 20 }, (_, line) => `reply-${index}-line-${line}`).join("\n"), 0, 0));
+		}
+		const windowedTranscript = new WindowedTranscript({ blocks: () => blocks });
+		const transcript = new ScrollView(windowedTranscript, { follow: "end", primary: true });
+		const root = new VStack([
+			{ component: transcript, basis: 0, grow: 1, shrink: 1, minSize: 1 },
+			{ component: new Text("dock", 0, 0), basis: "auto", grow: 0, shrink: 0 },
+		]);
+		tui.setLayoutRoot(root);
+		tui.start();
+		try {
+			await terminal.waitForRender();
+			const tab = { vim: createVimTabState() };
+			const notices: string[] = [];
+			const previews: Array<{ labels: readonly string[]; selected: number }> = [];
+			const context = makeWiringContext({
+				renderer: tui,
+				transcript,
+				windowedTranscript,
+				tab,
+				notices,
+				previews,
+				requestRender: () => tui.requestRender(),
+			});
+			const painted = async () => {
+				tui.requestRender();
+				await terminal.waitForRender();
+				return terminal.getViewport().map((line) => line.trimEnd());
+			};
+
+			context.enterActiveTabVimMode();
+			const host = context.createVimHost();
+
+			// First shift+right must land on user-20 (not stay pinned at reply-20-line-19).
+			handleVimKey(tab.vim, "\x1b[1;2C", host);
+			const afterFirst = await painted();
+			expect(afterFirst.some((row) => row.trim().startsWith("user-20"))).toBe(true);
+			expect(transcript.isFollowingEnd).toBe(false);
+
+			// Second shift+right must land on user-19.
+			handleVimKey(tab.vim, "\x1b[1;2C", host);
+			const afterSecond = await painted();
+			expect(afterSecond.some((row) => row.trim().startsWith("user-19"))).toBe(true);
+
+			// Batched upward paging and downward scrolling after a reset must remain continuous.
+			const beforeUp = transcript.scrollTop;
+			handleVimKey(tab.vim, "\x15", host);
+			handleVimKey(tab.vim, "\x15", host);
+			await painted();
+			expect(transcript.scrollTop).toBe(beforeUp - 20);
+
+			windowedTranscript.resetMeasurements();
+			const beforeResetLines = await painted();
+			handleVimKey(tab.vim, "j", host);
+			const afterDownLines = await painted();
+			expect(afterDownLines[0]).toBe(beforeResetLines[3]);
+		} finally {
+			tui.stop();
+		}
+	});
+
 	it("refuses to enter in regular mode and reports why", async () => {
 		const terminal = new VirtualTerminal(40, 12);
 		const tui = createInteractiveTui({

@@ -267,6 +267,15 @@ export class WindowedTranscript extends Container {
 	}
 
 	/**
+	 * Total rows under the current height table, without resetting `passLines` or
+	 * changing the measured width. Use right after {@link matchingBlocks} so a caller
+	 * scrolling to an exact row updates the scroll view's range first.
+	 */
+	currentLineCount(): number {
+		return this.totalHeight();
+	}
+
+	/**
 	 * Rows for a `height`-row viewport scrolled to `scrollTop`, plus the content row
 	 * the first returned line corresponds to.
 	 *
@@ -307,8 +316,11 @@ export class WindowedTranscript extends Container {
 			relativeDelta === undefined && this.scrollAnchor ? this.anchorRowUnderTable() : undefined;
 		/** Content row for this pass. `isRecollect` marks a pass after a collection measured blocks. */
 		const placeAnchor = (isRecollect: boolean): number | undefined => {
+			// A tab switch (`pendingScrollRestore`) mounts a different surface, so any
+			// relative delta queued on the outgoing surface must not move the incoming one.
+			const delta = restoreFallsBackToEnd ? 0 : (relativeDelta ?? 0);
 			const resolved = restoreAnchor
-				? this.resolveScrollAnchor(safeWidth, viewportHeight, restoreAnchor)
+				? this.resolveScrollAnchor(safeWidth, viewportHeight, restoreAnchor, delta, margin)
 				: undefined;
 			if (resolved !== undefined) return resolved;
 			if (restoreFallsBackToEnd) return Math.max(0, this.totalHeight() - viewportHeight);
@@ -316,13 +328,12 @@ export class WindowedTranscript extends Container {
 			// estimated block renumbers every row below it, so the same offset points at different
 			// rows on the next pass. The anchor keeps the viewport's top row; without one the content
 			// end is what the reader looks at.
-			const delta = relativeDelta ?? 0;
 			// An overscan block above the viewport renumbers the rows under the reader the same way, so
 			// a pass that is not a scroll is re-placed once its own collection measured blocks. Until
 			// then, and for a caller that asked for another offset, its offset stands.
 			const repaintsAnchoredRow = isRecollect && anchorRowAtStart === requestedTop;
 			if (relativeDelta === undefined && !repaintsAnchoredRow) return undefined;
-			this.measureRowsAboveAnchor(safeWidth, delta, viewportHeight, margin);
+			this.measureRowsAroundAnchor(safeWidth, delta, viewportHeight, margin);
 			const anchorRow = this.scrollAnchor
 				? this.anchorRowUnderTable()
 				: Math.max(0, this.totalHeight() - viewportHeight);
@@ -332,20 +343,22 @@ export class WindowedTranscript extends Container {
 		};
 		const anchoredTop = placeAnchor(false);
 		if (anchoredTop !== undefined) top = anchoredTop;
-		const atContentEnd = !honorOffset && top + viewportHeight >= this.totalHeight();
+		let atContentEnd = !honorOffset && top + viewportHeight >= this.totalHeight();
 		let window = this.collectWindow(safeWidth, top, viewportHeight, margin, atContentEnd);
 		// Each walk measures the blocks it paints, which moves the total and the row the window ends
-		// at. One walk only measures the blocks its own window touches, and a measurement above the
-		// viewport renumbers everything below it, so the placement and the window are recomputed
-		// until the row holds still.
-		for (let attempt = 0; attempt < WINDOW_RECOLLECT_ATTEMPTS && this.measuredThisPass; attempt += 1) {
-			const previousTop = top;
+		// at. When already at the content end, `collectFromEnd` placed the window against the final
+		// measured total in one pass. Otherwise recompute placement and collect until nothing new
+		// was measured so `window.lines`, `window.start`, `top` and `total` agree.
+		for (
+			let attempt = 0;
+			attempt < WINDOW_RECOLLECT_ATTEMPTS && this.measuredThisPass && !atContentEnd;
+			attempt += 1
+		) {
 			this.measuredThisPass = false;
 			const nextTop = placeAnchor(true);
 			if (nextTop !== undefined) top = nextTop;
+			atContentEnd = !honorOffset && top + viewportHeight >= this.totalHeight();
 			window = this.collectWindow(safeWidth, top, viewportHeight, margin, atContentEnd);
-			// A later pass that ended on the same row measured nothing above it.
-			if (attempt > 0 && top === previousTop) break;
 		}
 		this.pendingAnchor = undefined;
 		this.pendingScrollRestore = undefined;
@@ -382,34 +395,46 @@ export class WindowedTranscript extends Container {
 
 	/**
 	 * Render the blocks the next `relativeDelta` move will paint, measuring them before
-	 * the window is placed. An anchor anchors the walk at the viewport's top row; without
-	 * one the reader is at the content end, whose whole moved view must be exact. The
-	 * work is bounded by the move plus the overscan margin, not by the distance travelled.
+	 * the window is placed. Covers both above the anchor (upward move + top overscan)
+	 * and below the anchor (downward move + viewport + bottom overscan), so unmeasured
+	 * blocks in either direction cannot shift the row count or trigger a premature snap
+	 * to the content end. Work is bounded by the move, viewport and overscan.
 	 */
-	private measureRowsAboveAnchor(width: number, delta: number, viewportHeight: number, margin: number): void {
+	private measureRowsAroundAnchor(width: number, delta: number, viewportHeight: number, margin: number): void {
 		const blocks = this.blockList();
 		const anchor = this.scrollAnchor;
-		let covered: number;
-		let index: number;
-		let needed: number;
-		if (anchor) {
-			const anchorIndex = blocks.lastIndexOf(anchor.block);
-			if (anchorIndex < 0) return;
-			covered = anchor.rowInBlock;
-			index = anchorIndex - 1;
-			needed = (delta < 0 ? -delta : 0) + margin;
-		} else {
-			covered = 0;
-			index = blocks.length - 1;
-			needed = viewportHeight + (delta < 0 ? -delta : 0) + margin;
+		if (!anchor) {
+			let covered = 0;
+			const needed = viewportHeight + (delta < 0 ? -delta : 0) + margin;
+			for (let index = blocks.length - 1; index >= 0 && covered < needed; index -= 1) {
+				covered += this.linesOf(blocks[index]!, width).length;
+			}
+			return;
 		}
-		for (; index >= 0 && covered < needed; index -= 1) {
-			covered += this.linesOf(blocks[index]!, width).length;
+		const anchorIndex = blocks.lastIndexOf(anchor.block);
+		if (anchorIndex < 0) return;
+
+		let coveredAbove = anchor.rowInBlock;
+		const neededAbove = (delta < 0 ? -delta : 0) + margin;
+		for (let index = anchorIndex - 1; index >= 0 && coveredAbove < neededAbove; index -= 1) {
+			coveredAbove += this.linesOf(blocks[index]!, width).length;
+		}
+
+		let coveredBelow = 0;
+		const neededBelow = anchor.rowInBlock + Math.max(0, delta) + viewportHeight + margin;
+		for (let index = anchorIndex; index < blocks.length && coveredBelow < neededBelow; index += 1) {
+			coveredBelow += this.linesOf(blocks[index]!, width).length;
 		}
 	}
 
-	/** Recalculate the global row containing the remembered block after reflow. */
-	private resolveScrollAnchor(width: number, viewportHeight: number, anchor: ScrollAnchor): number | undefined {
+	/** Recalculate the global row containing the remembered block after reflow or reset. */
+	private resolveScrollAnchor(
+		width: number,
+		viewportHeight: number,
+		anchor: ScrollAnchor,
+		delta = 0,
+		margin = 0,
+	): number | undefined {
 		const blocks = this.blockList();
 		let rowsAfter = 0;
 		for (let index = blocks.length - 1; index >= 0; index -= 1) {
@@ -424,10 +449,17 @@ export class WindowedTranscript extends Container {
 			const lastRowInBlock = Math.max(0, height - 1);
 			const candidateRow = preserveRow ? anchor.rowInBlock : Math.round(anchor.blockProgress * height);
 			const rowInBlock = Math.min(lastRowInBlock, candidateRow);
+			// Measure the overscan (and any upward move) above the anchor up front, so consecutive
+			// short or empty blocks above it settle in one pass instead of exhausting recollects.
+			let coveredAbove = rowInBlock;
+			const neededAbove = (delta < 0 ? -delta : 0) + margin;
+			for (let above = index - 1; above >= 0 && coveredAbove < neededAbove; above -= 1) {
+				coveredAbove += this.linesOf(blocks[above]!, width).length;
+			}
 			const total = this.totalHeight();
 			const blockStart = total - rowsAfter - height;
 			const maxScrollTop = Math.max(0, total - viewportHeight);
-			return Math.max(0, Math.min(maxScrollTop, blockStart + rowInBlock));
+			return Math.max(0, Math.min(maxScrollTop, blockStart + rowInBlock + delta));
 		}
 		return undefined;
 	}
@@ -460,26 +492,34 @@ export class WindowedTranscript extends Container {
 		margin: number,
 		atContentEnd: boolean,
 	): RenderedLineWindow {
+		const wanted = viewportHeight + margin * 2;
+		if (atContentEnd) {
+			const window = this.collectFromEnd(width, wanted);
+			const total = this.totalHeight();
+			const maxScrollTop = Math.max(0, total - viewportHeight);
+			return {
+				...window,
+				scrollTop: maxScrollTop,
+				total,
+			};
+		}
 		const total = this.totalHeight();
-		const windowEnd = atContentEnd ? total : Math.min(total, top + viewportHeight + margin);
-		const windowStart = Math.max(0, windowEnd - (viewportHeight + margin * 2));
+		const windowEnd = Math.min(total, top + viewportHeight + margin);
+		const windowStart = Math.max(0, windowEnd - wanted);
 		if (windowEnd <= windowStart) return { lines: [], start: windowStart, scrollTop: top, total };
-		// A window that reaches the end of the content is always assembled from that
-		// end, so the newest rows are painted whatever the estimates above claim. Any
-		// other window is assembled from whichever end is closer, which keeps one
-		// frame's cost at the window plus the shorter distance to an end.
+		// A window that reaches the end of the content is assembled from that end, so the
+		// newest rows are painted whatever the estimates above claim. Any other window is
+		// assembled from whichever end is closer, keeping one frame's cost bounded.
 		const window =
 			windowEnd >= total || this.nearerEnd(windowStart, total) === "bottom"
 				? this.collectBackward(width, windowEnd, windowEnd - windowStart)
 				: { lines: this.collectForward(width, windowStart, windowEnd - windowStart), start: windowStart };
-		// At the end of the content the viewport is its last rows; anywhere else the
-		// requested offset is what the window was placed around.
-		const maxScrollTop = Math.max(0, total - viewportHeight);
-		const effectiveScrollTop = atContentEnd ? maxScrollTop : top;
+		const nextTotal = this.totalHeight();
+		const maxScrollTop = Math.max(0, nextTotal - viewportHeight);
 		return {
 			...window,
-			scrollTop: Math.max(0, Math.min(effectiveScrollTop, maxScrollTop)),
-			total: this.totalHeight(),
+			scrollTop: Math.max(0, Math.min(top, maxScrollTop)),
+			total: nextTotal,
 		};
 	}
 
@@ -496,23 +536,53 @@ export class WindowedTranscript extends Container {
 		};
 	}
 
-	/** Rows ending at `windowEnd`, walking backwards until `wanted` rows are filled. */
+	/** Last `wanted` rows of the transcript, measured backwards from the end. */
+	private collectFromEnd(width: number, wanted: number): { lines: string[]; start: number } {
+		const blocks = this.blockList();
+		const parts: Array<readonly string[]> = [];
+		let collected = 0;
+		for (let index = blocks.length - 1; index >= 0 && collected < wanted; index -= 1) {
+			const blockLines = this.linesOf(blocks[index]!, width);
+			if (blockLines.length === 0) continue;
+			const remaining = wanted - collected;
+			if (blockLines.length > remaining) {
+				parts.push(blockLines.slice(blockLines.length - remaining));
+				collected += remaining;
+			} else {
+				parts.push(blockLines);
+				collected += blockLines.length;
+			}
+		}
+		parts.reverse();
+		const lines = parts.flat();
+		return { lines, start: Math.max(0, this.totalHeight() - lines.length) };
+	}
+
+	/** Rows ending at `windowEnd`, walking backwards and measuring only blocks in range. */
 	private collectBackward(width: number, windowEnd: number, wanted: number): { lines: string[]; start: number } {
 		const blocks = this.blockList();
 		const total = this.totalHeight();
 		const end = Math.max(0, Math.min(total, windowEnd));
 		const windowStart = Math.max(0, end - wanted);
-		const parts: string[][] = [];
+		const parts: Array<readonly string[]> = [];
 		let rowsAfter = 0;
 		for (let index = blocks.length - 1; index >= 0; index -= 1) {
 			const block = blocks[index]!;
-			const lines = this.linesOf(block, width);
-			const height = lines.length;
-			const blockStart = total - rowsAfter - height;
-			rowsAfter += height;
-			const from = Math.max(windowStart, blockStart);
-			const to = Math.min(end, blockStart + height);
-			if (to > from) parts.push(lines.slice(from - blockStart, to - blockStart));
+			const estimated = this.heightOf(block);
+			// Live total minus rowsAfter equals the sum of heights up through `block`,
+			// so blockStart stays exact even as blocks in range are measured.
+			const blockEndBefore = this.totalHeight() - rowsAfter;
+			const blockStart = blockEndBefore - estimated;
+			if (blockStart < end && blockEndBefore > windowStart) {
+				const lines = this.linesOf(block, width);
+				const height = lines.length;
+				const from = Math.max(windowStart, blockStart);
+				const to = Math.min(end, blockStart + height);
+				if (to > from) parts.push(lines.slice(from - blockStart, to - blockStart));
+				rowsAfter += height;
+			} else {
+				rowsAfter += estimated;
+			}
 			if (blockStart <= windowStart) break;
 		}
 		parts.reverse();
@@ -548,10 +618,11 @@ export class WindowedTranscript extends Container {
 			for (let index = blocks.length - 1; index >= 0; index -= 1) {
 				const block = blocks[index]!;
 				const estimated = this.heightOf(block);
-				if (row >= total - rowsAfter - estimated) {
+				const blockStart = total - rowsAfter - estimated;
+				if (estimated > 0 && row >= blockStart) {
 					const lines = this.linesOf(block, width);
-					const start = total - rowsAfter - lines.length;
-					return { block, offsetInBlock: Math.max(0, row - start), height: lines.length };
+					if (lines.length === 0) return this.blockAtRow(width, row);
+					return { block, offsetInBlock: Math.max(0, row - blockStart), height: lines.length };
 				}
 				rowsAfter += estimated;
 			}
@@ -560,8 +631,10 @@ export class WindowedTranscript extends Container {
 		let offset = 0;
 		for (const block of blocks) {
 			const height = this.heightOf(block);
-			if (row < offset + height) {
-				return { block, offsetInBlock: row - offset, height: this.linesOf(block, width).length };
+			if (height > 0 && row < offset + height) {
+				const lines = this.linesOf(block, width);
+				if (lines.length === 0) return this.blockAtRow(width, row);
+				return { block, offsetInBlock: row - offset, height: lines.length };
 			}
 			offset += height;
 		}

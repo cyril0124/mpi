@@ -115,6 +115,14 @@ export class ScrollView extends Container {
 		return delta;
 	}
 
+	/**
+	 * Update the known content height before an absolute {@link scrollTo} when the
+	 * caller just measured a windowed child outside a layout pass.
+	 */
+	syncContentHeight(contentHeight: number): void {
+		this.contentHeight = Math.max(0, Math.floor(contentHeight));
+	}
+
 	getContentWidth(width: number): number {
 		return this.scrollbar === "always" && width > 1 ? width - 1 : width;
 	}
@@ -247,10 +255,13 @@ export class ScrollView extends Container {
 		if (moved !== 0) this.markScrollbarActivity();
 		if (moved !== 0 || this.followingEnd !== wasFollowingEnd) this.requestRenderCallback?.();
 		// Accumulate the requested rows for the next frame's content-anchored placement.
-		// A request clamped to a standstill (already at an end) never happened on screen,
-		// so it must not leak into the next anchored move.
-		if (moved === 0) this.pendingRelativeDelta = undefined;
-		else this.pendingRelativeDelta = (this.pendingRelativeDelta ?? 0) + requested;
+		// A request clamped to a standstill when nothing is pending never happened on
+		// screen, so it must not leak into the next move; once a move is already pending,
+		// keep accumulating so batched key repeats past an estimated bound stay anchored
+		// instead of dropping the delta and jumping to row 0 or the content end.
+		if (moved !== 0 || this.pendingRelativeDelta !== undefined) {
+			this.pendingRelativeDelta = (this.pendingRelativeDelta ?? 0) + requested;
+		}
 		return requested - moved;
 	}
 
