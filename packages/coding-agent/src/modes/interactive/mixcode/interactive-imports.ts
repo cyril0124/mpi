@@ -236,6 +236,7 @@ export {
 	handleResumeIntoTab as handleResumeIntoTabImpl,
 	type ResumeTabHost,
 	type RuntimeCallbackHost,
+	switchTabSession as switchTabSessionImpl,
 	type TabLifecycleHost,
 } from "./multi-tab/tab-lifecycle.ts";
 export { type LoadRestoredTabsOptions, TabRestoreController } from "./multi-tab/tab-restore-controller.ts";

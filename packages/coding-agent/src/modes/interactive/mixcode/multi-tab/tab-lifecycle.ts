@@ -7,7 +7,11 @@
  */
 
 import type { AgentSessionRuntime } from "../../../../core/agent-session-runtime.ts";
-import type { ProjectTrustContext } from "../../../../core/extensions/index.ts";
+import type {
+	ExtensionCommandContext,
+	ExtensionUIContext,
+	ProjectTrustContext,
+} from "../../../../core/extensions/index.ts";
 import type { SharedTabLayout } from "../../../../core/mixcode/multi-tab/shared-tab-layout.ts";
 import {
 	type AgentTab,
@@ -356,4 +360,52 @@ export function bindRuntimeCallbacks(host: RuntimeCallbackHost, runtime: AgentSe
 		await host.rebindRuntime();
 		host.persistOpenTabs();
 	});
+}
+
+export interface SwitchTabSessionHost {
+	isMounted(runtime: AgentSessionRuntime): boolean;
+	resumeForeground(
+		sessionPath: string,
+		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
+	): Promise<{ cancelled: boolean }>;
+	uiContext: ExtensionUIContext;
+	handleFatalRuntimeError(prefix: string, error: unknown): Promise<never>;
+}
+
+/**
+ * Route an extension `ctx.switchSession()` call to the tab's own runtime.
+ *
+ * Mounted tabs reuse the host's interactive resume path; background tabs replace
+ * their own runtime in place without touching the focused tab's runtime or status UI.
+ */
+export async function switchTabSession(
+	host: SwitchTabSessionHost,
+	runtime: AgentSessionRuntime,
+	sessionPath: string,
+	options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
+): Promise<{ cancelled: boolean }> {
+	if (host.isMounted(runtime)) {
+		return host.resumeForeground(sessionPath, options);
+	}
+	try {
+		return await runtime.switchSession(sessionPath, {
+			withSession: options?.withSession,
+			projectTrustContextFactory: (cwd): ProjectTrustContext => ({
+				cwd,
+				mode: "tui",
+				hasUI: true,
+				ui: {
+					select: host.uiContext.select,
+					confirm: host.uiContext.confirm,
+					input: host.uiContext.input,
+					notify: host.uiContext.notify,
+				},
+			}),
+		});
+	} catch (error: unknown) {
+		if (error instanceof MissingSessionCwdError) {
+			return { cancelled: true };
+		}
+		return host.handleFatalRuntimeError("Failed to resume session", error);
+	}
 }

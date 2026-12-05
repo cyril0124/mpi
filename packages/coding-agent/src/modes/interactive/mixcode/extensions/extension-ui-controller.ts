@@ -625,6 +625,18 @@ export class ExtensionUiController {
 		}
 		if (tabId === undefined) this.tabInteractions.clear();
 		this.clearExtensionTerminalInputListeners(tabId);
+		// A background tab's session replacement must clear only its own parked chrome;
+		// resetting the live footer, statuses, widgets, or editor would wipe the focused tab.
+		const resetCoversMountedTab = tabId === undefined || tabId === this.activeTabIdForUi;
+		if (!resetCoversMountedTab) {
+			const parked = this.tabUi.get(tabId);
+			if (parked) {
+				this.tabUi.delete(tabId);
+				for (const widget of parked.widgetsAbove.values()) widget.dispose?.();
+				for (const widget of parked.widgetsBelow.values()) widget.dispose?.();
+			}
+			return;
+		}
 		this.setExtensionFooter(undefined);
 		this.setExtensionHeader(undefined);
 		this.clearExtensionWidgets();
@@ -633,18 +645,14 @@ export class ExtensionUiController {
 		// The provider is rebuilt from the live wrapper array, while a tab-scoped extension context
 		// pushes into its tab record, so the mounted tab needs both to be one array: a reloaded tab
 		// never remounts, and a separate live array would miss every registration it makes.
-		const resetCoversMountedTab = tabId === undefined || tabId === this.activeTabIdForUi;
-		if (resetCoversMountedTab && this.activeTabIdForUi !== undefined) {
+		if (this.activeTabIdForUi !== undefined) {
 			const mountedRecord = this.tabExtensionUi(this.activeTabIdForUi);
 			mountedRecord.widgetsAbove = this.extensionWidgetsAbove;
 			mountedRecord.widgetsBelow = this.extensionWidgetsBelow;
 			mountedRecord.autocompleteWrappers.length = 0;
 			this.autocompleteProviderWrappers = mountedRecord.autocompleteWrappers;
-		} else if (tabId === undefined) {
-			this.autocompleteProviderWrappers.length = 0;
 		} else {
-			const resetRecord = this.tabUi.get(tabId);
-			if (resetRecord) resetRecord.autocompleteWrappers.length = 0;
+			this.autocompleteProviderWrappers.length = 0;
 		}
 		this.setCustomEditorComponent(undefined);
 		this.host.setupAutocompleteProvider();
@@ -817,6 +825,20 @@ export class ExtensionUiController {
 	createExtensionUIContext(ownerTabId?: string | (() => string | undefined)): ExtensionUIContext {
 		const ownerTab = () => (typeof ownerTabId === "function" ? ownerTabId() : ownerTabId);
 		const dialogTabId = () => ownerTab() ?? this.host.shownTabId();
+		/**
+		 * True when this context targets the currently mounted tab (or runs in single-tab mode).
+		 * A tab bound while focused keeps this context after moving to the background; writes from
+		 * its timers or teardown must update its parked record instead of the newly focused tab.
+		 */
+		const isMountedOwner = (): boolean => {
+			if (ownerTabId === undefined || this.activeTabIdForUi === undefined) return true;
+			const tabId = ownerTab();
+			return tabId !== undefined && tabId === this.activeTabIdForUi;
+		};
+		const parkedOwnerUi = (): TabExtensionUi | undefined => {
+			const tabId = ownerTab();
+			return tabId === undefined ? undefined : this.tabExtensionUi(tabId);
+		};
 		const editorForOwner = (): EditorComponent | undefined => {
 			if (this.host.isHomeActive()) return undefined;
 			// An unresolved runtime can be unregistered or closed. Never give it another tab's draft.
@@ -828,17 +850,96 @@ export class ExtensionUiController {
 			select: (title, options, opts) => this.showExtensionSelector(title, options, opts, dialogTabId()),
 			confirm: (title, message, opts) => this.showExtensionConfirm(title, message, opts, dialogTabId()),
 			input: (title, placeholder, opts) => this.showExtensionInput(title, placeholder, opts, dialogTabId()),
-			notify: (message, type) => this.showExtensionNotify(message, type),
+			notify: (message, type) => {
+				if (!isMountedOwner()) {
+					parkedOwnerUi()?.notices.push({ message, type });
+					return;
+				}
+				this.showExtensionNotify(message, type);
+			},
 			onTerminalInput: (handler) => this.addExtensionTerminalInputListener(dialogTabId(), handler),
-			setStatus: (key, text) => this.setExtensionStatus(key, text),
-			setWorkingMessage: (message) => this.host.setWorkingMessage(message),
-			setWorkingVisible: (visible) => this.host.setWorkingVisible(visible),
-			setWorkingIndicator: (options) => this.host.setWorkingIndicator(options),
-			setHiddenThinkingLabel: (label) => this.host.setHiddenThinkingLabel(label),
-			setWidget: (key, content, options) => this.setExtensionWidget(key, content, options),
-			setFooter: (factory) => this.setExtensionFooter(factory),
-			setHeader: (factory) => this.setExtensionHeader(factory),
-			setTitle: (title) => this.host.ui.terminal.setTitle(title),
+			setStatus: (key, text) => {
+				if (!isMountedOwner()) {
+					const ui = parkedOwnerUi();
+					if (!ui) return;
+					if (text === undefined) ui.statuses.delete(key);
+					else ui.statuses.set(key, text);
+					return;
+				}
+				this.setExtensionStatus(key, text);
+			},
+			setWorkingMessage: (message) => {
+				if (!isMountedOwner()) {
+					const ui = parkedOwnerUi();
+					if (ui) ui.workingMessage = message;
+					return;
+				}
+				this.host.setWorkingMessage(message);
+			},
+			setWorkingVisible: (visible) => {
+				if (!isMountedOwner()) {
+					const ui = parkedOwnerUi();
+					if (ui) ui.workingVisible = visible;
+					return;
+				}
+				this.host.setWorkingVisible(visible);
+			},
+			setWorkingIndicator: (options) => {
+				if (!isMountedOwner()) {
+					const ui = parkedOwnerUi();
+					if (ui) ui.workingIndicatorOptions = options;
+					return;
+				}
+				this.host.setWorkingIndicator(options);
+			},
+			setHiddenThinkingLabel: (label) => {
+				if (!isMountedOwner()) {
+					const ui = parkedOwnerUi();
+					if (ui) ui.hiddenThinkingLabel = label;
+					return;
+				}
+				this.host.setHiddenThinkingLabel(label);
+			},
+			setWidget: (key, content, options) => {
+				if (!isMountedOwner()) {
+					const ui = parkedOwnerUi();
+					if (!ui) return;
+					for (const map of [ui.widgetsAbove, ui.widgetsBelow]) {
+						const existing = map.get(key);
+						existing?.dispose?.();
+						map.delete(key);
+					}
+					if (content !== undefined) {
+						const component = Array.isArray(content)
+							? this.buildExtensionWidget(content)
+							: content(this.host.ui, theme);
+						const target = options?.placement === "belowEditor" ? ui.widgetsBelow : ui.widgetsAbove;
+						target.set(key, component);
+					}
+					return;
+				}
+				this.setExtensionWidget(key, content, options);
+			},
+			setFooter: (factory) => {
+				if (!isMountedOwner()) {
+					const ui = parkedOwnerUi();
+					if (ui) ui.footerFactory = factory;
+					return;
+				}
+				this.setExtensionFooter(factory);
+			},
+			setHeader: (factory) => {
+				if (!isMountedOwner()) {
+					const ui = parkedOwnerUi();
+					if (ui) ui.headerFactory = factory;
+					return;
+				}
+				this.setExtensionHeader(factory);
+			},
+			setTitle: (title) => {
+				if (!isMountedOwner()) return;
+				this.host.ui.terminal.setTitle(title);
+			},
 			custom: (factory, options) => this.showExtensionCustom(factory, options, dialogTabId()),
 			pasteToEditor: (text) => {
 				const editor = editorForOwner();
@@ -858,11 +959,22 @@ export class ExtensionUiController {
 			},
 			editor: (title, prefill) => this.showExtensionEditor(title, prefill, dialogTabId()),
 			addAutocompleteProvider: (factory) => {
+				if (!isMountedOwner()) {
+					parkedOwnerUi()?.autocompleteWrappers.push(factory);
+					return;
+				}
 				this.autocompleteProviderWrappers.push(factory);
 				this.host.setupAutocompleteProvider();
 			},
-			setEditorComponent: (factory) => this.setCustomEditorComponent(factory),
-			getEditorComponent: () => this.editorComponentFactory,
+			setEditorComponent: (factory) => {
+				if (!isMountedOwner()) {
+					const ui = parkedOwnerUi();
+					if (ui) ui.editorFactory = factory;
+					return;
+				}
+				this.setCustomEditorComponent(factory);
+			},
+			getEditorComponent: () => (!isMountedOwner() ? parkedOwnerUi()?.editorFactory : this.editorComponentFactory),
 			get theme() {
 				return theme;
 			},
@@ -880,8 +992,16 @@ export class ExtensionUiController {
 				}
 				return result;
 			},
-			getToolsExpanded: () => this.host.toolOutputExpanded,
-			setToolsExpanded: (expanded) => this.host.setToolsExpanded(expanded),
+			getToolsExpanded: () =>
+				!isMountedOwner() ? (parkedOwnerUi()?.toolsExpanded ?? false) : this.host.toolOutputExpanded,
+			setToolsExpanded: (expanded) => {
+				if (!isMountedOwner()) {
+					const ui = parkedOwnerUi();
+					if (ui) ui.toolsExpanded = expanded;
+					return;
+				}
+				this.host.setToolsExpanded(expanded);
+			},
 		};
 	}
 

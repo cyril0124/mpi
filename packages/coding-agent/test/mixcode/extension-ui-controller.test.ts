@@ -16,7 +16,10 @@ import { getEditorTheme, initTheme } from "../../src/modes/interactive/theme/the
 import { stripAnsi } from "../../src/utils/ansi.ts";
 
 type Widget = Component & { dispose?(): void };
-type ChromeHost = Pick<ExtensionUiController, "createExtensionUIContext" | "detachTabUi" | "attachTabUi"> & {
+type ChromeHost = Pick<
+	ExtensionUiController,
+	"createExtensionUIContext" | "detachTabUi" | "attachTabUi" | "resetExtensionUI"
+> & {
 	activeTabIdForUi: string;
 	extensionWidgetsAbove: Map<string, Widget>;
 	extensionWidgetsBelow: Map<string, Widget>;
@@ -128,6 +131,102 @@ describe("extension UI controller tab handover", () => {
 			expect(receivedB).toEqual(["b"]);
 			expect(wrapA).toHaveBeenCalledOnce();
 			expect(wrapB).not.toHaveBeenCalled();
+		} finally {
+			ui.stop();
+		}
+	});
+
+	test("resetting or updating a background tab leaves the focused tab's statusline and widgets intact", async () => {
+		const terminal = new VirtualTerminal(80, 24);
+		const ui = new TuiMainScreen(terminal);
+		const editor = new MixcodePromptEditor(ui, getEditorTheme(), new KeybindingsManager());
+		const editorContainer = new Container();
+		editorContainer.addChild(editor);
+		const invalidate = vi.fn();
+		const footer = { render: () => [], invalidate };
+		const statuses = new Map<string, string>();
+		const host = {
+			ui,
+			editor,
+			defaultEditor: editor,
+			editorContainer,
+			footer,
+			footerContainer: new Container(),
+			headerContainer: new Container(),
+			builtInHeader: undefined,
+			footerDataProvider: {
+				getExtensionStatuses: () => statuses,
+				clearExtensionStatuses: () => statuses.clear(),
+				setExtensionStatus: (key: string, text: string | undefined) => {
+					if (text === undefined) statuses.delete(key);
+					else statuses.set(key, text);
+				},
+			},
+			activeTabIdForUi: "tab-a",
+			homeSelection: { active: false },
+			extensionWidgetsAbove: new Map<string, Widget>(),
+			extensionWidgetsBelow: new Map<string, Widget>(),
+			autocompleteProviderWrappers: [] as AutocompleteProviderFactory[],
+			shownTabId(this: ChromeHost) {
+				return this.activeTabIdForUi;
+			},
+			disposeActiveSelector: () => {},
+			clearExtensionDialogBlock: () => {},
+			requestWidgetRender: () => ui.requestRender(),
+			applyTabWorkingState: () => {},
+			refreshEditorStatus: () => {},
+			syncEditorHistory: () => {},
+			updateTerminalTitle: vi.fn(),
+			setWorkingIndicator: vi.fn(),
+			resetWorkingMessage: vi.fn(),
+			setHiddenThinkingLabel: vi.fn(),
+			createBaseAutocompleteProvider: (): AutocompleteProvider => new CombinedAutocompleteProvider([], "/tmp"),
+		} as unknown as ChromeHost;
+		for (const name of [
+			"createExtensionUIContext",
+			"detachTabUi",
+			"attachTabUi",
+			"resetExtensionUI",
+			"setupAutocompleteProvider",
+		]) {
+			Reflect.set(host, name, Reflect.get(InteractiveMode.prototype, name));
+		}
+		ui.addChild(editorContainer);
+		ui.setFocus(editor);
+		ui.start();
+		try {
+			// Tab A starts in the foreground with a statusline entry and widget.
+			const contextA = host.createExtensionUIContext("tab-a");
+			contextA.setStatus("mpi-session-sync", "auto-sync 1s");
+			contextA.setWidget("w-a", ["WIDGET-A"]);
+
+			// Switch to Tab B and populate Tab B's own statusline + widget.
+			host.detachTabUi("tab-a");
+			host.activeTabIdForUi = "tab-b";
+			host.attachTabUi("tab-b");
+			const contextB = host.createExtensionUIContext("tab-b");
+			contextB.setStatus("mpi-working-timer", "done at 13:37");
+			contextB.setStatus("mpi-session-sync", "auto-sync 30s");
+			contextB.setWidget("w-b", ["WIDGET-B"]);
+
+			// Tab A tears down & resets while backgrounded (e.g. auto-sync reload):
+			// 1. Old foreground-bound context calls setStatus(..., undefined) on session_shutdown.
+			// 2. Host runs resetExtensionUI("tab-a") before replacing Tab A's session.
+			contextA.setStatus("mpi-session-sync", undefined);
+			contextA.setWidget("w-a", undefined);
+			host.resetExtensionUI("tab-a");
+
+			// Tab B's live bottom statusline and widgets must remain completely intact.
+			expect(statuses.get("mpi-working-timer")).toBe("done at 13:37");
+			expect(statuses.get("mpi-session-sync")).toBe("auto-sync 30s");
+			expect(host.extensionWidgetsAbove.has("w-b")).toBe(true);
+
+			// Switching back to Tab A reflects its cleared/parked state without leaking Tab B's.
+			host.detachTabUi("tab-b");
+			host.activeTabIdForUi = "tab-a";
+			host.attachTabUi("tab-a");
+			expect(statuses.size).toBe(0);
+			expect(host.extensionWidgetsAbove.size).toBe(0);
 		} finally {
 			ui.stop();
 		}

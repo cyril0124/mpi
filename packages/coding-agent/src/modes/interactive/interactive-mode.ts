@@ -315,6 +315,7 @@ import {
 	SINGLE_SESSION_TAB_ID,
 	splitCompactArguments,
 	submitFollowUps,
+	switchTabSessionImpl,
 	syncFollowUpPreview,
 	TAB_BAR_MAX_ROWS_SHARE,
 	type TabArgumentOption,
@@ -2422,7 +2423,17 @@ export class InteractiveMode {
 					return { cancelled: false };
 				},
 				switchSession: async (sessionPath, options) => {
-					return this.handleResumeSession(sessionPath, options);
+					return switchTabSessionImpl(
+						{
+							isMounted: (target) => target === this.runtimeHost,
+							resumeForeground: (path, opts) => this.handleResumeSession(path, opts),
+							uiContext,
+							handleFatalRuntimeError: (prefix, error) => this.handleFatalRuntimeError(prefix, error),
+						},
+						runtime,
+						sessionPath,
+						options,
+					);
 				},
 				reload: async () => {
 					await this.handleReloadCommand();
