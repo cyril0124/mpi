@@ -182,9 +182,9 @@ export class MixcodePromptEditor extends CustomEditor {
 	/** Mode badges for the top edge: vim, shell or zen mode, and the hidden-row count. */
 	private badgeText(chrome: EditorCardChrome): string {
 		const badges: string[] = [];
-		if (chrome.vimMode) badges.push(theme.fg("borderAccent", "[VIM]"));
-		else if (chrome.shellMode) badges.push(theme.fg("bashMode", "[SHELL]"));
-		if (chrome.zenMode) badges.push(theme.fg("dim", "[ZEN]"));
+		if (chrome.vimMode) badges.push(theme.bg("selectedBg", theme.fg("borderAccent", theme.bold(" VIM "))));
+		else if (chrome.shellMode) badges.push(theme.bg("selectedBg", theme.fg("bashMode", theme.bold(" SHELL "))));
+		if (chrome.zenMode) badges.push(theme.fg("dim", "· ZEN"));
 		if (this.hiddenAbove > 0) badges.push(theme.fg("dim", `↑ ${this.hiddenAbove}`));
 		return badges.join(" ");
 	}

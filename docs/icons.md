@@ -56,5 +56,5 @@ model name, the thinking level and the workdir together, so it spends no cell on
 context meter and the git branch keep their glyphs at every width. In `auto`, a terminal that is not
 in the list above gets the ASCII set.
 
-The rest of this fork keeps its own glyphs, whatever the mode: the tab chips, the zen status dots
+The rest of this fork keeps its own glyphs, whatever the mode: the tab chips, the zen status markers
 and the widget panel markers are unchanged.

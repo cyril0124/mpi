@@ -5,7 +5,7 @@ import {
 	type QueuePreviewHints,
 	renderQueuePreview,
 } from "../../src/modes/interactive/components/mixcode/follow-up/queue-preview.ts";
-import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
+import { initTheme, theme } from "../../src/modes/interactive/theme/theme.ts";
 
 beforeAll(() => {
 	initTheme("dark");
@@ -63,43 +63,48 @@ describe("renderQueuePreview", () => {
 		expect(renderQueuePreview(data(), 80, HINTS)).toEqual([]);
 	});
 
-	it("renders a steer box with the send-now hint and count", () => {
-		const lines = plain(renderQueuePreview(data({ steer: ["fix this"] }), 60, HINTS));
-		expect(lines[0]).toContain("Steer");
-		expect(lines[1]).toContain("Steer (1)  Ctrl+U->edit  Esc->send now");
+	it("renders a steer box with the count in its frame title and accent border", () => {
+		const raw = renderQueuePreview(data({ steer: ["fix this"] }), 60, HINTS);
+		const lines = plain(raw);
+		expect(lines[0]).toContain("Steer (1)");
+		expect(lines[1]).toContain("Ctrl+U→edit  Esc→send now");
+		expect(lines[1]).not.toContain("Steer (1)");
 		expect(lines[2]).toContain("↳ fix this");
+		expect(raw[0]).toContain(theme.fg("borderAccent", "╭"));
 		expect(lines).toHaveLength(4);
 	});
 
 	it("drops the send-now hint while compaction owns the queue", () => {
 		const lines = plain(renderQueuePreview(data({ steer: ["x"], compacting: true }), 40, HINTS));
-		expect(lines[1]).not.toContain("Esc->send now");
+		expect(lines[1]).not.toContain("Esc→send now");
 	});
 
-	it("shows the pause hint on the follow-up box", () => {
-		const lines = plain(
-			renderQueuePreview(
-				data({ followUpRounds: [{ text: "later", kind: "next" }], followUpsPaused: true }),
-				40,
-				HINTS,
-			),
+	it("shows the pause hint with a warning border and dimmed round prefix on the follow-up box", () => {
+		const raw = renderQueuePreview(
+			data({ followUpRounds: [{ text: "later", kind: "next" }], followUpsPaused: true }),
+			48,
+			HINTS,
 		);
-		expect(lines[1]).toContain("Follow-up (1)  Ctrl+U->edit");
+		const lines = plain(raw);
+		expect(lines[0]).toContain("Follow-up (1)");
+		expect(lines[1]).toContain("Ctrl+U→edit");
 		expect(lines[2]).toContain("Paused · /follow-up to resume");
+		expect(raw[0]).toContain(theme.fg("warning", "╭"));
+		expect(raw[3]).toContain(theme.fg("dim", "Round 1 · next · "));
 	});
 
 	it("uses per-queue edit hints when both boxes are visible", () => {
 		const lines = plain(
 			renderQueuePreview(data({ steer: ["s1"], followUpRounds: [{ text: "f1", kind: "batch" }] }), 60, HINTS),
 		);
-		expect(lines[1]).toContain("Ctrl+U,S->edit");
-		expect(lines[5]).toContain("Ctrl+U,F->edit");
+		expect(lines[1]).toContain("Ctrl+U,S→edit");
+		expect(lines[5]).toContain("Ctrl+U,F→edit");
 	});
 
-	it("reports the total and shows only the latest five entries", () => {
+	it("reports the total in the frame title and shows only the latest five entries", () => {
 		const steer = ["one", "two", "three", "four", "five", "six"];
 		const lines = plain(renderQueuePreview(data({ steer }), 40, HINTS));
-		expect(lines[1]).toContain("Steer (6, latest 5)");
+		expect(lines[0]).toContain("Steer (6, latest 5)");
 		expect(lines.some((line) => line.includes("↳ one"))).toBe(false);
 		expect(lines.some((line) => line.includes("↳ two"))).toBe(true);
 		expect(lines.some((line) => line.includes("↳ six"))).toBe(true);

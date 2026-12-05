@@ -24,8 +24,8 @@ export interface TabRuleChrome {
 	zenMode?: boolean;
 }
 
-const VIM_BADGE = "[VIM]";
-const ZEN_BADGE = "[ZEN]";
+const VIM_BADGE = " VIM ";
+const ZEN_BADGE = "· ZEN";
 /** Trailing dashes of the right chunk. */
 const TITLE_TRAILING_DASHES = 2;
 /** One space either side of the title, plus its trailing dashes. */
@@ -81,7 +81,7 @@ export function renderTabRuleChrome(width: number, chrome: TabRuleChrome, frame:
 	if (!vim && !zen) return `${dashes(fill)}${rightChunk}`;
 
 	const badges = [
-		vim ? ` ${theme.fg("borderAccent", VIM_BADGE)}` : "",
+		vim ? ` ${theme.bg("selectedBg", theme.fg("borderAccent", theme.bold(VIM_BADGE)))}` : "",
 		zen ? ` ${theme.fg("dim", ZEN_BADGE)}` : "",
 	].join("");
 	const leftChunk = `${dashes(LEFT_LEAD_DASHES)}${badges} `;

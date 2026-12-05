@@ -35,7 +35,7 @@
 | 对话区滚动键 | 仅 `tui.altScreen.*` | 全屏模式下另有模态界面（`/vim`、`j`/`k`/`gg`/`G`、提问跳转），其 Vim 模式用 `app.vim.top`/`app.vim.bottom` 跳到对话区两端；平凡的 `home`/`end` 留给输入框，上游的 `ctrl+home`/`ctrl+end` 用于滚动对话区；vim 模式接管输入时，`pageUp`/`pageDown` 走 `app.vim.pageUp`/`pageDown` 的 10 行，而不是视口的整页 | 长对话免鼠标阅读 |
 | 提交后是否跟随末尾 | 新输出仅在视口已经在末尾时跟随末尾，滚上去后提交不会移动视口 | 用户消息会把全屏对话区滚到末尾并恢复跟随 | 刚发出的消息与下面的回答必须无需滚动即可看到；提交是用户自己的动作，而流式输出仍不能把视口从正在阅读的人手里抢走 |
 | 模态下的输入框边框 | thinking/bash 边框色 | 强调色边框，不画光标，输入与提交被锁定 | Vim 模式独占输入 |
-| Zen 专注模式 | 无此模式；上游没有可隐藏的标签栏 | `/toggle-zen-mode` 去掉标签块，只留分隔线继续显示其他 agent 的状态圆点；agent 标签页处于 zen 时 `tab`/`shift+tab` 不再切换标签页 | 标签块占用的那一行要让给对话区，而标签栏仍需汇报其他 agent 的动向；见 [Zen 专注模式](zen-mode.zh.md) |
+| Zen 专注模式 | 无此模式；上游没有可隐藏的标签栏 | `/toggle-zen-mode` 去掉标签块，只留分隔线继续显示其他 agent 的状态标记；agent 标签页处于 zen 时 `tab`/`shift+tab` 不再切换标签页 | 标签块占用的那一行要让给对话区，而标签栏仍需汇报其他 agent 的动向；见 [Zen 专注模式](zen-mode.zh.md) |
 | 扩展组件 | 固定在编辑器上/下方的坞区 | 默认放在对话流末尾，带行预算与 `/widgets`，因为 [`ui.inlineWidgets`](inline-widgets.zh.md) 默认开启 | 过高的组件否则会占用整个编辑器坞区的行 |
 | 按标签页的设置项 | 无 | `Inline widgets` 读写 `mixcode_settings.json`，在 `/settings` 的 `MixCode` 分组中单独展示 | MixCode 的设置不写进 pi 的 `settings.json`，也不混进它的分组 |
 | 设置列表行 | 单一平铺列表 | `SettingItem` 新增可选 `section`，渲染为分组标题行 | 同上 |
@@ -43,8 +43,8 @@
 | Follow-up 输入（`alt+enter`） | 排入 SDK follow-up 队列，由 agent 在运行结束后投递 | 改为宿主侧的轮次：`/follow-up <message>` 产生独占轮次，`alt+enter` 与 `/follow-up --batch <message>` 产生合并轮次，空闲时每轮投递一次，失败时暂停直到 `/follow-up` 恢复；可排队的本地命令会先挂到它所属的标签页再执行，因为它经过共享输入框执行 | follow-up 轮次需要暂停/恢复、批量合并，以及可排队的本地命令 |
 | 跨标签页压缩 | 只有一个会话，状态提示与完成处理始终挂载 | 切换标签页后保留压缩原因与摘要模型标签，压缩期间显示忙碌圆点；持久化摘要显示在保留消息之后、后续轮次之前 | 后台完成的摘要必须在原标签页可见 |
 | 手动压缩模型 | `/compact` 只接受自定义指令并使用当前模型 | `/compact [provider/modelId] [instructions]` 仅为摘要请求使用指定模型，会话模型与 thinking 等级保持不变，并在工作状态中显示指定模型；只有模型目录能解析、或其 provider 已知时，首个词才算模型引用，因此 `src/auth.ts` 这类路径仍留在指令里；压缩原因分别使用 accent/warning/error 颜色 | 手动摘要有时需要使用另一个模型，临时状态需要区分手动、阈值和溢出压缩 |
-| 排队消息显示 | 对话区下方的平铺 `Steering:`/`Follow-up:` 行 | 带边框的 `Steer (n)`/`Follow-up (n)` 预览，含轮次编号（`Round k · next/command ·`）、`SDK ·` 伴随标记、只显示最近五条、暂停提示，以及 `Esc->send now`/编辑提示 | 队列现在是有序轮次列表，而不是文本堆 |
-| Esc 时有排队的 steer 文本 | 把每一条排队消息还原到输入框并中止 | 中止，然后把 steer 队列作为一次立即轮次发送；follow-up 轮次保持排队（暂停） | `Esc->send now` 不应把 follow-up 轮次一并发出 |
+| 排队消息显示 | 对话区下方的平铺 `Steering:`/`Follow-up:` 行 | 带边框的 `Steer (n)`/`Follow-up (n)` 预览，含轮次编号（`Round k · next/command ·`）、`SDK ·` 伴随标记、只显示最近五条、暂停提示，以及 `Esc→send now`/编辑提示 | 队列现在是有序轮次列表，而不是文本堆 |
+| Esc 时有排队的 steer 文本 | 把每一条排队消息还原到输入框并中止 | 中止，然后把 steer 队列作为一次立即轮次发送；follow-up 轮次保持排队（暂停） | `Esc→send now` 不应把 follow-up 轮次一并发出 |
 | settle 时残留的 steer 文本 | 留在 SDK steering 队列里，直到下一次提交启动一次运行 | 在没有 compaction 或 resume 接管会话时，于 `agent_settled` 把它作为一个轮次发出（`scheduleSteerSettleFlush`）；settle 之后的交接留给接管方 | 上一轮结束时入队的文本此前没有任何东西会把它发出去（`flushCompactionQueue` 的剩余 steer 文本就是这样入队的） |
 | `AgentSession`/`Agent` 队列 API | 只有 `clearQueue()`/`clearAllQueues()` | 新增 `removeQueuedMessages(kind, texts)`/`restoreQueuedMessages(kind, removed)`：从镜像与待发队列中按精确文本出队（最后匹配优先），返回按队列顺序排列的条目供还原 | flush 与 pop 需要移除指定文本，而不是整个队列 |
 | 出队键（`app.message.dequeue`） | `alt+up`（Windows 与 WSL 为 `alt+q`）；把每一条排队消息还原到输入框；编辑器保留 `ctrl+u` 做删除到行首 | `ctrl+u`，与无排队消息时的 vim 入口共用（排队消息先占用该键；只有 fullscreen 下的 agent 标签页才武装 vim 入口，因为 Home 挡住了该标签页的对话区、自身也没有视口，没有视口时出队动作会提示没有可还原的消息）且在 agent 标签页上无论如何都会被消费，因此不再到达编辑器；两个队列都有内容时 `ctrl+u` 后按 `s`/`f` 选一个，单个队列则把最后一条弹入输入框并重建 `/follow-up`（及 `--batch`）形式，镜像文本也会离开 SDK 队列 | 按队列编辑归为一个快捷键，且 `ctrl+u` 与队列工作流相配 |
@@ -60,7 +60,7 @@
 | 空输入框 | 不显示任何内容 | agent 标签页提示 `Describe your next change...  @ files  / commands  ← Agents · → widgets`，Vim 标签页列出导航键位，Home 提示 `Ask MixCode to build, fix, or explain...  @ files  / commands` 并使用启动前 thinking 边框色，Agents 写出目标 agent 并用中性的 thinking 边框色 | Home 有自己的启动前 thinking 等级，Agents 没有独立会话，输入框同时说明它能接受什么；两个按键提示取自实际键位绑定，在不会分栏的 TUI 模式下不显示侧栏那一半 |
 | 交互模式下的控制台输出 | `console.log` 等方法直接写到终端 | 画进底部居中的 `Notice` 弹窗（不进对话记录）；`/console-history` 把最近 1000 行交给外部编辑器打开，带时间戳与产生它的标签页 | [控制台历史](console-history.zh.md) |
 | 输入框边框 | 输入框上下各一条平直的分隔线 | 圆角卡片，上边框承载工作状态、模式徽标、标签页名与精确上下文用量，卡片内文字与左边框之间空出一格 | 输入区无需额外表头即可说明当前 agent 与上下文；见 [输入坞区](input-dock.zh.md) |
-| 编辑器被替换后的 chrome | 无标签栏；扩展替换的编辑器自行绘制边框，不显示 agent 标签 | 当 `setEditorComponent` 提供编辑器时，标签栏下方的分隔线承载标签页名、`[VIM]`/`[ZEN]` 徽标与 `/context-limit` 覆写读数 | 原本承载 agent 名与上下文的卡片随编辑器一同消失，而分隔线每帧都会绘制；见 [输入坞区](input-dock.zh.md) |
+| 编辑器被替换后的 chrome | 无标签栏；扩展替换的编辑器自行绘制边框，不显示 agent 标签 | 当 `setEditorComponent` 提供编辑器时，标签栏下方的分隔线承载标签页名、` VIM `/`· ZEN` 徽标与 `/context-limit` 覆写读数 | 原本承载 agent 名与上下文的卡片随编辑器一同消失，而分隔线每帧都会绘制；见 [输入坞区](input-dock.zh.md) |
 | 编辑器坞区页脚 | 两行：工作目录与会话名，然后是 token 与费用合计加 `percent (auto)`，同一行右侧是模型名与 thinking 等级；注册了扩展状态时再加一行 | 一行 meta：模型、thinking 与工作目录、八格上下文进度条与 git 分支，再接扩展状态行；模型、thinking 与工作目录都可点击，按下即打开各自的选择器 | 标签页名与精确 token 数已由卡片上边框承载，模型标签带 provider，进度条也比百分比更易读；见 [输入坞区](input-dock.zh.md) |
 | meta 行图标 | 页脚以文字写出模型与 thinking 等级，其他内容不带任何字形 | meta 行的两种完整布局给模型与 thinking 各加一个 Nerd Font 图标，上下文进度条与 git 分支同样带图标；`ui.icons.mode`（`nerd`、`ascii`、`auto`）选择字形集，`auto` 会探测终端 | 图标让字段一眼可辨；ASCII 回退保证没有该字体的终端不会画出方框。见 [图标](icons.zh.md) |
 | 工作目录 | 启动时确定：`--workdir` 或进程 cwd；会话整个生命周期都用它 | `/workdir [path]` 把活动标签页切到另一个目录，meta 行上的工作目录徽标打开同一个选择器 | 把标签页指向另一个项目不该意味着重启 agent；见 [工作目录](tabs.zh.md#工作目录) |

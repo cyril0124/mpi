@@ -10,7 +10,7 @@ can see what the model is working through without giving the block the whole tra
 preview is on by default.
 
 ```text
-  Thinking                            1.4s
+  ▸ Thinking                          1.4s
   │ the last three visible rows of the
   │ reasoning, wrapped to the chat width
   │ and indented under a left rail

@@ -52,4 +52,4 @@ rio、tabby、WindowsTerminal、vscode 之一，`TERM=xterm-kitty`，或存在 `
 终端，不会把单元格花在装饰上。上下文进度条与 git 分支在任何宽度下都保留自己的字形。在 `auto` 下，
 不在上述名单里的终端拿到 ASCII 字形。
 
-本 fork 其他位置的字形不受该模式影响：标签页 chip、zen 状态圆点与侧栏面板标记保持原有形状。
+本 fork 其他位置的字形不受该模式影响：标签页 chip、zen 状态标记与侧栏面板标记保持原有形状。

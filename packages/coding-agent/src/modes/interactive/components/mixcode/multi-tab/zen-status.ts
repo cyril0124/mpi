@@ -23,8 +23,8 @@ import {
 /** What a background tab contributes to the zen separator. */
 export type ZenStatusMarker = "working" | "waiting" | "done" | "error";
 
-/** Solid dot: the chip glyph for a working tab, reused for the other states. */
-const STATUS_DOT = TAB_STATUS_GLYPHS.running;
+/** Multiplication sign for an errored background tab in the zen rule. */
+const ERROR_GLYPH = "×";
 /** Markers painted before the rest collapse into `[+N]`. */
 const MARKER_CAP = 5;
 /** Default for a caller that has no waiting tabs. */
@@ -42,15 +42,15 @@ const MARKERS: ReadonlyMap<string, ZenStatusMarker> = new Map([
 	[TAB_STATUS_GLYPHS.error, "error"],
 ]);
 
-/** Paint for each marker: a frame while a tab works, a coloured dot otherwise. */
+/** Paint for each marker: a spinner frame while a tab works, a semantic glyph otherwise. */
 const MARKER_PAINT: Record<ZenStatusMarker, (now: number) => string> = {
 	working: (now) => {
 		const index = Math.floor(now / WORKING_INDICATOR_INTERVAL_MS) % WORKING_INDICATOR_FRAMES.length;
 		return theme.fg("accent", WORKING_INDICATOR_FRAMES[index] ?? WORKING_INDICATOR_FRAMES[0]!);
 	},
-	waiting: () => theme.fg("warning", STATUS_DOT),
-	done: () => theme.fg("success", STATUS_DOT),
-	error: () => theme.fg("error", STATUS_DOT),
+	waiting: () => theme.fg("warning", TAB_WAITING_GLYPH),
+	done: () => theme.fg("success", TAB_STATUS_GLYPHS.done),
+	error: () => theme.fg("error", ERROR_GLYPH),
 };
 
 /**

@@ -252,4 +252,22 @@ describe("tab bar clicks", () => {
 		);
 		expect(bar.render(40)).toEqual([]);
 	});
+
+	it("renders semantic status glyphs in the zen separator and filled mode badges on agent chrome", () => {
+		const bar = new TabBar(
+			() =>
+				model(1, 0, {
+					zen: { statusMarkers: ["waiting", "done", "error"] },
+					agentChrome: { title: "Agent-01", vimMode: true, zenMode: true },
+				}),
+			() => {},
+		);
+		const lines = bar.render(60);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain(theme.fg("warning", "?"));
+		expect(lines[0]).toContain(theme.fg("success", "✓"));
+		expect(lines[0]).toContain(theme.fg("error", "×"));
+		expect(lines[0]).toContain(theme.bg("selectedBg", theme.fg("borderAccent", theme.bold(" VIM "))));
+		expect(lines[0]).toContain(theme.fg("dim", "· ZEN"));
+	});
 });

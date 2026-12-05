@@ -13,8 +13,8 @@ replaces pi's status footer.
 ╰─ ↓ 2 more ─────────────────────────────────────────────────────────────╯
 ```
 
-- The top edge carries the working status while a turn runs, the mode badges (`[VIM]`, `[SHELL]`,
-  `[ZEN]`, and `↑ N` when editor rows are scrolled out of view), the tab name, and the exact context
+- The top edge carries the working status while a turn runs, the mode badges (` VIM `, ` SHELL `,
+  `· ZEN`, and `↑ N` when editor rows are scrolled out of view), the tab name, and the exact context
   usage (`12.3k/200k`, or `?/200k` while the count is unknown). A turn in flight and a mode badge
   share the edge while they fit. A `*` after the limit (`12.3k/32k*`) marks a window set by
   `/context-limit`; the meter below measures against it.
@@ -38,8 +38,8 @@ badges give way to it, and it takes the tab name's place before it would disappe
 
 An extension can replace the prompt editor with a component of its own
 (`ctx.ui.setEditorComponent`). The card and its top edge are gone with it, so the rule under the
-tab bar carries the labels instead: the tab name and any context override on the right, `[VIM]` and
-`[ZEN]` on the left. The exact context reading appears only while `/context-limit` set the window,
+tab bar carries the labels instead: the tab name and any context override on the right, ` VIM ` and
+`· ZEN` on the left. The exact context reading appears only while `/context-limit` set the window,
 because the meta row below already has the meter. As the row narrows, the labels drop in the card's
 own order and it ends as a plain rule. Home keeps the plain rule, since its composer targets a tab
 it is not attached to.

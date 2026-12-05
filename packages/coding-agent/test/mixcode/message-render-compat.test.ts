@@ -91,7 +91,9 @@ describe("merged message rendering", () => {
 		);
 		const thinking = message([{ type: "thinking", thinking: "first\nsecond\nthird\nfourth" }]);
 		block.updateContent(thinking, true);
-		expect(stripTerminalSequences(block.render(60).join("\n"))).toContain("0ms");
+		const rendered = block.render(60).map(stripTerminalSequences);
+		expect(rendered[1]).toMatch(/^ {2}▸ Thinking\s+0ms $/);
+		expect(rendered[2]).toMatch(/^ {2}│ /);
 		now.mockReturnValue(2500);
 		expect(stripTerminalSequences(block.render(60).join("\n"))).toContain("1.5s");
 		block.setHiddenThinkingLabel("   ");

@@ -62,4 +62,18 @@ describe("composer caret while vim mode holds the editor", () => {
 		composer.setText("hello draft");
 		expect(bodyRow(composer, "hello draft")).toContain(EMPTY_CARET);
 	});
+
+	it("renders filled mode badges for vim and shell and a light marker for zen", () => {
+		const vimEditor = createComposer(true);
+		vimEditor.setCardChrome(() => ({ title: "Agent-01", contextText: "", vimMode: true, zenMode: true }));
+		const vimTop = vimEditor.render(WIDTH)[0]!;
+		expect(vimTop).toContain(theme.bg("selectedBg", theme.fg("borderAccent", theme.bold(" VIM "))));
+		expect(vimTop).toContain(theme.fg("dim", "· ZEN"));
+
+		const shellEditor = createComposer(false);
+		shellEditor.setCardChrome(() => ({ title: "Agent-01", contextText: "", shellMode: true }));
+		expect(shellEditor.render(WIDTH)[0]).toContain(
+			theme.bg("selectedBg", theme.fg("bashMode", theme.bold(" SHELL "))),
+		);
+	});
 });

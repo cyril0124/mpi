@@ -104,7 +104,7 @@ export class ThinkingTailComponent implements Component {
 
 /** Header with the right-aligned clock, then one rail row per body line. */
 function renderThinkingRail(body: string[], width: number, duration: string): string[] {
-	const title = `  ${theme.fg("text", "Thinking")}`;
+	const title = `  ${theme.fg("borderMuted", "▸")} ${theme.fg("text", "Thinking")}`;
 	const header = rightAlignDim(title, duration, Math.max(0, width - 1));
 	const railRows = body.map((line) => `  ${theme.fg("borderMuted", "│")}${line}`);
 	return [header, ...railRows].map((line) => padLine(line, width));

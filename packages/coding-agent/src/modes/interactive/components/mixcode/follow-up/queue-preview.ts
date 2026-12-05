@@ -8,11 +8,14 @@
  */
 import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { FollowUpQueueEntry } from "../../../../../core/mixcode/follow-up/runtime-follow-up-queue.ts";
-import { theme } from "../../../theme/theme.ts";
+import { type ThemeColor, theme } from "../../../theme/theme.ts";
 import { panel } from "../panel.ts";
 
 /** Entries shown per box; older ones roll off and the count reports the total. */
 const MAX_QUEUE_PREVIEW = 5;
+
+/** Prefix added by `followUpPreviewMessages`, dimmed so the prompt text stands out. */
+const FOLLOW_UP_META_PREFIX = /^((?:Round \d+ · (?:(?:command|next) · )?)|SDK · )(.*)$/;
 
 export interface QueuePreviewData {
 	/** Steer texts: parked (compaction) texts first, SDK-mirrored texts last. */
@@ -65,8 +68,9 @@ export function renderQueuePreview(data: QueuePreviewData, width: number, hints:
 				label: "Steer",
 				messages: data.steer,
 				width,
-				escSendNow: !data.compacting,
-				editShortcut: dualQueues ? `${hints.dequeue},S->edit` : `${hints.dequeue}->edit`,
+				borderColor: "borderAccent",
+				sendNowShortcut: !data.compacting ? `${hints.sendNow}→send now` : undefined,
+				editShortcut: dualQueues ? `${hints.dequeue},S→edit` : `${hints.dequeue}→edit`,
 			}),
 		);
 	}
@@ -76,9 +80,10 @@ export function renderQueuePreview(data: QueuePreviewData, width: number, hints:
 				label: "Follow-up",
 				messages: followUpPreviewMessages(data),
 				width,
-				escSendNow: false,
-				editShortcut: dualQueues ? `${hints.dequeue},F->edit` : `${hints.dequeue}->edit`,
+				borderColor: data.followUpsPaused ? "warning" : "border",
+				editShortcut: dualQueues ? `${hints.dequeue},F→edit` : `${hints.dequeue}→edit`,
 				statusHint: data.followUpsPaused ? "Paused · /follow-up to resume" : undefined,
+				dimMetaPrefix: true,
 			}),
 		);
 	}
@@ -89,22 +94,36 @@ function renderOneQueueBox(options: {
 	label: string;
 	messages: readonly string[];
 	width: number;
-	escSendNow: boolean;
+	borderColor: ThemeColor;
+	sendNowShortcut?: string;
 	editShortcut: string;
 	statusHint?: string;
+	dimMetaPrefix?: boolean;
 }): string[] {
 	const shown = options.messages.slice(-MAX_QUEUE_PREVIEW);
 	const title =
 		options.messages.length > MAX_QUEUE_PREVIEW
 			? `${options.label} (${options.messages.length}, latest ${MAX_QUEUE_PREVIEW})`
 			: `${options.label} (${options.messages.length})`;
-	const shortcuts = options.escSendNow ? `${options.editShortcut}  Esc->send now` : options.editShortcut;
+	const shortcuts = options.sendNowShortcut
+		? `${options.editShortcut}  ${options.sendNowShortcut}`
+		: options.editShortcut;
 	const body = [
-		theme.fg("dim", `${title}  ${shortcuts}`),
+		theme.fg("dim", shortcuts),
 		...(options.statusHint ? [theme.fg("warning", options.statusHint)] : []),
-		...shown.map((message) => `↳ ${normalizePendingMessage(message)}`),
+		...shown.map((message) => formatQueueEntry(normalizePendingMessage(message), options.dimMetaPrefix === true)),
 	];
-	return panel(options.label, body, options.width, { rounded: true });
+	return panel(title, body, options.width, { rounded: true, borderColor: options.borderColor });
+}
+
+/** Paint the leading arrow and optional follow-up round prefix dim so the prompt text leads. */
+function formatQueueEntry(message: string, dimMetaPrefix: boolean): string {
+	const arrow = theme.fg("dim", "↳");
+	if (dimMetaPrefix) {
+		const match = FOLLOW_UP_META_PREFIX.exec(message);
+		if (match) return `${arrow} ${theme.fg("dim", match[1]!)}${match[2]!}`;
+	}
+	return `${arrow} ${message}`;
 }
 
 /** Collapse line breaks and runs of spaces; the panel clips the row to its width. */
