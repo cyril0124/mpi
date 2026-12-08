@@ -1,0 +1,47 @@
+# 实例注册表、`status` 与 `ctl`
+
+[English Documentation](instance-registry.md)
+
+每个交互式 MixCode 进程都会在本机写入实例快照，并监听一个 Unix Domain Socket。外部脚本或其他标签页里的 agent 可以用 `mpi status` 查活跃实例，用 `mpi ctl` 在不打断当前界面的前提下读写指定标签页。
+
+## 磁盘布局
+
+文件放在 `<agentDir>/mixcode-pi/instances/<hostname>/` 下：
+
+- `<pid>.json`：每 5 秒原子更新一次的快照（`version: 1`），记录 `pid`、`workdir`、`activeTabId`（当前激活标签页的 `sessionId`，Home 为 `"home"`）、固定的启动时间 `createdAt`、心跳时间 `updatedAt` 与各标签页状态（`status`、`unreadDone`、`waitingForInputCount`）。仍在绑定扩展的标签页状态为 `"Not Ready"`。
+- `<pid>.sock`：权限为 `0600` 的 Unix Domain Socket，按行收发 JSON 请求与响应。
+
+按主机名分目录可以避免多台机器共用 NFS 家目录时的 PID 冲突。心跳超过 15 秒或 `kill(pid, 0)` 不可达的实例会被忽略，并在新实例启动时异步清理残留 `.json`、`.sock` 和 `.tmp`。若 `<pid>.sock` 意外丢失或绑定出错，后续心跳会尝试自愈，且每次断线只警告一次。
+
+## `mpi status`
+
+```text
+mpi status [--json] [--workdir <path>]
+```
+
+- 列出本机所有活跃实例与标签页。
+- `LAST` / `lastActivity` 仅在运行 `mpi status` 时按需读取 session transcript 文件的 mtime；`mpi ctl` 不会触发这项 I/O。
+- 焦点字段明确区分 Home（`focus: home` / `"focus": "home"`）与标题恰好叫 `home` 的普通标签页（`*` 标记 / `"focus": "tab"`）。
+
+## `mpi ctl`
+
+```text
+mpi ctl [--pid <n> | --workdir <path>] [--tab <title> | --session <id>] [--focus] <command>
+```
+
+目标选择规则：
+- 实例优先级：显式 `--pid` / `--workdir` > 环境变量 `MIXCODE_PID`（标签页内 `bash` 子进程自动继承） > 当前工作目录。
+- 标签页选择：`--tab <title>` 与 `--session <id>`（`home` 表示 Home）互斥，**默认不切换 UI 焦点**；只有在同时传入 `--focus` 时才先把 UI 焦点切到目标再执行。两者都不传则作用于当前 UI 焦点。
+
+支持的命令：
+- `last-message`、`last-assistant-message`、`last-user-message`、`last-tool`（可选 `--from <n> --to <m>`，从最新一条起 1-based 计数）
+- `wait [--timeout <sec>]`（默认 60 秒；`0` 表示只检查一次）
+- `dump-screen [--ansi] [--width <n>]`（隐式焦点或 `--focus` 渲染实时 TUI；后台目标离屏渲染该标签页/Home，浮层宽度默认下限 100 列）
+- `send-keys [-l|--literal] [key...]`（支持 tmux 风格键名；未传 `--focus` 时可驱动该标签页等待中的弹窗，或追加草稿并用 Enter 提交）
+- `send-prompt [--expect-response] [text...]`（省略文本或传 `-` 时从 stdin 读取；非 `/`、`!` 文本在存在 `MIXCODE_TAB_TITLE` 时自动附带来源说明）
+
+`last-*` 与 `dump-screen` 输出超过 8192 字节时，标准输出只保留末尾 4096 字节（不截断 UTF-8 字符），完整内容写入 `/tmp/mpi-ctl-<pid>-<command>-<ms>.txt`（权限 `0600`）。
+
+## 标签页级 Bash 环境变量
+
+Agent 执行 `bash` 工具（内置或扩展覆写版本）时，子进程会看到 `MIXCODE_PID`、`MIXCODE_TAB_TITLE` 与 `MIXCODE_FOCUSED_TAB_TITLE`（焦点在 Home 时省略）。两个标题变量通过同步 bracket 注入，不会泄漏给用户的 `!` 命令或并发执行的其他标签页。

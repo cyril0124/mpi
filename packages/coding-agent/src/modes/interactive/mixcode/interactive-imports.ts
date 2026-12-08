@@ -14,6 +14,7 @@ export {
 	isContextLimitActive,
 	parseContextLimitValue,
 } from "../../../core/mixcode/context-limit.ts";
+export { registerTabEnvProvider } from "../../../core/mixcode/ctl/tab-env.ts";
 export { INTERRUPT_ARM_WINDOW_MS, retractableUserMessage } from "../../../core/mixcode/escape-retract.ts";
 export {
 	type FollowUpHost,
@@ -201,6 +202,7 @@ export {
 } from "./batch/batch-command.ts";
 export { type CommandSource, collectSlashCommands, type TabArgumentOption } from "./command-list.ts";
 export { ForkCommands } from "./commands/fork-commands.ts";
+export { InteractiveCtlHost } from "./ctl/interactive-ctl-host.ts";
 export {
 	type ExtensionTerminalInputSubscription,
 	ExtensionUiController,

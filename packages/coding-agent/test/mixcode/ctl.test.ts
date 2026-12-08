@@ -1,0 +1,890 @@
+import * as fs from "node:fs/promises";
+import * as net from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
+import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
+import { Container } from "@earendil-works/pi-tui";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	ctlClientTimeoutMs,
+	normalizeCtlStdout,
+	parseCtlArgs,
+	requestCtl,
+	resolveSendPromptText,
+	selectCtlInstance,
+	truncateCtlStdout,
+} from "../../src/cli/mixcode/ctl.ts";
+import { parseStatusArgs } from "../../src/cli/mixcode/status.ts";
+import {
+	type CtlServerHost,
+	type CtlTabHandle,
+	IMPLIED_FOCUS_REASON,
+	startInstanceCtlServer,
+	wrapCtlSubmitText,
+} from "../../src/core/mixcode/ctl/instance-ctl-server.ts";
+import {
+	createInstanceSnapshot,
+	type InstanceRegistryTabStatus,
+	instanceCtlSocketFile,
+	instanceRegistryFile,
+	loadLiveInstanceStatus,
+	writeInstanceSnapshot,
+} from "../../src/core/mixcode/ctl/instance-registry.ts";
+import {
+	applyBashTabEnv,
+	MIXCODE_FOCUSED_TAB_TITLE_ENV,
+	MIXCODE_TAB_TITLE_ENV,
+	registerTabEnvProvider,
+} from "../../src/core/mixcode/ctl/tab-env.ts";
+import { HOME_TAB_ID } from "../../src/core/mixcode/home/home-state.ts";
+import type { AgentTab } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
+import { dumpTabSurface } from "../../src/modes/interactive/mixcode/ctl/ctl-dump.ts";
+import { submitCtlPrompt } from "../../src/modes/interactive/mixcode/ctl/ctl-submit.ts";
+import { InteractiveCtlHost } from "../../src/modes/interactive/mixcode/ctl/interactive-ctl-host.ts";
+import { TabUiHandover } from "../../src/modes/interactive/mixcode/multi-tab/tab-ui-handover.ts";
+
+interface FakeTab {
+	id: string;
+	sessionId: string;
+	title: string;
+	status: InstanceRegistryTabStatus;
+	draftInput: string;
+	messages: AgentMessage[];
+	waitingCount: number;
+	overlays: string[];
+}
+
+function createFakeHost(initialTabs: FakeTab[], initialFocus: string) {
+	let activeSurfaceId = initialFocus;
+	let liveCapturingOverlay = false;
+	const injectedKeys: string[] = [];
+	const overlayKeys: Array<{ tabId: string; data: string }> = [];
+	const submits: Array<{ tabId: string; text: string; focus: boolean }> = [];
+	const failures: Array<{ tabId: string; message: string }> = [];
+	const focusHistory: string[] = [];
+	let submitHook: ((tab: FakeTab, text: string, focus: boolean) => Promise<void> | void) | undefined;
+
+	const toHandle = (tab: FakeTab): CtlTabHandle => ({
+		get id() {
+			return tab.id;
+		},
+		get sessionId() {
+			return tab.sessionId;
+		},
+		get title() {
+			return tab.title;
+		},
+		get status() {
+			return tab.status;
+		},
+		get draftInput() {
+			return tab.draftInput;
+		},
+		set draftInput(value: string) {
+			tab.draftInput = value;
+		},
+		getMessages: () => tab.messages,
+	});
+
+	const host: CtlServerHost = {
+		getActiveSurfaceId: () => activeSurfaceId,
+		listTabs: () => initialTabs.map(toHandle),
+		focusSurface: (sessionId) => {
+			activeSurfaceId = sessionId;
+			focusHistory.push(sessionId);
+		},
+		injectInput: (data) => {
+			injectedKeys.push(data);
+		},
+		submitToTab: async (handle, text, options) => {
+			submits.push({ tabId: handle.id, text, focus: options.focus });
+			const tab = initialTabs.find((candidate) => candidate.id === handle.id);
+			if (tab && submitHook) await submitHook(tab, text, options.focus);
+		},
+		reportSubmitFailure: (handle, message) => {
+			failures.push({ tabId: handle.id, message });
+		},
+		waitingInteractionCount: (handle) => initialTabs.find((t) => t.id === handle.id)?.waitingCount ?? 0,
+		hasLiveCapturingOverlay: () => liveCapturingOverlay,
+		dispatchTabOverlayKeys: (handle, data) => {
+			const tab = initialTabs.find((t) => t.id === handle.id);
+			if (!tab || tab.waitingCount === 0) return false;
+			overlayKeys.push({ tabId: handle.id, data });
+			return true;
+		},
+		screenWidth: () => 80,
+		renderLiveTui: (width) => [`live-tui:${activeSurfaceId}:w=${width}`],
+		renderLiveOverlays: (width) => (liveCapturingOverlay ? [`live-overlay:w=${width}`] : []),
+		dumpTabSurface: (sessionId, width) => [`surface:${sessionId}:w=${width}`],
+		renderTabOverlays: (handle, width) =>
+			(initialTabs.find((t) => t.id === handle.id)?.overlays ?? []).map((line) => `${line}:w=${width}`),
+		requestRender: () => {},
+	};
+
+	return {
+		host,
+		injectedKeys,
+		overlayKeys,
+		submits,
+		failures,
+		focusHistory,
+		getActiveSurfaceId: () => activeSurfaceId,
+		setActiveSurfaceId: (id: string) => {
+			activeSurfaceId = id;
+		},
+		setLiveCapturingOverlay: (value: boolean) => {
+			liveCapturingOverlay = value;
+		},
+		setSubmitHook: (fn: typeof submitHook) => {
+			submitHook = fn;
+		},
+	};
+}
+
+describe("ctl CLI parsing and helpers", () => {
+	let tmpDir: string;
+
+	beforeEach(async () => {
+		tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "mpi-ctl-cli-"));
+	});
+
+	afterEach(async () => {
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	});
+
+	it("parses --tab / --session as non-focusing by default and requires a target for --focus", () => {
+		const bg = parseCtlArgs(["--tab", "Agent-01", "dump-screen"], "/repo");
+		expect(bg.tabTitle).toBe("Agent-01");
+		expect(bg.focus).toBeUndefined();
+
+		const focused = parseCtlArgs(["--tab", "Agent-01", "--focus", "send-keys", "C-c"], "/repo");
+		expect(focused.tabTitle).toBe("Agent-01");
+		expect(focused.focus).toBe(true);
+		expect(focused.keys).toEqual(["\x03"]);
+
+		const bySession = parseCtlArgs(["--session=sess-1", "--focus", "wait", "--timeout", "10"], "/repo");
+		expect(bySession.sessionId).toBe("sess-1");
+		expect(bySession.focus).toBe(true);
+		expect(bySession.timeout).toBe(10);
+
+		expect(() => parseCtlArgs(["--focus", "dump-screen"], "/repo")).toThrow(/--focus requires --tab or --session/);
+		expect(() => parseCtlArgs(["--tab", "A", "--session", "s1", "wait"], "/repo")).toThrow(/mutually exclusive/);
+		expect(() => parseCtlArgs(["--focus-tab", "A", "wait"], "/repo")).toThrow(/Unknown ctl command/);
+		expect(() => parseCtlArgs(["--pid", "1", "--workdir", "/repo", "wait"], "/repo")).toThrow(/mutually exclusive/);
+		expect(() => parseCtlArgs(["--from", "2", "last-message"], "/repo")).toThrow(/must be used together/);
+		expect(() => parseCtlArgs(["--from", "3", "--to", "1", "last-message"], "/repo")).toThrow(
+			/--from cannot be greater than --to/,
+		);
+	});
+
+	it("parses status CLI arguments", () => {
+		expect(parseStatusArgs(["--json", "--workdir", "/repo/sub"], "/base")).toEqual({
+			json: true,
+			workdir: "/repo/sub",
+		});
+		expect(parseStatusArgs(["--help"], "/base")).toEqual({ help: true });
+		expect(() => parseStatusArgs(["--bogus"], "/base")).toThrow(/Unknown status option/);
+	});
+
+	it("selects ctl instance with --pid/--workdir > MIXCODE_PID > cwd precedence", async () => {
+		const now = new Date("2026-12-07T12:00:00.000Z");
+		const workdir = path.join(tmpDir, "work");
+		await writeInstanceSnapshot(
+			tmpDir,
+			createInstanceSnapshot(
+				{
+					workdir,
+					activeTabId: "s1",
+					tabs: [
+						{
+							index: 0,
+							sessionId: "s1",
+							title: "Tab-1",
+							workdir,
+							status: "idle",
+							unreadDone: false,
+							waitingForInputCount: 0,
+						},
+					],
+				},
+				{ pid: process.pid, now, createdAt: now.toISOString() },
+			),
+		);
+
+		const viaEnv = await selectCtlInstance(parseCtlArgs(["wait"], workdir), {
+			stateDir: tmpDir,
+			now,
+			env: { MIXCODE_PID: String(process.pid) },
+		});
+		expect(viaEnv.pid).toBe(process.pid);
+
+		await expect(
+			selectCtlInstance(parseCtlArgs(["wait"], workdir), {
+				stateDir: tmpDir,
+				now,
+				env: { MIXCODE_PID: "not-a-pid" },
+			}),
+		).rejects.toThrow(/Invalid MIXCODE_PID/);
+
+		expect(ctlClientTimeoutMs({ op: "wait", timeout: 60 })).toBe(65_000);
+		expect(ctlClientTimeoutMs({ op: "dump-screen" })).toBe(10_000);
+	});
+
+	it("resolves send-prompt text from argv or stdin and rejects TTY without text", async () => {
+		expect(await resolveSendPromptText({ prompt: "hello", promptFromStdin: false })).toBe("hello");
+		expect(
+			await resolveSendPromptText(
+				{ promptFromStdin: true },
+				{ isTTY: false, readStdin: async () => "line1\nline2\n" },
+			),
+		).toBe("line1\nline2\n");
+		await expect(resolveSendPromptText({ promptFromStdin: true }, { isTTY: true })).rejects.toThrow(/stdin is a TTY/);
+	});
+
+	it("strips ANSI and truncates >8KB output to 4KB UTF-8 tail with mode 0600 temp file", async () => {
+		expect(normalizeCtlStdout("\x1b[31mhello\x1b[0m   \n")).toBe("hello\n");
+		expect(normalizeCtlStdout("\x1b[31mhello\x1b[0m   \n", true)).toBe("\x1b[31mhello\x1b[0m\n");
+
+		const large = `${"你好世界\n".repeat(900)}`; // > 8192 bytes UTF-8
+		const result = await truncateCtlStdout(large, {
+			op: "dump-screen",
+			pid: 4242,
+			tmpDir,
+			now: 1700000000000,
+		});
+		expect(result.overflowPath).toBe(path.join(tmpDir, "mpi-ctl-4242-dump-screen-1700000000000.txt"));
+		expect(result.text).toContain("[Full output:");
+		expect(result.text).toContain("4.0KB tail limit");
+		const saved = await fs.readFile(result.overflowPath!, "utf-8");
+		expect(saved).toBe(large);
+		const stat = await fs.stat(result.overflowPath!);
+		expect(stat.mode & 0o777).toBe(0o600);
+	});
+
+	it("wraps send-prompt sender origin and --expect-response reply instructions", () => {
+		const plain = wrapCtlSubmitText("check tests", "Agent-01", false, 1234);
+		expect(plain).toContain("Agent-01, pid 1234");
+		expect(plain).toContain("check tests");
+
+		const reply = wrapCtlSubmitText("check tests", "Agent-01", true, 1234);
+		expect(reply).toContain("mpi ctl --pid 1234 --tab 'Agent-01' send-prompt <<'EOF'");
+		expect(reply).toContain("Do not pass --expect-response on that reply.");
+
+		expect(wrapCtlSubmitText("/compact", "Agent-01", false, 1234)).toBe("/compact");
+		expect(() => wrapCtlSubmitText("/compact", "Agent-01", true, 1234)).toThrow(/does not apply to \/ or !/);
+	});
+});
+
+describe("tab-env bash wrapper", () => {
+	it("injects per-tab titles synchronously for concurrent bash tools and restores host process.env", async () => {
+		const sessionA = { id: "a" };
+		const sessionB = { id: "b" };
+		registerTabEnvProvider(sessionA, () => ({ tabTitle: "Tab-A", focusedTabTitle: "Tab-A" }));
+		registerTabEnvProvider(sessionB, () => ({ tabTitle: "Tab-B", focusedTabTitle: undefined }));
+
+		const makeTool = (): AgentTool => ({
+			name: "bash",
+			label: "bash",
+			description: "custom bash",
+			parameters: {} as never,
+			async execute() {
+				// Snapshot in synchronous prefix, mirroring built-in bash and extension overrides.
+				const seen = {
+					tab: process.env[MIXCODE_TAB_TITLE_ENV],
+					focused: process.env[MIXCODE_FOCUSED_TAB_TITLE_ENV],
+				};
+				await new Promise((resolve) => setTimeout(resolve, 10));
+				return { content: [{ type: "text", text: JSON.stringify(seen) }], details: {} };
+			},
+		});
+
+		const regA = new Map<string, AgentTool>([["bash", makeTool()]]);
+		const regB = new Map<string, AgentTool>([["bash", makeTool()]]);
+		applyBashTabEnv(sessionA, regA);
+		applyBashTabEnv(sessionB, regB);
+
+		const prevTab = process.env[MIXCODE_TAB_TITLE_ENV];
+		const prevFocused = process.env[MIXCODE_FOCUSED_TAB_TITLE_ENV];
+		process.env[MIXCODE_TAB_TITLE_ENV] = "HOST-SENTINEL";
+		process.env[MIXCODE_FOCUSED_TAB_TITLE_ENV] = "HOST-FOCUSED";
+		try {
+			const [resA, resB] = await Promise.all([
+				regA.get("bash")!.execute("c1", {} as never),
+				regB.get("bash")!.execute("c2", {} as never),
+			]);
+			expect(JSON.parse((resA.content[0] as { text: string }).text)).toEqual({
+				tab: "Tab-A",
+				focused: "Tab-A",
+			});
+			expect(JSON.parse((resB.content[0] as { text: string }).text)).toEqual({
+				tab: "Tab-B",
+				focused: undefined,
+			});
+			expect(process.env[MIXCODE_TAB_TITLE_ENV]).toBe("HOST-SENTINEL");
+			expect(process.env[MIXCODE_FOCUSED_TAB_TITLE_ENV]).toBe("HOST-FOCUSED");
+		} finally {
+			if (prevTab === undefined) delete process.env[MIXCODE_TAB_TITLE_ENV];
+			else process.env[MIXCODE_TAB_TITLE_ENV] = prevTab;
+			if (prevFocused === undefined) delete process.env[MIXCODE_FOCUSED_TAB_TITLE_ENV];
+			else process.env[MIXCODE_FOCUSED_TAB_TITLE_ENV] = prevFocused;
+		}
+	});
+});
+
+describe("instance-ctl-server end-to-end over Unix socket", () => {
+	let tmpDir: string;
+
+	beforeEach(async () => {
+		tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "mpi-ctl-srv-"));
+	});
+
+	afterEach(async () => {
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	});
+
+	it("handles all 8 ops with --tab default non-focusing and --focus explicit switching", async () => {
+		const tabs: FakeTab[] = [
+			{
+				id: "t1",
+				sessionId: "sess-1",
+				title: "Agent-01",
+				status: "idle",
+				draftInput: "",
+				waitingCount: 0,
+				overlays: [],
+				messages: [
+					{ role: "user", content: "hello one", timestamp: 1700000001000 },
+					{
+						role: "assistant",
+						content: [
+							{ type: "text", text: "running command" },
+							{ type: "toolCall", id: "tc-1", name: "bash", arguments: { command: "echo hi" } },
+						],
+						api: "openai-responses",
+						provider: "openai",
+						model: "gpt-4.1",
+						usage: {
+							input: 0,
+							output: 0,
+							cacheRead: 0,
+							cacheWrite: 0,
+							totalTokens: 0,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+						},
+						stopReason: "toolUse",
+						timestamp: 1700000002000,
+					},
+					{
+						role: "toolResult",
+						toolCallId: "tc-1",
+						toolName: "bash",
+						content: [{ type: "text", text: "hi\n" }],
+						isError: false,
+						timestamp: 1700000003000,
+					},
+					{
+						role: "bashExecution",
+						command: "pwd",
+						output: "/repo",
+						exitCode: 0,
+						cancelled: false,
+						truncated: false,
+						timestamp: 1700000004000,
+					},
+					{
+						role: "assistant",
+						content: [{ type: "text", text: "all done" }],
+						api: "openai-responses",
+						provider: "openai",
+						model: "gpt-4.1",
+						usage: {
+							input: 0,
+							output: 0,
+							cacheRead: 0,
+							cacheWrite: 0,
+							totalTokens: 0,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+						},
+						stopReason: "stop",
+						timestamp: 1700000005000,
+					},
+				],
+			},
+			{
+				id: "t2",
+				sessionId: "sess-2",
+				title: "Agent-02",
+				status: "idle",
+				draftInput: "",
+				waitingCount: 0,
+				overlays: [],
+				messages: [],
+			},
+		];
+
+		const fake = createFakeHost(tabs, "sess-1");
+		const server = startInstanceCtlServer({ rootStateDir: tmpDir, pid: 9991, host: fake.host });
+		try {
+			// Wait briefly for listen callback chmod(0600)
+			await new Promise((resolve) => setTimeout(resolve, 30));
+			const stat = await fs.stat(server.socketPath);
+			expect(stat.mode & 0o777).toBe(0o600);
+
+			// 1. Implied focus last-assistant-message includes IMPLIED_FOCUS_REASON
+			const lastAssistant = await requestCtl(server.socketPath, { op: "last-assistant-message" });
+			expect(lastAssistant.ok).toBe(true);
+			expect(lastAssistant.text).toContain(IMPLIED_FOCUS_REASON);
+			expect(lastAssistant.text).toContain("all done");
+
+			// 2. last-user-message and last-message range
+			const lastUser = await requestCtl(server.socketPath, { op: "last-user-message", tabTitle: "Agent-01" });
+			expect(lastUser.ok).toBe(true);
+			expect(lastUser.text).not.toContain(IMPLIED_FOCUS_REASON);
+			expect(lastUser.text).toContain("hello one");
+
+			const msgRange = await requestCtl(server.socketPath, {
+				op: "last-message",
+				tabTitle: "Agent-01",
+				from: 1,
+				to: 2,
+			});
+			expect(msgRange.ok).toBe(true);
+			expect(msgRange.text).toContain("role: assistant");
+			expect(msgRange.text).toContain("running command");
+			expect(msgRange.text).toContain("all done");
+
+			// 3. last-tool covers both toolResult (with command) and bashExecution
+			const lastTools = await requestCtl(server.socketPath, {
+				op: "last-tool",
+				tabTitle: "Agent-01",
+				from: 1,
+				to: 2,
+			});
+			expect(lastTools.ok).toBe(true);
+			expect(lastTools.text).toContain("command: echo hi");
+			expect(lastTools.text).toContain("command: pwd");
+			expect(lastTools.text).toContain("/repo");
+
+			// 4. send-prompt to Agent-02 WITHOUT --focus does NOT steal UI focus
+			let releaseSubmit!: () => void;
+			fake.setSubmitHook(
+				() =>
+					new Promise<void>((resolve) => {
+						releaseSubmit = resolve;
+					}),
+			);
+			const sendRes = await requestCtl(server.socketPath, {
+				op: "send-prompt",
+				tabTitle: "Agent-02",
+				prompt: "do work",
+				fromTabTitle: "Agent-01",
+				fromPid: 9991,
+			});
+			expect(sendRes.ok).toBe(true);
+			expect(fake.getActiveSurfaceId()).toBe("sess-1");
+			expect(fake.focusHistory).toEqual([]);
+			expect(fake.submits[0]?.focus).toBe(false);
+			expect(fake.submits[0]?.text).toContain("Agent-01, pid 9991");
+
+			// wait with timeout=0 sees pending submit as running
+			const waitBusy = await requestCtl(server.socketPath, { op: "wait", tabTitle: "Agent-02", timeout: 0 });
+			expect(waitBusy.ok).toBe(false);
+			expect(waitBusy.text).toContain("status: running");
+
+			releaseSubmit();
+			const waitDone = await requestCtl(server.socketPath, { op: "wait", tabTitle: "Agent-02", timeout: 2 });
+			expect(waitDone.ok).toBe(true);
+			expect(waitDone.text).toContain("status: finished");
+
+			// 5. background send-keys without --focus: draft + Enter, overlay driving, and non-text rejection
+			fake.setSubmitHook(undefined);
+			const badKey = await requestCtl(server.socketPath, {
+				op: "send-keys",
+				tabTitle: "Agent-02",
+				keys: ["\x1b[A"],
+			});
+			expect(badKey.ok).toBe(false);
+			expect(badKey.error).toContain("--focus");
+
+			const draftRes = await requestCtl(server.socketPath, {
+				op: "send-keys",
+				tabTitle: "Agent-02",
+				keys: ["draft text"],
+			});
+			expect(draftRes.ok).toBe(true);
+			expect(tabs[1]?.draftInput).toBe("draft text");
+			expect(fake.getActiveSurfaceId()).toBe("sess-1");
+
+			// Waiting interaction enables background overlay keys and wait-for-input status
+			tabs[1]!.waitingCount = 1;
+			tabs[1]!.overlays = ["dialog:confirm"];
+			const waitInput = await requestCtl(server.socketPath, { op: "wait", tabTitle: "Agent-02", timeout: 0 });
+			expect(waitInput.ok).toBe(true);
+			expect(waitInput.text).toContain("status: wait-for-input");
+
+			const overlayKeyRes = await requestCtl(server.socketPath, {
+				op: "send-keys",
+				tabTitle: "Agent-02",
+				keys: ["\x1b[B", "\r"],
+			});
+			expect(overlayKeyRes.ok).toBe(true);
+			expect(fake.overlayKeys).toEqual([
+				{ tabId: "t2", data: "\x1b[B" },
+				{ tabId: "t2", data: "\r" },
+			]);
+			expect(fake.getActiveSurfaceId()).toBe("sess-1");
+
+			// 6. dump-screen: background --tab dumps tab surface + tab overlay (100-col overlay floor), never live TUI
+			const bgDump = await requestCtl(server.socketPath, { op: "dump-screen", tabTitle: "Agent-02" });
+			expect(bgDump.ok).toBe(true);
+			expect(bgDump.text).toContain("surface:sess-2:w=80");
+			expect(bgDump.text).toContain("dialog:confirm:w=100");
+			expect(bgDump.text).not.toContain("live-tui:");
+			expect(fake.getActiveSurfaceId()).toBe("sess-1");
+
+			// 7. --tab + --focus switches UI focus and uses live TUI + injectInput
+			tabs[1]!.waitingCount = 0;
+			tabs[1]!.overlays = [];
+			const focusKey = await requestCtl(server.socketPath, {
+				op: "send-keys",
+				tabTitle: "Agent-02",
+				focus: true,
+				keys: ["\x10"],
+			});
+			expect(focusKey.ok).toBe(true);
+			expect(fake.getActiveSurfaceId()).toBe("sess-2");
+			expect(fake.injectedKeys).toEqual(["\x10"]);
+
+			const focusDump = await requestCtl(server.socketPath, {
+				op: "dump-screen",
+				tabTitle: "Agent-02",
+				focus: true,
+			});
+			expect(focusDump.ok).toBe(true);
+			expect(focusDump.text).toContain("live-tui:sess-2:w=80");
+
+			// 8. --session home dumps Home and refuses last-message
+			const homeDump = await requestCtl(server.socketPath, { op: "dump-screen", sessionId: HOME_TAB_ID });
+			expect(homeDump.ok).toBe(true);
+			expect(homeDump.text).toContain("surface:home:w=80");
+			const homeMsg = await requestCtl(server.socketPath, { op: "last-message", sessionId: HOME_TAB_ID });
+			expect(homeMsg.ok).toBe(false);
+			expect(homeMsg.error).toContain("Home has no message");
+
+			// 9. Not Ready tab is rejected
+			tabs[1]!.status = "Not Ready";
+			const loadingRes = await requestCtl(server.socketPath, { op: "wait", tabTitle: "Agent-02", timeout: 0 });
+			expect(loadingRes.ok).toBe(false);
+			expect(loadingRes.error).toContain("loading extensions");
+		} finally {
+			server.dispose();
+		}
+	});
+});
+
+describe("InteractiveCtlHost, submitCtlPrompt, and dumpTabSurface", () => {
+	let tmpDir: string;
+
+	beforeEach(async () => {
+		tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "mpi-ctl-host-"));
+	});
+
+	afterEach(async () => {
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	});
+
+	it("writes live registry snapshot + socket on start, routes background slash/prompts, and cleans up on dispose", async () => {
+		const prompted: Array<{ text: string; options?: unknown }> = [];
+		const thinkingSet: string[] = [];
+		const toasts: string[] = [];
+		const focusedSubmits: string[] = [];
+
+		const fakeTab = {
+			id: "tab-1",
+			title: "Worker-01",
+			status: "idle",
+			unread: false,
+			loading: false,
+			draftInput: "pending draft",
+			runtime: {
+				cwd: "/repo/work",
+				session: {
+					sessionId: "sess-worker-1",
+					isCompacting: false,
+					isStreaming: false,
+					extensionRunner: undefined,
+					setThinkingLevel: (level: string) => thinkingSet.push(level),
+					prompt: async (text: string, options?: unknown) => {
+						prompted.push({ text, options });
+					},
+					sessionManager: {
+						getBranch: () => [
+							{
+								type: "message",
+								id: "m1",
+								parentId: null,
+								timestamp: "2026-12-07T12:00:00.000Z",
+								message: { role: "user", content: "hi worker", timestamp: 1700000001000 },
+							},
+						],
+						buildContextEntries: () => [
+							{
+								type: "message",
+								id: "m1",
+								parentId: null,
+								timestamp: "2026-12-07T12:00:00.000Z",
+								message: { role: "user", content: "hi worker", timestamp: 1700000001000 },
+							},
+						],
+					},
+				},
+			},
+		} as unknown as AgentTab;
+
+		const submitAdapter = {
+			ensureSessionBound: async () => {},
+			submitFocused: (text: string) => {
+				focusedSubmits.push(text);
+			},
+			newBackgroundTab: async () => {},
+			queueCompactionSteer: () => {},
+			recordPromptHistory: () => {},
+			showTabToast: (_tab: AgentTab, _type: "info" | "error", msg: string) => {
+				toasts.push(msg);
+			},
+			requestRender: () => {},
+		};
+
+		// Background plain prompt, background /thinking, interactive-only slash rejection, and focused submit
+		await submitCtlPrompt(submitAdapter, fakeTab, "run check", { focus: false });
+		expect(prompted).toEqual([{ text: "run check", options: undefined }]);
+
+		await submitCtlPrompt(submitAdapter, fakeTab, "/thinking high", { focus: false });
+		expect(thinkingSet).toEqual(["high"]);
+		expect(toasts).toContain("Thinking: high");
+
+		await expect(submitCtlPrompt(submitAdapter, fakeTab, "/settings", { focus: false })).rejects.toThrow(
+			/requires UI focus/,
+		);
+
+		await submitCtlPrompt(submitAdapter, fakeTab, "/settings", { focus: true });
+		expect(focusedSubmits).toEqual(["/settings"]);
+
+		// Offscreen dump without cached components falls back to formatted branch entries + draft
+		const dumped = dumpTabSurface(
+			{
+				renderHome: () => ["HOME"],
+				findTabBySessionId: (id) => (id === "sess-worker-1" ? fakeTab : undefined),
+				cachedTranscriptComponents: () => undefined,
+			},
+			"sess-worker-1",
+			80,
+		);
+		expect(dumped.join("\n")).toContain("Worker-01");
+		expect(dumped.join("\n")).toContain("> hi worker");
+		expect(dumped.join("\n")).toContain("draft: pending draft");
+
+		// InteractiveCtlHost lifecycle writes snapshot + socket and cleans both up on dispose
+		const host = new InteractiveCtlHost(
+			{
+				...submitAdapter,
+				workdir: "/repo/work",
+				getActiveSurfaceId: () => "sess-worker-1",
+				listTabs: () => [fakeTab],
+				findTabBySessionId: (id) => (id === "sess-worker-1" ? fakeTab : undefined),
+				focusSurface: async () => {},
+				injectInput: () => {},
+				waitingInteractionCount: () => 0,
+				hasLiveCapturingOverlay: () => false,
+				dispatchTabOverlayKeys: () => false,
+				screenWidth: () => 100,
+				renderLiveTui: () => ["LIVE"],
+				renderLiveOverlays: () => [],
+				renderHome: () => ["HOME"],
+				cachedTranscriptComponents: () => undefined,
+				renderTabOverlays: () => [],
+				showWarning: () => {},
+			},
+			tmpDir,
+		);
+
+		host.start();
+		await new Promise((resolve) => setTimeout(resolve, 40));
+
+		const report = await loadLiveInstanceStatus(tmpDir);
+		expect(report.instances).toHaveLength(1);
+		expect(report.instances[0]?.pid).toBe(process.pid);
+		expect(report.instances[0]?.tabs[0]?.title).toBe("Worker-01");
+
+		const ctlRes = await requestCtl(instanceCtlSocketFile(tmpDir, process.pid), {
+			op: "last-user-message",
+			tabTitle: "Worker-01",
+		});
+		expect(ctlRes.ok).toBe(true);
+		expect(ctlRes.text).toContain("hi worker");
+
+		host.dispose();
+		await expect(fs.access(instanceRegistryFile(tmpDir, process.pid))).rejects.toThrow();
+		await expect(fs.access(instanceCtlSocketFile(tmpDir, process.pid))).rejects.toThrow();
+	});
+
+	it("rejects stale or streaming cached transcripts in TabUiHandover.cachedTranscriptComponents", () => {
+		const branch: Array<{ id: string }> = [{ id: "m1" }];
+		const session = {
+			isStreaming: false,
+			sessionManager: { getBranch: () => branch },
+		};
+		const chat = new Container();
+		chat.addChild({ render: () => ["cached-m1"], invalidate: () => {} });
+		const loaded = new Container();
+		const handover = new TabUiHandover({
+			tabs: { manager: undefined },
+			runtime: {
+				current: { session } as never,
+				unsubscribe: undefined,
+				applySettings: () => {},
+				subscribe: () => {},
+			},
+			transcript: {
+				chat,
+				loaded,
+				pending: new Container(),
+				pendingTools: new Map(),
+				streamingComponent: undefined,
+				streamingMessage: undefined,
+				beforeCapture: () => {},
+				rebuild: () => {},
+				showCompactionHistory: () => {},
+				renderEntries: () => {},
+				resyncQueues: () => {},
+				updatePending: () => {},
+				scrollAnchor: () => undefined,
+				restoreScrollAnchor: () => {},
+			},
+			turn: { endInterruptArm: () => {}, resetRunMarkers: () => {} },
+			extensions: {
+				controller: {
+					activeTabIdForUi: undefined,
+					tabUi: new Map(),
+					detachTabUi: () => {},
+					attachTabUi: () => {},
+					focusTabInteractions: () => {},
+				},
+				bind: async () => {},
+				setupShortcuts: () => {},
+				showResources: () => {},
+			},
+			view: {
+				ui: { requestRender: () => {} } as never,
+				homeActive: false,
+				hiddenThinkingLabel: undefined,
+				toolOutputExpanded: false,
+				leaveHome: () => {},
+				showWorking: () => {},
+				showCompaction: () => {},
+				clearWorking: () => {},
+				setDraft: () => {},
+				updateProviderCount: () => {},
+				updateBorder: () => {},
+				updateTitle: () => {},
+				syncToast: () => {},
+				hidePreview: () => {},
+				showError: () => {},
+			},
+		});
+
+		handover.captureTranscript("t1");
+		expect(handover.cachedTranscriptComponents("t1", session as never)).toHaveLength(1);
+
+		// Streaming invalidates cache
+		session.isStreaming = true;
+		expect(handover.cachedTranscriptComponents("t1", session as never)).toBeUndefined();
+		session.isStreaming = false;
+		expect(handover.cachedTranscriptComponents("t1", session as never)).toHaveLength(1);
+
+		// Appending a new branch entry invalidates cache
+		branch.push({ id: "m2" });
+		expect(handover.cachedTranscriptComponents("t1", session as never)).toBeUndefined();
+	});
+
+	it("survives abrupt client socket disconnects during wait and keeps single-warning on persistent bind failure", async () => {
+		const tabs: FakeTab[] = [
+			{
+				id: "t1",
+				sessionId: "sess-1",
+				title: "Agent-01",
+				status: "running",
+				draftInput: "",
+				waitingCount: 0,
+				overlays: [],
+				messages: [],
+			},
+		];
+		const fake = createFakeHost(tabs, "sess-1");
+		const server = startInstanceCtlServer({ rootStateDir: tmpDir, pid: 9992, host: fake.host });
+		try {
+			await new Promise((resolve) => setTimeout(resolve, 30));
+			// Connect, start a wait, then abruptly destroy client socket mid-wait.
+			await new Promise<void>((resolve, reject) => {
+				const client = net.createConnection(server.socketPath);
+				client.on("connect", () => {
+					client.write(`${JSON.stringify({ op: "wait", tabTitle: "Agent-01", timeout: 5 })}\n`);
+					setTimeout(() => {
+						client.destroy();
+						resolve();
+					}, 20);
+				});
+				client.on("error", reject);
+			});
+			// Settle the tab so the in-flight wait finishes against the destroyed socket without throwing.
+			tabs[0]!.status = "idle";
+			await new Promise((resolve) => setTimeout(resolve, 100));
+
+			// Server stays healthy for subsequent requests.
+			const followUp = await requestCtl(server.socketPath, { op: "wait", tabTitle: "Agent-01", timeout: 0 });
+			expect(followUp.ok).toBe(true);
+			expect(followUp.text).toContain("status: finished");
+		} finally {
+			server.dispose();
+		}
+
+		// Persistent async bind error (path > 108-byte sun_path) emits at most one warning across retries.
+		const warnings: string[] = [];
+		const longStateDir = path.join(tmpDir, "a".repeat(120));
+		const failingHost = new InteractiveCtlHost(
+			{
+				workdir: "/repo/work",
+				getActiveSurfaceId: () => "sess-1",
+				listTabs: () => [],
+				findTabBySessionId: () => undefined,
+				focusSurface: async () => {},
+				injectInput: () => {},
+				ensureSessionBound: async () => {},
+				submitFocused: () => {},
+				newBackgroundTab: async () => {},
+				queueCompactionSteer: () => {},
+				recordPromptHistory: () => {},
+				showTabToast: () => {},
+				waitingInteractionCount: () => 0,
+				hasLiveCapturingOverlay: () => false,
+				dispatchTabOverlayKeys: () => false,
+				screenWidth: () => 80,
+				renderLiveTui: () => [],
+				renderLiveOverlays: () => [],
+				renderHome: () => [],
+				cachedTranscriptComponents: () => undefined,
+				renderTabOverlays: () => [],
+				requestRender: () => {},
+				showWarning: (msg) => warnings.push(msg),
+			},
+			longStateDir,
+		);
+		failingHost.start();
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		// Trigger a second recovery attempt directly as a heartbeat would.
+		(failingHost as unknown as { ensureServerHealthy(): void }).ensureServerHealthy();
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		failingHost.dispose();
+		expect(warnings).toHaveLength(1);
+	});
+});

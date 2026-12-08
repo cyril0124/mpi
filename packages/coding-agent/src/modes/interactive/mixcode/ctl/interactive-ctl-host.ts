@@ -1,0 +1,233 @@
+import * as fsSync from "node:fs";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { AgentSession } from "../../../../core/agent-session.ts";
+import {
+	type CtlServerHost,
+	type CtlTabHandle,
+	type InstanceCtlServer,
+	startInstanceCtlServer,
+} from "../../../../core/mixcode/ctl/instance-ctl-server.ts";
+import {
+	cleanupInstanceRegistry,
+	INSTANCE_HEARTBEAT_INTERVAL_MS,
+	type InstanceRegistryTabSnapshot,
+	instanceCtlSocketFile,
+	removeInstanceSnapshotSync,
+	writeCurrentInstanceSnapshot,
+} from "../../../../core/mixcode/ctl/instance-registry.ts";
+import { HOME_TAB_ID } from "../../../../core/mixcode/home/home-state.ts";
+import { mixcodeRootStateDir } from "../../../../core/mixcode/multi-tab/mixcode-state.ts";
+import type { AgentTab } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
+import { type CtlDumpAdapter, dumpTabSurface } from "./ctl-dump.ts";
+import { type CtlSubmitAdapter, submitCtlPrompt } from "./ctl-submit.ts";
+
+export interface InteractiveCtlAdapter extends CtlDumpAdapter, CtlSubmitAdapter {
+	readonly workdir: string;
+	getActiveSurfaceId(): string;
+	listTabs(): readonly AgentTab[];
+	focusSurface(sessionId: string): Promise<void>;
+	injectInput(data: string): void;
+	waitingInteractionCount(tabId: string): number;
+	hasLiveCapturingOverlay(): boolean;
+	dispatchTabOverlayKeys(tabId: string, data: string): boolean;
+	screenWidth(): number;
+	renderLiveTui(width: number): string[];
+	renderLiveOverlays(width: number): string[];
+	renderTabOverlays(tabId: string, width: number): string[];
+	showWarning(message: string): void;
+}
+
+function getBranchMessages(session: AgentSession): AgentMessage[] {
+	const messages: AgentMessage[] = [];
+	for (const entry of session.sessionManager.getBranch()) {
+		if (entry.type === "message") {
+			messages.push(entry.message);
+		}
+	}
+	return messages;
+}
+
+function toCtlTabHandle(tab: AgentTab): CtlTabHandle {
+	return {
+		get id() {
+			return tab.id;
+		},
+		get sessionId() {
+			return tab.runtime.session.sessionId;
+		},
+		get title() {
+			return tab.title;
+		},
+		get status() {
+			return tab.loading ? "Not Ready" : tab.status;
+		},
+		get draftInput() {
+			return tab.draftInput;
+		},
+		set draftInput(value: string) {
+			tab.draftInput = value;
+		},
+		getMessages: () => getBranchMessages(tab.runtime.session),
+	};
+}
+
+/**
+ * Own the live instance registry heartbeat, stale-entry cleanup, and self-healing
+ * Unix domain socket server for one interactive MixCode process.
+ */
+export class InteractiveCtlHost {
+	private readonly adapter: InteractiveCtlAdapter;
+	private readonly rootStateDir: string;
+	private readonly createdAt: string;
+	private server: InstanceCtlServer | undefined;
+	private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+	private writeInFlight = false;
+	private writePending = false;
+	private socketFailed = false;
+	private socketWarned = false;
+	private disposed = false;
+
+	constructor(adapter: InteractiveCtlAdapter, rootStateDir = mixcodeRootStateDir()) {
+		this.adapter = adapter;
+		this.rootStateDir = rootStateDir;
+		this.createdAt = new Date(Date.now() - process.uptime() * 1000).toISOString();
+	}
+
+	/** Start the ctl socket server, schedule stale cleanup, and begin 5s heartbeats. */
+	start(): void {
+		if (this.disposed || this.heartbeatTimer) return;
+		this.startServer();
+		void cleanupInstanceRegistry(this.rootStateDir).catch(() => {
+			// Best-effort cleanup; never block interactive startup.
+		});
+		this.scheduleSnapshotWrite();
+		this.heartbeatTimer = setInterval(() => {
+			this.ensureServerHealthy();
+			this.scheduleSnapshotWrite();
+		}, INSTANCE_HEARTBEAT_INTERVAL_MS);
+		this.heartbeatTimer.unref?.();
+	}
+
+	/** Stop heartbeats, close the socket, and remove `<pid>.json` / `<pid>.sock`. */
+	dispose(): void {
+		if (this.disposed) return;
+		this.disposed = true;
+		if (this.heartbeatTimer) {
+			clearInterval(this.heartbeatTimer);
+			this.heartbeatTimer = undefined;
+		}
+		this.server?.dispose();
+		this.server = undefined;
+		try {
+			removeInstanceSnapshotSync(this.rootStateDir);
+		} catch {
+			// Best-effort teardown on exit.
+		}
+	}
+
+	private buildServerHost(): CtlServerHost {
+		const adapter = this.adapter;
+		const resolveTab = (handle: CtlTabHandle): AgentTab => {
+			const tab = adapter.listTabs().find((candidate) => candidate.id === handle.id);
+			if (!tab) throw new Error(`Tab closed: ${handle.title}`);
+			return tab;
+		};
+		return {
+			getActiveSurfaceId: () => adapter.getActiveSurfaceId(),
+			listTabs: () => adapter.listTabs().map(toCtlTabHandle),
+			focusSurface: (sessionId) => adapter.focusSurface(sessionId),
+			injectInput: (data) => adapter.injectInput(data),
+			submitToTab: (handle, text, options) => submitCtlPrompt(adapter, resolveTab(handle), text, options),
+			reportSubmitFailure: (handle, message) => {
+				const tab = adapter.listTabs().find((candidate) => candidate.id === handle.id);
+				if (!tab) return;
+				adapter.showTabToast(tab, "error", message);
+				adapter.requestRender();
+			},
+			waitingInteractionCount: (handle) => adapter.waitingInteractionCount(handle.id),
+			hasLiveCapturingOverlay: () => adapter.hasLiveCapturingOverlay(),
+			dispatchTabOverlayKeys: (handle, data) => adapter.dispatchTabOverlayKeys(handle.id, data),
+			screenWidth: () => adapter.screenWidth(),
+			renderLiveTui: (width) => adapter.renderLiveTui(width),
+			renderLiveOverlays: (width) => adapter.renderLiveOverlays(width),
+			dumpTabSurface: (sessionId, width) => dumpTabSurface(adapter, sessionId, width),
+			renderTabOverlays: (handle, width) => adapter.renderTabOverlays(handle.id, width),
+			requestRender: () => adapter.requestRender(),
+		};
+	}
+
+	private startServer(): void {
+		this.socketFailed = false;
+		try {
+			this.server = startInstanceCtlServer({
+				rootStateDir: this.rootStateDir,
+				host: this.buildServerHost(),
+				onListening: () => {
+					this.socketWarned = false;
+				},
+				onError: (error) => {
+					this.handleSocketFailure(error);
+				},
+			});
+		} catch (error) {
+			this.handleSocketFailure(error instanceof Error ? error : new Error(String(error)));
+		}
+	}
+
+	private handleSocketFailure(error: Error): void {
+		this.socketFailed = true;
+		this.server?.dispose();
+		this.server = undefined;
+		if (!this.socketWarned && !this.disposed) {
+			this.socketWarned = true;
+			this.adapter.showWarning(`mpi ctl socket unavailable (${error.message}); will retry on next heartbeat.`);
+		}
+	}
+
+	private ensureServerHealthy(): void {
+		if (this.disposed) return;
+		const socketPath = instanceCtlSocketFile(this.rootStateDir);
+		if (!this.server || this.socketFailed || !fsSync.existsSync(socketPath)) {
+			this.server?.dispose();
+			this.server = undefined;
+			this.startServer();
+		}
+	}
+
+	private buildSnapshotTabs(): InstanceRegistryTabSnapshot[] {
+		return this.adapter.listTabs().map((tab, index) => ({
+			index,
+			sessionId: tab.runtime.session.sessionId,
+			title: tab.title,
+			workdir: tab.runtime.cwd,
+			status: tab.loading ? "Not Ready" : tab.status,
+			unreadDone: tab.unread,
+			waitingForInputCount: this.adapter.waitingInteractionCount(tab.id),
+		}));
+	}
+
+	private scheduleSnapshotWrite(): void {
+		if (this.disposed) return;
+		if (this.writeInFlight) {
+			this.writePending = true;
+			return;
+		}
+		this.writeInFlight = true;
+		const state = {
+			workdir: this.adapter.workdir,
+			activeTabId: this.adapter.getActiveSurfaceId() || HOME_TAB_ID,
+			tabs: this.buildSnapshotTabs(),
+		};
+		void writeCurrentInstanceSnapshot(this.rootStateDir, state, { createdAt: this.createdAt })
+			.catch(() => {
+				// Retry on next heartbeat; never crash the interactive TUI.
+			})
+			.finally(() => {
+				this.writeInFlight = false;
+				if (this.writePending && !this.disposed) {
+					this.writePending = false;
+					this.scheduleSnapshotWrite();
+				}
+			});
+	}
+}
