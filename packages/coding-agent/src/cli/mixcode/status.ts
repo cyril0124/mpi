@@ -90,6 +90,7 @@ export async function runStatusCommand(rawArgs: string[] = []): Promise<void> {
 		workdir: options.workdir,
 		readActivity: createSessionActivityReader(getAgentDir()),
 	});
-	const output = options.json ? formatInstanceStatusJson(report) : formatInstanceStatusTable(report);
+	const color = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
+	const output = options.json ? formatInstanceStatusJson(report) : formatInstanceStatusTable(report, { color });
 	process.stdout.write(`${output}\n`);
 }

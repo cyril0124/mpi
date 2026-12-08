@@ -3,7 +3,8 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { cwd, env as processEnv } from "node:process";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { Chalk } from "chalk";
 import {
 	activeTabTitleOf,
 	type InstanceStatusInstance,
@@ -552,12 +553,152 @@ export function formatCtlJsonResponse(
 	return JSON.stringify(payload, null, 2);
 }
 
+const CTL_RULE_WIDTH = 64;
+
+function compactCtlTime(time: string): string {
+	// Drop trailing local timezone offset ("2026-12-08 08:30:00 +08:00" -> "2026-12-08 08:30:00").
+	return time.replace(/\s+[+-]\d{2}:\d{2}$/, "");
+}
+
+function formatSectionRule(label: string, c?: InstanceType<typeof Chalk>): string {
+	const prefix = `── ${label} `;
+	const fillLen = Math.max(4, CTL_RULE_WIDTH - visibleWidth(prefix));
+	const fill = "─".repeat(fillLen);
+	if (!c) return `${prefix}${fill}`;
+	return `${c.dim("──")} ${label} ${c.dim(fill)}`;
+}
+
+function formatTargetHeader(
+	response: CtlResponse,
+	extras: { detail?: string; c?: InstanceType<typeof Chalk> } = {},
+): string {
+	const c = extras.c;
+	const tab = response.tab ?? "unknown";
+	const session = response.session;
+	const parts: string[] = [];
+	const target = session
+		? `${c ? c.bold(tab) : tab} ${c ? c.dim(`(${session})`) : `(${session})`}`
+		: c
+			? c.bold(tab)
+			: tab;
+	parts.push(target);
+	if (response.reason) {
+		parts.push(c ? c.dim("live focus") : "live focus");
+	}
+	if (extras.detail) {
+		parts.push(c ? c.dim(extras.detail) : extras.detail);
+	}
+	return parts.join(c ? c.dim(" · ") : " · ");
+}
+
+function styleToolStatus(status: string, c: InstanceType<typeof Chalk>): string {
+	if (status === "done") return c.green(`[${status}]`);
+	if (status === "error") return c.red(`[${status}]`);
+	if (status === "cancelled") return c.yellow(`[${status}]`);
+	return c.dim(`[${status}]`);
+}
+
+function styleMessageRole(role: "user" | "assistant", c: InstanceType<typeof Chalk>): string {
+	return role === "assistant" ? c.cyan.bold(role) : c.green.bold(role);
+}
+
+/**
+ * Render a `CtlResponse` for human/agent plain-text output from its structured `data`.
+ * Colors are applied only when `color: true` (TTY without `NO_COLOR`); piped output stays plain.
+ */
+export function formatCtlPrettyText(
+	response: CtlResponse,
+	context: { op: CtlOp; ansi?: boolean; color?: boolean },
+): string {
+	const c = context.color ? new Chalk({ level: 1 }) : undefined;
+	const data = response.data;
+	if (!data) {
+		return response.text ? normalizeCtlStdout(response.text, context.ansi === true) : "";
+	}
+	switch (data.kind) {
+		case "messages": {
+			const span = data.to - data.from + 1;
+			const rangeNote =
+				(data.from !== 1 || data.to !== 1) && data.messages.length !== span
+					? `showing ${data.messages.length} (requested ${data.from}-${data.to})`
+					: undefined;
+			const header = formatTargetHeader(response, { detail: rangeNote, c });
+			const blocks = data.messages.map((message) => {
+				const time = compactCtlTime(message.time);
+				const label = c
+					? `${styleMessageRole(message.role, c)} ${c.dim("·")} ${c.dim(time)}`
+					: `${message.role} · ${time}`;
+				const body = normalizeCtlStdout(message.text, false).trimEnd();
+				return `${formatSectionRule(label, c)}\n\n${body}`;
+			});
+			return blocks.length === 0 ? header : `${header}\n${blocks.join("\n\n")}`;
+		}
+		case "tools": {
+			const span = data.to - data.from + 1;
+			const rangeNote =
+				(data.from !== 1 || data.to !== 1) && data.tools.length !== span
+					? `showing ${data.tools.length} (requested ${data.from}-${data.to})`
+					: undefined;
+			const header = formatTargetHeader(response, { detail: rangeNote, c });
+			const blocks = data.tools.map((tool) => {
+				const time = compactCtlTime(tool.time);
+				const label = c
+					? `${c.bold(tool.title)} ${styleToolStatus(tool.status, c)} ${c.dim("·")} ${c.dim(time)}`
+					: `${tool.title} [${tool.status}] · ${time}`;
+				const lines = [formatSectionRule(label, c)];
+				if (tool.command) {
+					lines.push(c ? `${c.dim("$")} ${c.cyan(tool.command)}` : `$ ${tool.command}`);
+				}
+				const body = normalizeCtlStdout(tool.text, false).trimEnd();
+				if (body) {
+					lines.push("", body);
+				}
+				return lines.join("\n");
+			});
+			return blocks.length === 0 ? header : `${header}\n${blocks.join("\n\n")}`;
+		}
+		case "wait": {
+			const target = formatTargetHeader(response, { c });
+			if (data.timedOut) {
+				const badge = c ? c.red.bold("TIMEOUT") : "TIMEOUT";
+				const detail = `${data.status} after ${data.timeout}s`;
+				return `${badge} ${detail} ${c ? c.dim("·") : "·"} ${target}`;
+			}
+			const isWaiting = data.status === "wait-for-input";
+			const isError = data.status === "error";
+			const badge = c
+				? isWaiting
+					? c.yellow.bold("WAIT")
+					: isError
+						? c.red.bold("ERROR")
+						: c.green.bold("OK")
+				: isWaiting
+					? "WAIT"
+					: isError
+						? "ERROR"
+						: "OK";
+			return `${badge} ${data.status} ${c ? c.dim(`(timeout ${data.timeout}s)`) : `(timeout ${data.timeout}s)`} ${c ? c.dim("·") : "·"} ${target}`;
+		}
+		case "ack": {
+			const badge = c ? c.green.bold("OK") : "OK";
+			const arrow = c ? c.dim("->") : "->";
+			return `${badge} ${context.op} ${arrow} ${formatTargetHeader(response, { c })}`;
+		}
+		case "screen": {
+			const header = formatTargetHeader(response, { detail: `width ${data.width}`, c });
+			const body = normalizeCtlStdout(data.text, context.ansi === true).trimEnd();
+			return body ? `${header}\n\n${body}` : header;
+		}
+	}
+}
+
 export interface RunCtlCommandOptions {
 	cwd?: string;
 	stateDir?: string;
 	env?: MixCodePidEnv;
 	now?: Date;
 	stdout?: (text: string) => void;
+	color?: boolean;
 	isTTY?: boolean;
 	readStdin?: () => Promise<string>;
 }
@@ -615,12 +756,32 @@ export async function runCtlCommand(rawArgs: string[], options: RunCtlCommandOpt
 			writeStdout(`${formatCtlJsonResponse(response, { op: parsed.op, pid: instance.pid, ansi: parsed.ansi })}\n`);
 			return response.ok ? 0 : 1;
 		}
-		if (response.text) {
-			const text = normalizeCtlStdout(response.text, parsed.ansi === true);
-			const printed = shouldTruncateCtlOutput(parsed.op)
-				? (await truncateCtlStdout(text, { op: parsed.op, pid: instance.pid })).text
-				: text;
-			writeStdout(printed.endsWith("\n") ? printed : `${printed}\n`);
+		const useColor = options.color ?? (Boolean(process.stdout.isTTY) && !env.NO_COLOR);
+		if (response.data || response.text) {
+			const plain = formatCtlPrettyText(response, { op: parsed.op, ansi: parsed.ansi === true, color: false });
+			const truncated = shouldTruncateCtlOutput(parsed.op)
+				? await truncateCtlStdout(plain, { op: parsed.op, pid: instance.pid })
+				: { text: plain };
+			let printed: string;
+			if (truncated.overflowPath) {
+				if (useColor) {
+					const c = new Chalk({ level: 1 });
+					const splitAt = truncated.text.indexOf("\n\n");
+					printed =
+						splitAt >= 0
+							? `${c.yellow(truncated.text.slice(0, splitAt))}${truncated.text.slice(splitAt)}`
+							: truncated.text;
+				} else {
+					printed = truncated.text;
+				}
+			} else {
+				printed = useColor
+					? formatCtlPrettyText(response, { op: parsed.op, ansi: parsed.ansi === true, color: true })
+					: truncated.text;
+			}
+			if (printed) {
+				writeStdout(printed.endsWith("\n") ? printed : `${printed}\n`);
+			}
 		}
 		if (!response.ok) throw new Error(response.error ?? "ctl request failed");
 		return 0;

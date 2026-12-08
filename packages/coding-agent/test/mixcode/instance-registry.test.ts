@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	cleanupInstanceRegistry,
@@ -230,11 +231,61 @@ describe("instance-registry", () => {
 		const table = formatInstanceStatusTable(report, now);
 		expect(table).toContain("PID 3001");
 		expect(table).toContain("focus: home");
-		expect(table).toContain("  * idle");
+		expect(table).toContain("  *  idle");
 		expect(table).not.toContain(
 			`PID 3002${" ".repeat(2)}workdir: /repo/y  started: 2026-12-07 12:00  last: -  focus: home`,
 		);
 		expect(instanceRegistryFile(tmpDir, 3001)).toContain(os.hostname());
+	});
+
+	it("aligns wide states and CJK titles by visible width and applies ANSI colors only when requested", async () => {
+		const now = new Date("2026-12-07T12:05:00.000Z");
+		await writeCurrentInstanceSnapshot(
+			tmpDir,
+			{
+				workdir: "/repo/align",
+				activeTabId: "sess-1",
+				tabs: [
+					{
+						index: 0,
+						sessionId: "sess-1",
+						title: "中文标签",
+						workdir: "/repo/align",
+						status: "running",
+						unreadDone: false,
+						waitingForInputCount: 0,
+					},
+					{
+						index: 1,
+						sessionId: "sess-2",
+						title: "Agent-02",
+						workdir: "/repo/align",
+						status: "idle",
+						unreadDone: false,
+						waitingForInputCount: 1,
+					},
+				],
+			},
+			{ pid: 4001, now, createdAt: "2026-12-07T12:00:00.000Z" },
+		);
+
+		const report = await loadLiveInstanceStatus(tmpDir, {
+			now,
+			processInfo: () => ({ alive: true }),
+		});
+
+		const plain = formatInstanceStatusTable(report, { now, color: false });
+		expect(stripTerminalSequences(plain)).toBe(plain);
+		const lines = plain.split("\n");
+		const headerCol = visibleWidth(lines[1]!.slice(0, lines[1]!.indexOf("SESSION")));
+		const row1Col = visibleWidth(lines[2]!.slice(0, lines[2]!.indexOf("sess-1")));
+		const row2Col = visibleWidth(lines[3]!.slice(0, lines[3]!.indexOf("sess-2")));
+		expect(row1Col).toBe(headerCol);
+		expect(row2Col).toBe(headerCol);
+
+		const colored = formatInstanceStatusTable(report, { now, color: true });
+		expect(colored).not.toBe(plain);
+		expect(stripTerminalSequences(colored)).toBe(plain);
 	});
 
 	it("reads session activity from transcript mtime and returns undefined when absent", async () => {

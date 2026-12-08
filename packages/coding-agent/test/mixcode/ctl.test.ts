@@ -3,11 +3,12 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
-import { Container } from "@earendil-works/pi-tui";
+import { Container, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	ctlClientTimeoutMs,
 	formatCtlJsonResponse,
+	formatCtlPrettyText,
 	normalizeCtlStdout,
 	parseCtlArgs,
 	requestCtl,
@@ -1103,6 +1104,113 @@ describe("ctl --json output", () => {
 				ok: false,
 				error: "ctl request failed",
 			});
+
+			// Pretty plain-text rendering: compact headers, section rules, status badges, and TTY-only ANSI
+			let prettyToolPlain = "";
+			const toolExit = await runCtlCommand(["--tab", "Agent-01", "last-tool"], {
+				cwd: workdir,
+				stateDir: tmpDir,
+				env: { MIXCODE_PID: String(process.pid) },
+				now,
+				color: false,
+				stdout: (chunk) => {
+					prettyToolPlain += chunk;
+				},
+			});
+			expect(toolExit).toBe(0);
+			expect(stripTerminalSequences(prettyToolPlain)).toBe(prettyToolPlain);
+			expect(prettyToolPlain).toContain("Agent-01 (sess-1)");
+			expect(prettyToolPlain).toContain("── bash [done] ·");
+			expect(prettyToolPlain).toContain("$ echo hi\n\nhi\n");
+
+			let prettyToolColored = "";
+			await runCtlCommand(["--tab", "Agent-01", "last-tool"], {
+				cwd: workdir,
+				stateDir: tmpDir,
+				env: { MIXCODE_PID: String(process.pid) },
+				now,
+				color: true,
+				stdout: (chunk) => {
+					prettyToolColored += chunk;
+				},
+			});
+			expect(prettyToolColored).not.toBe(prettyToolPlain);
+			expect(stripTerminalSequences(prettyToolColored)).toBe(prettyToolPlain);
+
+			// send-prompt & wait single-line badges
+			let ackOut = "";
+			await runCtlCommand(["--tab", "Agent-01", "send-prompt", "ping"], {
+				cwd: workdir,
+				stateDir: tmpDir,
+				env: { MIXCODE_PID: String(process.pid) },
+				now,
+				color: false,
+				stdout: (chunk) => {
+					ackOut += chunk;
+				},
+			});
+			expect(ackOut.trim()).toBe("OK send-prompt -> Agent-01 (sess-1)");
+
+			let waitOut = "";
+			await runCtlCommand(["--tab", "Agent-01", "wait", "--timeout", "0"], {
+				cwd: workdir,
+				stateDir: tmpDir,
+				env: { MIXCODE_PID: String(process.pid) },
+				now,
+				color: false,
+				stdout: (chunk) => {
+					waitOut += chunk;
+				},
+			});
+			expect(waitOut.trim()).toBe("OK finished (timeout 0s) · Agent-01 (sess-1)");
+
+			// Large plain-text output writes ANSI-free overflow file even when color: true
+			let overflowOut = "";
+			await runCtlCommand(["last-assistant-message"], {
+				cwd: workdir,
+				stateDir: tmpDir,
+				env: { MIXCODE_PID: String(process.pid) },
+				now,
+				color: true,
+				stdout: (chunk) => {
+					overflowOut += chunk;
+				},
+			});
+			const strippedOverflow = stripTerminalSequences(overflowOut);
+			const match = strippedOverflow.match(/^\[Full output: ([^\]]+)\. Truncated:/);
+			expect(match?.[1]).toBeTruthy();
+			const overflowContent = await fs.readFile(match![1]!, "utf-8");
+			try {
+				expect(stripTerminalSequences(overflowContent)).toBe(overflowContent);
+				expect(overflowContent).toContain("Agent-01 (sess-1) · live focus");
+				expect(overflowContent).toContain("── assistant ·");
+			} finally {
+				await fs.rm(match![1]!, { force: true });
+			}
+
+			// Direct pretty formatter wait-for-input and timeout badges
+			expect(
+				formatCtlPrettyText(
+					{
+						ok: true,
+						tab: "Agent-01",
+						session: "sess-1",
+						data: { kind: "wait", status: "wait-for-input", timeout: 30, timedOut: false },
+					},
+					{ op: "wait", color: false },
+				),
+			).toBe("WAIT wait-for-input (timeout 30s) · Agent-01 (sess-1)");
+			expect(
+				formatCtlPrettyText(
+					{
+						ok: false,
+						tab: "Agent-02",
+						session: "sess-2",
+						data: { kind: "wait", status: "running", timeout: 10, timedOut: true },
+					},
+					{ op: "wait", color: false },
+				),
+			).toBe("TIMEOUT running after 10s · Agent-02 (sess-2)");
 		} finally {
 			server.dispose();
 		}

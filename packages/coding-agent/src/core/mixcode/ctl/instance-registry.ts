@@ -3,6 +3,8 @@ import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { visibleWidth } from "@earendil-works/pi-tui";
+import { Chalk } from "chalk";
 import { HOME_TAB_ID } from "../home/home-state.ts";
 import type { TabStatus } from "../multi-tab/types.ts";
 
@@ -282,24 +284,83 @@ export function formatInstanceStatusJson(report: InstanceStatusReport): string {
 	return JSON.stringify(data, null, 2);
 }
 
-export function formatInstanceStatusTable(report: InstanceStatusReport, now = new Date()): string {
-	if (report.instances.length === 0) return "No live mpi instances.";
-	const maxTitleLen = report.instances
-		.flatMap((i) => i.tabs)
-		.reduce((max, t) => Math.max(max, t.title.length), "TAB_TITLE".length);
-	const lastWidth = "LAST".length;
+export interface FormatInstanceStatusTableOptions {
+	now?: Date;
+	color?: boolean;
+}
+
+function padRightVisible(text: string, targetWidth: number): string {
+	const pad = Math.max(0, targetWidth - visibleWidth(text));
+	return pad === 0 ? text : `${text}${" ".repeat(pad)}`;
+}
+
+function styleTabState(state: InstanceTabState, padded: string, c: InstanceType<typeof Chalk>): string {
+	switch (state) {
+		case "working":
+			return c.cyan(padded);
+		case "waiting-for-input":
+			return c.yellow(padded);
+		case "error":
+			return c.red(padded);
+		case "finished":
+			return c.green(padded);
+		case "idle":
+			return c.dim(padded);
+	}
+}
+
+export function formatInstanceStatusTable(
+	report: InstanceStatusReport,
+	nowOrOptions: Date | FormatInstanceStatusTableOptions = new Date(),
+): string {
+	const now = nowOrOptions instanceof Date ? nowOrOptions : (nowOrOptions.now ?? new Date());
+	const c = nowOrOptions instanceof Date ? undefined : nowOrOptions.color ? new Chalk({ level: 1 }) : undefined;
+	if (report.instances.length === 0) return c ? c.dim("No live mpi instances.") : "No live mpi instances.";
+
+	const allTabs = report.instances.flatMap((instance) => instance.tabs);
+	const stateWidth = allTabs.reduce((max, tab) => Math.max(max, visibleWidth(tab.state)), visibleWidth("STATE"));
+	const statusWidth = allTabs.reduce((max, tab) => Math.max(max, visibleWidth(tab.status)), visibleWidth("STATUS"));
+	const titleWidth = allTabs.reduce((max, tab) => Math.max(max, visibleWidth(tab.title)), visibleWidth("TAB_TITLE"));
+	const lastWidth = allTabs.reduce(
+		(max, tab) => Math.max(max, visibleWidth(formatRelativeTime(tab.lastActivity, now))),
+		visibleWidth("LAST"),
+	);
+
+	const headerRow = [
+		"  A",
+		padRightVisible("STATE", stateWidth),
+		padRightVisible("STATUS", statusWidth),
+		padRightVisible("TAB_TITLE", titleWidth),
+		padRightVisible("LAST", lastWidth),
+		"SESSION",
+	].join("  ");
 
 	const groups: string[] = [];
 	for (const instance of report.instances) {
-		const homeFocus = instance.activeTabId === HOME_TAB_ID ? "  focus: home" : "";
+		const workdir = formatDisplayWorkdir(instance.workdir);
+		const started = formatLocalDateTime(instance.createdAt);
+		const last = formatRelativeTime(latestActivity(instance), now);
+		const isHomeFocus = instance.activeTabId === HOME_TAB_ID;
+		const instanceHeader = c
+			? [
+					c.bold(`PID ${instance.pid}`),
+					`${c.dim("workdir:")} ${workdir}`,
+					`${c.dim("started:")} ${started}`,
+					`${c.dim("last:")} ${last}`,
+					...(isHomeFocus ? [c.yellow("focus: home")] : []),
+				].join("  ")
+			: `PID ${instance.pid}  workdir: ${workdir}  started: ${started}  last: ${last}${isHomeFocus ? "  focus: home" : ""}`;
 		const lines = [
-			`PID ${instance.pid}  workdir: ${formatDisplayWorkdir(instance.workdir)}  started: ${formatLocalDateTime(instance.createdAt)}  last: ${formatRelativeTime(latestActivity(instance), now)}${homeFocus}`,
-			`  A  STATE        STATUS     ${"TAB_TITLE".padEnd(maxTitleLen)}  ${"LAST".padEnd(lastWidth)}  SESSION`,
-			...instance.tabs.map((tab) => formatStatusTabRow(tab, maxTitleLen, lastWidth, now)),
+			instanceHeader,
+			c ? c.dim(headerRow) : headerRow,
+			...instance.tabs.map((tab) =>
+				formatStatusTabRow(tab, { stateWidth, statusWidth, titleWidth, lastWidth, now, color: c }),
+			),
 		];
 		groups.push(lines.join("\n"));
 	}
-	return `${groups.join("\n\n")}\n\n  (* = focused tab)`;
+	const legend = "  (* = focused tab)";
+	return `${groups.join("\n\n")}\n\n${c ? c.dim(legend) : legend}`;
 }
 
 export function currentProcessIdentity(pid = process.pid): ProcessIdentity {
@@ -308,19 +369,29 @@ export function currentProcessIdentity(pid = process.pid): ProcessIdentity {
 
 function formatStatusTabRow(
 	tab: InstanceStatusTab,
-	titleWidth = 14,
-	lastWidth = "LAST".length,
-	now = new Date(),
+	layout: {
+		stateWidth: number;
+		statusWidth: number;
+		titleWidth: number;
+		lastWidth: number;
+		now: Date;
+		color?: InstanceType<typeof Chalk>;
+	},
 ): string {
-	const active = tab.active ? "*" : " ";
+	const c = layout.color;
+	const activeMark = tab.active ? "*" : " ";
+	const stateCell = padRightVisible(tab.state, layout.stateWidth);
+	const statusCell = padRightVisible(tab.status, layout.statusWidth);
+	const titleCell = padRightVisible(tab.title, layout.titleWidth);
+	const lastCell = padRightVisible(formatRelativeTime(tab.lastActivity, layout.now), layout.lastWidth);
 	return [
-		`  ${active}`,
-		tab.state.padEnd(12),
-		tab.status.padEnd(10),
-		tab.title.padEnd(titleWidth),
-		formatRelativeTime(tab.lastActivity, now).padEnd(lastWidth),
-		tab.sessionId,
-	].join(" ");
+		`  ${c && tab.active ? c.cyan.bold(activeMark) : activeMark}`,
+		c ? styleTabState(tab.state, stateCell, c) : stateCell,
+		c ? c.dim(statusCell) : statusCell,
+		c && tab.active ? c.bold(titleCell) : titleCell,
+		lastCell,
+		c ? c.dim(tab.sessionId) : tab.sessionId,
+	].join("  ");
 }
 
 function formatLocalDateTime(iso: string): string {
