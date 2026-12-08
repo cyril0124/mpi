@@ -34,7 +34,7 @@ Target selection:
 - Tab selection: `--tab <title>` and `--session <id>` (`home` for Home) are mutually exclusive and **do not change UI focus** by default. Pass `--focus` alongside `--tab` or `--session` to switch UI focus before executing. Omitting both targets the live UI focus.
 
 Commands:
-- `last-message [--role <user|u|assistant|a>]`, `last-tool` (optional `--from <n> --to <m>`, 1-based from newest)
+- `last-message --role <user|u|assistant|a>`, `last-tool` (optional `--from <n> --to <m>`, 1-based from newest)
 - `wait [--timeout <sec>]` (default 60s; `0` checks once)
 - `dump-screen [--ansi] [--width <n>]` (uses live TUI for implied focus / `--focus`, and offscreen tab/Home surface otherwise; overlays default to a 100-column minimum width)
 - `send-keys [-l|--literal] [key...]` (tmux-style keys; without `--focus`, drives a waiting tab dialog or appends `draftInput` + Enter)
@@ -42,7 +42,7 @@ Commands:
 
 Output formats:
 - Text mode (default): outputs over 8192 bytes for `last-*` and `dump-screen` are truncated to a 4096-byte UTF-8 tail and written in full to `/tmp/mpi-ctl-<pid>-<command>-<ms>.txt` (`mode 0600`).
-- JSON mode (`--json`): supported on all `ctl` commands (`last-message`, `last-tool`, `wait`, `dump-screen`, `send-keys`, `send-prompt`). Emits complete, untruncated JSON on stdout (`{ ok, op, pid, tab, session, ... }`, with `messages[]` for `last-message`, `tools[]` for `last-tool`, `status`/`timeout`/`timedOut` for `wait`, and `width`/`text` for `dump-screen`). On errors, emits `{ ok: false, ..., error }` to stdout and exits with status `1`.
+- JSON mode (`--json`): supported on all `ctl` commands (`last-message`, `last-tool`, `wait`, `dump-screen`, `send-keys`, `send-prompt`). Emits complete, untruncated JSON on stdout (`{ ok, op, pid, tab, session, ... }`, with `role` and `messages[]` for `last-message`, `tools[]` for `last-tool`, `status`/`timeout`/`timedOut` for `wait`, and `width`/`text` for `dump-screen`). On errors, emits `{ ok: false, ..., error }` to stdout and exits with status `1`.
 
 ## Per-Tab Bash Environment
 

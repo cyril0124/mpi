@@ -174,17 +174,21 @@ describe("ctl CLI parsing and helpers", () => {
 		expect(() => parseCtlArgs(["--tab", "A", "--session", "s1", "wait"], "/repo")).toThrow(/mutually exclusive/);
 		expect(() => parseCtlArgs(["--focus-tab", "A", "wait"], "/repo")).toThrow(/Unknown ctl command/);
 		expect(() => parseCtlArgs(["--pid", "1", "--workdir", "/repo", "wait"], "/repo")).toThrow(/mutually exclusive/);
-		expect(() => parseCtlArgs(["--from", "2", "last-message"], "/repo")).toThrow(/must be used together/);
-		expect(() => parseCtlArgs(["--from", "3", "--to", "1", "last-message"], "/repo")).toThrow(
+		expect(() => parseCtlArgs(["--from", "2", "last-message", "--role", "a"], "/repo")).toThrow(
+			/must be used together/,
+		);
+		expect(() => parseCtlArgs(["--from", "3", "--to", "1", "last-message", "--role", "a"], "/repo")).toThrow(
 			/--from cannot be greater than --to/,
 		);
 
-		// --role supports user|u and assistant|a (case-insensitive) and applies only to last-message
+		// --role is required for last-message, supports user|u and assistant|a (case-insensitive)
+		expect(() => parseCtlArgs(["last-message"], "/repo")).toThrow(/last-message requires --role/);
 		expect(parseCtlArgs(["last-message", "--role", "a"], "/repo").role).toBe("assistant");
 		expect(parseCtlArgs(["last-message", "--role=A"], "/repo").role).toBe("assistant");
 		expect(parseCtlArgs(["last-message", "--role", "assistant"], "/repo").role).toBe("assistant");
 		expect(parseCtlArgs(["last-message", "--role", "u"], "/repo").role).toBe("user");
 		expect(parseCtlArgs(["last-message", "--role=user"], "/repo").role).toBe("user");
+		expect(() => parseCtlArgs(["last-message", "--role", "all"], "/repo")).toThrow(/Invalid --role/);
 		expect(() => parseCtlArgs(["last-message", "--role", "system"], "/repo")).toThrow(/Invalid --role/);
 		expect(() => parseCtlArgs(["last-tool", "--role", "a"], "/repo")).toThrow(/--role only applies to last-message/);
 		expect(() => parseCtlArgs(["last-assistant-message"], "/repo")).toThrow(/Unknown ctl command/);
@@ -450,7 +454,7 @@ describe("instance-ctl-server end-to-end over Unix socket", () => {
 			expect(lastAssistant.text).toContain(IMPLIED_FOCUS_REASON);
 			expect(lastAssistant.text).toContain("all done");
 
-			// 2. last-message --role user and unfiltered last-message range
+			// 2. last-message --role user, assistant range, and missing-role rejection
 			const lastUser = await requestCtl(server.socketPath, {
 				op: "last-message",
 				role: "user",
@@ -462,14 +466,18 @@ describe("instance-ctl-server end-to-end over Unix socket", () => {
 
 			const msgRange = await requestCtl(server.socketPath, {
 				op: "last-message",
+				role: "assistant",
 				tabTitle: "Agent-01",
 				from: 1,
 				to: 2,
 			});
 			expect(msgRange.ok).toBe(true);
-			expect(msgRange.text).toContain("role: assistant");
 			expect(msgRange.text).toContain("running command");
 			expect(msgRange.text).toContain("all done");
+
+			const missingRole = await requestCtl(server.socketPath, { op: "last-message", tabTitle: "Agent-01" });
+			expect(missingRole.ok).toBe(false);
+			expect(missingRole.error).toContain("last-message requires --role");
 
 			// 3. last-tool covers both toolResult (with command) and bashExecution
 			const lastTools = await requestCtl(server.socketPath, {
@@ -585,9 +593,13 @@ describe("instance-ctl-server end-to-end over Unix socket", () => {
 			const homeDump = await requestCtl(server.socketPath, { op: "dump-screen", sessionId: HOME_TAB_ID });
 			expect(homeDump.ok).toBe(true);
 			expect(homeDump.text).toContain("surface:home:w=80");
-			const homeMsg = await requestCtl(server.socketPath, { op: "last-message", sessionId: HOME_TAB_ID });
+			const homeMsg = await requestCtl(server.socketPath, {
+				op: "last-message",
+				role: "assistant",
+				sessionId: HOME_TAB_ID,
+			});
 			expect(homeMsg.ok).toBe(false);
-			expect(homeMsg.error).toContain("Home has no message");
+			expect(homeMsg.error).toContain("Home has no assistant message");
 
 			// 9. Not Ready tab is rejected
 			tabs[1]!.status = "Not Ready";
@@ -920,9 +932,13 @@ describe("ctl --json output", () => {
 	});
 
 	it("parses --json before or after the ctl command", () => {
-		const before = parseCtlArgs(["--json", "--tab", "Agent-01", "last-message", "--from", "1", "--to", "2"], "/repo");
+		const before = parseCtlArgs(
+			["--json", "--tab", "Agent-01", "last-message", "--role", "a", "--from", "1", "--to", "2"],
+			"/repo",
+		);
 		expect(before.json).toBe(true);
 		expect(before.tabTitle).toBe("Agent-01");
+		expect(before.role).toBe("assistant");
 		expect(before.from).toBe(1);
 		expect(before.to).toBe(2);
 
@@ -1028,8 +1044,8 @@ describe("ctl --json output", () => {
 		try {
 			await new Promise((resolve) => setTimeout(resolve, 30));
 
-			// last-message --json with implied focus + range + >8KB text (must not truncate JSON)
-			const msg = await runJson(["last-message", "--from", "1", "--to", "2", "--json"]);
+			// last-message --role a --json with implied focus + >8KB text (must not truncate JSON)
+			const msg = await runJson(["last-message", "--role", "a", "--from", "1", "--to", "1", "--json"]);
 			expect(msg.exitCode).toBe(0);
 			expect(msg.json.ok).toBe(true);
 			expect(msg.json.op).toBe("last-message");
@@ -1037,15 +1053,14 @@ describe("ctl --json output", () => {
 			expect(msg.json.tab).toBe("Agent-01");
 			expect(msg.json.session).toBe("sess-1");
 			expect(msg.json.reason).toBe(IMPLIED_FOCUS_REASON);
+			expect(msg.json.role).toBe("assistant");
 			expect(msg.json.from).toBe(1);
-			expect(msg.json.to).toBe(2);
+			expect(msg.json.to).toBe(1);
 			const messages = msg.json.messages as Array<Record<string, unknown>>;
-			expect(messages).toHaveLength(2);
-			expect(messages[0]?.role).toBe("user");
-			expect(messages[0]?.text).toBe("first question");
-			expect(messages[1]?.role).toBe("assistant");
-			expect(messages[1]?.text).toBe(bigText);
-			expect(typeof messages[1]?.time).toBe("string");
+			expect(messages).toHaveLength(1);
+			expect(messages[0]?.role).toBe("assistant");
+			expect(messages[0]?.text).toBe(bigText);
+			expect(typeof messages[0]?.time).toBe("string");
 
 			// last-message --role a / u with explicit --tab (omits implied reason)
 			const asst = await runJson(["--tab", "Agent-01", "last-message", "--role", "a", "--json"]);
@@ -1106,13 +1121,18 @@ describe("ctl --json output", () => {
 			expect(sentKeys.json.op).toBe("send-keys");
 
 			// Error cases emit structured JSON and exit code 1
-			const homeErr = await runJson(["--session", HOME_TAB_ID, "last-message", "--json"]);
+			const homeErr = await runJson(["--session", HOME_TAB_ID, "last-message", "--role", "a", "--json"]);
 			expect(homeErr.exitCode).toBe(1);
 			expect(homeErr.json.ok).toBe(false);
 			expect(homeErr.json.tab).toBe("home");
-			expect(homeErr.json.error).toBe("Home has no message");
+			expect(homeErr.json.error).toBe("Home has no assistant message");
 
-			const parseErr = await runJson(["--focus", "last-message", "--json"]);
+			const missingRoleErr = await runJson(["last-message", "--json"]);
+			expect(missingRoleErr.exitCode).toBe(1);
+			expect(missingRoleErr.json.ok).toBe(false);
+			expect(String(missingRoleErr.json.error)).toContain("last-message requires --role");
+
+			const parseErr = await runJson(["--focus", "last-message", "--role", "a", "--json"]);
 			expect(parseErr.exitCode).toBe(1);
 			expect(parseErr.json.ok).toBe(false);
 			expect(String(parseErr.json.error)).toContain("--focus requires --tab or --session");

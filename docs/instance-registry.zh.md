@@ -34,7 +34,7 @@ mpi ctl [--pid <n> | --workdir <path>] [--tab <title> | --session <id>] [--focus
 - 标签页选择：`--tab <title>` 与 `--session <id>`（`home` 表示 Home）互斥，**默认不切换 UI 焦点**；只有在同时传入 `--focus` 时才先把 UI 焦点切到目标再执行。两者都不传则作用于当前 UI 焦点。
 
 支持的命令：
-- `last-message [--role <user|u|assistant|a>]`、`last-tool`（可选 `--from <n> --to <m>`，从最新一条起 1-based 计数）
+- `last-message --role <user|u|assistant|a>`（`--role` 必填）、`last-tool`（可选 `--from <n> --to <m>`，从最新一条起 1-based 计数）
 - `wait [--timeout <sec>]`（默认 60 秒；`0` 表示只检查一次）
 - `dump-screen [--ansi] [--width <n>]`（隐式焦点或 `--focus` 渲染实时 TUI；后台目标离屏渲染该标签页/Home，浮层宽度默认下限 100 列）
 - `send-keys [-l|--literal] [key...]`（支持 tmux 风格键名；未传 `--focus` 时可驱动该标签页等待中的弹窗，或追加草稿并用 Enter 提交）
@@ -42,7 +42,7 @@ mpi ctl [--pid <n> | --workdir <path>] [--tab <title> | --session <id>] [--focus
 
 输出格式：
 - 纯文本模式（默认）：`last-*` 与 `dump-screen` 输出超过 8192 字节时，标准输出保留末尾 4096 字节（不截断 UTF-8 字符），完整内容写入 `/tmp/mpi-ctl-<pid>-<command>-<ms>.txt`（权限 `0600`）。
-- JSON 模式（`--json`）：所有 `ctl` 命令都支持（包括 `last-message`、`last-tool`、`wait`、`dump-screen`、`send-keys`、`send-prompt`）。标准输出直接返回完整 JSON，不做 8KB 截断：`last-message` 带 `messages[]`（指定 `--role` 时附带 `role`），`last-tool` 带 `tools[]`，`wait` 带 `status`、`timeout`、`timedOut`，`dump-screen` 带 `width`、`text`。命令失败时在标准输出返回 `{ ok: false, ..., error }`，退出码为 `1`。
+- JSON 模式（`--json`）：所有 `ctl` 命令都支持（包括 `last-message`、`last-tool`、`wait`、`dump-screen`、`send-keys`、`send-prompt`）。标准输出直接返回完整 JSON，不做 8KB 截断：`last-message` 带 `role` 与 `messages[]`，`last-tool` 带 `tools[]`，`wait` 带 `status`、`timeout`、`timedOut`，`dump-screen` 带 `width`、`text`。命令失败时在标准输出返回 `{ ok: false, ..., error }`，退出码为 `1`。
 
 ## 标签页级 Bash 环境变量
 

@@ -320,7 +320,7 @@ function extractTextFromContent(content: string | ReadonlyArray<{ type: string; 
 
 function lastSessionMessages(
 	tab: CtlTabHandle,
-	role: "user" | "assistant" | undefined,
+	role: "user" | "assistant",
 	from = 1,
 	to = 1,
 ): Array<{ role: "user" | "assistant"; text: string; timestamp?: number }> {
@@ -329,16 +329,13 @@ function lastSessionMessages(
 	}
 	const chronological: Array<{ role: "user" | "assistant"; text: string; timestamp?: number }> = [];
 	for (const msg of tab.getMessages()) {
-		if (msg.role !== "user" && msg.role !== "assistant") continue;
-		if (role && msg.role !== role) continue;
+		if (msg.role !== role) continue;
 		const text = extractTextFromContent(msg.content);
 		if (!text.trim()) continue;
 		chronological.push({ role: msg.role, text, timestamp: msg.timestamp });
 	}
 	if (chronological.length === 0) {
-		throw new Error(
-			role === "assistant" ? "No assistant message yet" : role === "user" ? "No user message yet" : "No message yet",
-		);
+		throw new Error(role === "assistant" ? "No assistant message yet" : "No user message yet");
 	}
 	const count = chronological.length;
 	const start = Math.max(0, count - to);
@@ -480,22 +477,21 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 		}
 
 		if (request.op === "last-message") {
-			// Validate role at the wire trust boundary before using it.
+			// Validate required role at the wire trust boundary before using it.
 			const role = request.role;
-			if (role !== undefined && role !== "user" && role !== "assistant") {
-				throw new Error(`Invalid role: ${String(role)}`);
+			if (role !== "user" && role !== "assistant") {
+				throw new Error(
+					role === undefined
+						? "last-message requires --role <user|u|assistant|a>"
+						: `Invalid role: ${String(role)}`,
+				);
 			}
 			if (sessionId === HOME_TAB_ID) {
 				return {
 					ok: false,
 					...resolvedMeta,
 					text: wrap(""),
-					error:
-						role === "assistant"
-							? "Home has no assistant message"
-							: role === "user"
-								? "Home has no user message"
-								: "Home has no message",
+					error: role === "assistant" ? "Home has no assistant message" : "Home has no user message",
 				};
 			}
 			const tab = findTabBySessionId(host.listTabs(), sessionId);
@@ -510,10 +506,7 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 				time: formatCtlTime(message.timestamp),
 			}));
 			const body = items
-				.map((message) => {
-					const roleLine = role ? "" : `role: ${message.role}\n`;
-					return `${CTL_MESSAGE_DIVIDER}\n${roleLine}time: ${message.time}\n${message.text}`;
-				})
+				.map((message) => `${CTL_MESSAGE_DIVIDER}\ntime: ${message.time}\n${message.text}`)
 				.join("\n");
 			const requested = request.from !== undefined || request.to !== undefined;
 			const span = to - from + 1;
@@ -522,7 +515,7 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 				ok: true,
 				...resolvedMeta,
 				text: wrap(body === "" ? "" : `${body}\n`, { messages }),
-				data: { kind: "messages", ...(role ? { role } : {}), from, to, messages: items },
+				data: { kind: "messages", role, from, to, messages: items },
 			};
 		}
 

@@ -28,7 +28,7 @@ export interface CtlRequest {
 	tabTitle?: string;
 	/** When true (requires sessionId or tabTitle), switch UI focus to the target before running. */
 	focus?: boolean;
-	/** Optional role filter for `last-message` ("user" | "assistant"). */
+	/** Required role filter for `last-message` ("user" | "assistant"). */
 	role?: CtlMessageRole;
 	/** Encoded stdin chunks; each chunk is one inject() (one send-keys token). */
 	keys?: string[];
@@ -66,7 +66,7 @@ export interface CtlToolItem {
 }
 
 export type CtlResponseData =
-	| { kind: "messages"; role?: CtlMessageRole; from: number; to: number; messages: CtlMessageItem[] }
+	| { kind: "messages"; role: CtlMessageRole; from: number; to: number; messages: CtlMessageItem[] }
 	| { kind: "tools"; from: number; to: number; tools: CtlToolItem[] }
 	| { kind: "wait"; status: string; timeout: number; timedOut: boolean }
 	| { kind: "screen"; width: number; text: string }
@@ -106,12 +106,12 @@ export interface CtlArgs {
 const CTL_HELP = `Usage: mpi ctl [--pid <n> | --workdir <path>] [--tab <title> | --session <id>] [--focus] [--json] <command>
 
 Commands:
-  last-message            Print the target tab's last user/assistant text (includes time)
-  last-tool               Print the target tab's last tool/bash result
-  wait                    Block until the target tab is not running/thinking
-  dump-screen             Print the target tab/home surface as text
-  send-keys [-l] [key...] Inject tmux-style keys into the TUI or target tab
-  send-prompt [text...]   Submit text to the target tab; no text reads stdin (heredoc/pipe)
+  last-message --role <a|u> Print the target tab's last assistant/user text (includes time)
+  last-tool                 Print the target tab's last tool/bash result
+  wait                      Block until the target tab is not running/thinking
+  dump-screen               Print the target tab/home surface as text
+  send-keys [-l] [key...]   Inject tmux-style keys into the TUI or target tab
+  send-prompt [text...]     Submit text to the target tab; no text reads stdin (heredoc/pipe)
 
 Target:
   --pid <n>               Control this live instance (mutually exclusive with --workdir)
@@ -123,7 +123,7 @@ Target:
   --session <id>          Target this session id without changing UI focus (home for Home)
   --focus                 Switch UI focus to the --tab / --session target before executing
   --json                  Emit structured JSON on stdout (full output, no 8KB truncation)
-  --role <role>           last-message: filter role (user|u or assistant|a)
+  --role <role>           last-message (required): user|u or assistant|a
   --from <n> --to <m>     last-message / last-tool: 1-based range from the end (both required; 1=newest)
   --timeout <sec>         wait: max seconds (default 60; 0 checks once)
   --ansi                  dump-screen: keep color/escape sequences (default strips them)
@@ -292,6 +292,9 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 	}
 	if (role !== undefined && op !== "last-message") {
 		throw new Error("--role only applies to last-message");
+	}
+	if (op === "last-message" && role === undefined) {
+		throw new Error("last-message requires --role <user|u|assistant|a>");
 	}
 	if ((from === undefined) !== (to === undefined)) {
 		throw new Error("--from and --to must be used together");
@@ -533,7 +536,7 @@ export function formatCtlJsonResponse(
 	if (response.data) {
 		switch (response.data.kind) {
 			case "messages":
-				if (response.data.role !== undefined) payload.role = response.data.role;
+				payload.role = response.data.role;
 				payload.from = response.data.from;
 				payload.to = response.data.to;
 				payload.messages = response.data.messages;
