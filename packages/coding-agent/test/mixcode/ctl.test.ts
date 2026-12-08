@@ -7,10 +7,12 @@ import { Container } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	ctlClientTimeoutMs,
+	formatCtlJsonResponse,
 	normalizeCtlStdout,
 	parseCtlArgs,
 	requestCtl,
 	resolveSendPromptText,
+	runCtlCommand,
 	selectCtlInstance,
 	truncateCtlStdout,
 } from "../../src/cli/mixcode/ctl.ts";
@@ -886,5 +888,223 @@ describe("InteractiveCtlHost, submitCtlPrompt, and dumpTabSurface", () => {
 		await new Promise((resolve) => setTimeout(resolve, 40));
 		failingHost.dispose();
 		expect(warnings).toHaveLength(1);
+	});
+});
+
+describe("ctl --json output", () => {
+	let tmpDir: string;
+
+	beforeEach(async () => {
+		tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "mpi-ctl-json-"));
+	});
+
+	afterEach(async () => {
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	});
+
+	it("parses --json before or after the ctl command", () => {
+		const before = parseCtlArgs(["--json", "--tab", "Agent-01", "last-message", "--from", "1", "--to", "2"], "/repo");
+		expect(before.json).toBe(true);
+		expect(before.tabTitle).toBe("Agent-01");
+		expect(before.from).toBe(1);
+		expect(before.to).toBe(2);
+
+		const after = parseCtlArgs(["last-tool", "--json"], "/repo");
+		expect(after.json).toBe(true);
+		expect(after.op).toBe("last-tool");
+	});
+
+	it("emits valid structured JSON across all ctl ops, preserves >8KB payloads, and returns exit code 1 on errors", async () => {
+		const now = new Date();
+		const workdir = path.join(tmpDir, "work");
+		const bigText = `BIG:${"你好世界\n".repeat(900)}`; // > 8192 bytes UTF-8
+		const tabs: FakeTab[] = [
+			{
+				id: "t1",
+				sessionId: "sess-1",
+				title: "Agent-01",
+				status: "idle",
+				draftInput: "",
+				waitingCount: 0,
+				overlays: [],
+				messages: [
+					{ role: "user", content: [{ type: "text", text: "first question" }], timestamp: 1_700_000_000_000 },
+					{
+						role: "assistant",
+						content: [
+							{ type: "text", text: bigText },
+							{ type: "toolCall", id: "call-1", name: "bash", arguments: { command: "echo hi" } },
+						],
+						api: "openai-responses",
+						provider: "openai",
+						model: "gpt-4.1",
+						usage: {
+							input: 0,
+							output: 0,
+							cacheRead: 0,
+							cacheWrite: 0,
+							totalTokens: 0,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+						},
+						stopReason: "toolUse",
+						timestamp: 1_700_000_001_000,
+					},
+					{
+						role: "toolResult",
+						toolCallId: "call-1",
+						toolName: "bash",
+						content: [{ type: "text", text: "hi\n" }],
+						isError: false,
+						timestamp: 1_700_000_002_000,
+					},
+				],
+			},
+			{
+				id: "t2",
+				sessionId: "sess-2",
+				title: "Agent-02",
+				status: "running",
+				draftInput: "",
+				waitingCount: 0,
+				overlays: [],
+				messages: [],
+			},
+		];
+		const fake = createFakeHost(tabs, "sess-1");
+		fake.host.renderLiveTui = (width) => [`\x1b[32mlive:w=${width}\x1b[0m   `];
+
+		await writeInstanceSnapshot(
+			tmpDir,
+			createInstanceSnapshot(
+				{
+					workdir,
+					activeTabId: "sess-1",
+					tabs: tabs.map((tab, index) => ({
+						index,
+						sessionId: tab.sessionId,
+						title: tab.title,
+						workdir,
+						status: tab.status,
+						unreadDone: false,
+						waitingForInputCount: tab.waitingCount,
+					})),
+				},
+				{ pid: process.pid, now, createdAt: now.toISOString() },
+			),
+		);
+
+		const server = startInstanceCtlServer({ rootStateDir: tmpDir, pid: process.pid, host: fake.host });
+		const runJson = async (args: string[]) => {
+			let out = "";
+			const exitCode = await runCtlCommand(args, {
+				cwd: workdir,
+				stateDir: tmpDir,
+				env: { MIXCODE_PID: String(process.pid) },
+				now,
+				stdout: (chunk) => {
+					out += chunk;
+				},
+			});
+			return { exitCode, json: JSON.parse(out) as Record<string, unknown>, raw: out };
+		};
+
+		try {
+			await new Promise((resolve) => setTimeout(resolve, 30));
+
+			// last-message --json with implied focus + range + >8KB text (must not truncate JSON)
+			const msg = await runJson(["last-message", "--from", "1", "--to", "2", "--json"]);
+			expect(msg.exitCode).toBe(0);
+			expect(msg.json.ok).toBe(true);
+			expect(msg.json.op).toBe("last-message");
+			expect(msg.json.pid).toBe(process.pid);
+			expect(msg.json.tab).toBe("Agent-01");
+			expect(msg.json.session).toBe("sess-1");
+			expect(msg.json.reason).toBe(IMPLIED_FOCUS_REASON);
+			expect(msg.json.from).toBe(1);
+			expect(msg.json.to).toBe(2);
+			const messages = msg.json.messages as Array<Record<string, unknown>>;
+			expect(messages).toHaveLength(2);
+			expect(messages[0]?.role).toBe("user");
+			expect(messages[0]?.text).toBe("first question");
+			expect(messages[1]?.role).toBe("assistant");
+			expect(messages[1]?.text).toBe(bigText);
+			expect(typeof messages[1]?.time).toBe("string");
+
+			// last-assistant-message & last-user-message with explicit --tab (omits implied reason)
+			const asst = await runJson(["--tab", "Agent-01", "last-assistant-message", "--json"]);
+			expect(asst.exitCode).toBe(0);
+			expect(asst.json.reason).toBeUndefined();
+			expect(asst.json.messages as Array<Record<string, unknown>>).toHaveLength(1);
+
+			const user = await runJson(["--tab", "Agent-01", "last-user-message", "--json"]);
+			expect(user.exitCode).toBe(0);
+			expect((user.json.messages as Array<Record<string, unknown>>)[0]?.text).toBe("first question");
+
+			// last-tool --json
+			const tool = await runJson(["--tab", "Agent-01", "last-tool", "--json"]);
+			expect(tool.exitCode).toBe(0);
+			expect(tool.json.op).toBe("last-tool");
+			const toolList = tool.json.tools as Array<Record<string, unknown>>;
+			expect(toolList).toHaveLength(1);
+			expect(toolList[0]?.title).toBe("bash");
+			expect(toolList[0]?.status).toBe("done");
+			expect(toolList[0]?.command).toBe("echo hi");
+			expect(toolList[0]?.text).toBe("hi\n");
+
+			// dump-screen --json strips ANSI by default, preserves with --ansi
+			const screenClean = await runJson(["dump-screen", "--json"]);
+			expect(screenClean.exitCode).toBe(0);
+			expect(screenClean.json.width).toBe(80);
+			expect(screenClean.json.text).toBe("live:w=80");
+
+			const screenAnsi = await runJson(["dump-screen", "--ansi", "--json"]);
+			expect(screenAnsi.exitCode).toBe(0);
+			expect(screenAnsi.json.text).toBe("\x1b[32mlive:w=80\x1b[0m");
+
+			// wait --json (settled vs timed out)
+			const waitDone = await runJson(["--tab", "Agent-01", "wait", "--timeout", "0", "--json"]);
+			expect(waitDone.exitCode).toBe(0);
+			expect(waitDone.json.status).toBe("finished");
+			expect(waitDone.json.timedOut).toBe(false);
+
+			const waitTimeout = await runJson(["--tab", "Agent-02", "wait", "--timeout", "0", "--json"]);
+			expect(waitTimeout.exitCode).toBe(1);
+			expect(waitTimeout.json.ok).toBe(false);
+			expect(waitTimeout.json.status).toBe("running");
+			expect(waitTimeout.json.timedOut).toBe(true);
+			expect(String(waitTimeout.json.error)).toContain("Timed out after 0s");
+
+			// send-prompt & send-keys --json
+			const sentPrompt = await runJson(["--tab", "Agent-01", "send-prompt", "--json", "hello"]);
+			expect(sentPrompt.exitCode).toBe(0);
+			expect(sentPrompt.json.ok).toBe(true);
+			expect(sentPrompt.json.op).toBe("send-prompt");
+			expect(sentPrompt.json.tab).toBe("Agent-01");
+
+			const sentKeys = await runJson(["--tab", "Agent-01", "send-keys", "--json", "abc"]);
+			expect(sentKeys.exitCode).toBe(0);
+			expect(sentKeys.json.ok).toBe(true);
+			expect(sentKeys.json.op).toBe("send-keys");
+
+			// Error cases emit structured JSON and exit code 1
+			const homeErr = await runJson(["--session", HOME_TAB_ID, "last-message", "--json"]);
+			expect(homeErr.exitCode).toBe(1);
+			expect(homeErr.json.ok).toBe(false);
+			expect(homeErr.json.tab).toBe("home");
+			expect(homeErr.json.error).toBe("Home has no message");
+
+			const parseErr = await runJson(["--focus", "last-message", "--json"]);
+			expect(parseErr.exitCode).toBe(1);
+			expect(parseErr.json.ok).toBe(false);
+			expect(String(parseErr.json.error)).toContain("--focus requires --tab or --session");
+
+			// Direct formatter check on fallback error message
+			expect(JSON.parse(formatCtlJsonResponse({ ok: false }))).toEqual({
+				ok: false,
+				error: "ctl request failed",
+			});
+		} finally {
+			server.dispose();
+		}
 	});
 });

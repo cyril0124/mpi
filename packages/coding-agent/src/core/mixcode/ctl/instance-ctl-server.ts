@@ -1,7 +1,13 @@
 import * as fs from "node:fs";
 import * as net from "node:net";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { CtlRequest, CtlResponse } from "../../../cli/mixcode/ctl.ts";
+import type {
+	CtlMessageItem,
+	CtlRequest,
+	CtlResponse,
+	CtlResponseData,
+	CtlToolItem,
+} from "../../../cli/mixcode/ctl.ts";
 import { HOME_TAB_ID } from "../home/home-state.ts";
 import { type InstanceRegistryTabStatus, instanceCtlSocketFile, instanceRegistryDir } from "./instance-registry.ts";
 
@@ -401,6 +407,7 @@ function lastSessionTools(
 }
 
 export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost): Promise<CtlResponse> {
+	let resolvedMeta: { tab: string; session: string; reason?: string } | undefined;
 	try {
 		const hasExplicitTarget = Boolean(request.sessionId || request.tabTitle);
 		if (request.focus && !hasExplicitTarget) {
@@ -409,6 +416,11 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 		const sessionId = resolveTargetSessionId(host, request);
 		const stealFocus = Boolean(request.focus);
 		const targetWithoutFocus = hasExplicitTarget && !stealFocus;
+		resolvedMeta = {
+			tab: ctlTabTitle(host, sessionId),
+			session: sessionId,
+			...(hasExplicitTarget ? {} : { reason: IMPLIED_FOCUS_REASON }),
+		};
 
 		if (stealFocus && sessionId !== host.getActiveSurfaceId()) {
 			await host.focusSurface(sessionId);
@@ -441,7 +453,7 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 				Promise.resolve(host.submitToTab(tab, wrappedPrompt, { focus: !targetWithoutFocus })),
 				host,
 			);
-			return { ok: true, text: wrap("") };
+			return { ok: true, ...resolvedMeta, text: wrap(""), data: { kind: "ack" } };
 		}
 
 		if (request.op === "send-keys") {
@@ -464,7 +476,7 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 			} else {
 				for (const chunk of request.keys) host.injectInput(chunk);
 			}
-			return { ok: true, text: wrap("") };
+			return { ok: true, ...resolvedMeta, text: wrap(""), data: { kind: "ack" } };
 		}
 
 		if (
@@ -481,6 +493,7 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 			if (sessionId === HOME_TAB_ID) {
 				return {
 					ok: false,
+					...resolvedMeta,
 					text: wrap(""),
 					error:
 						role === "assistant"
@@ -495,58 +508,88 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 			const from = request.from ?? 1;
 			const to = request.to ?? 1;
 			const selected = lastSessionMessages(tab, role, from, to);
-			const body = selected
+			const items: CtlMessageItem[] = selected.map((message) => ({
+				role: message.role,
+				text: message.text,
+				...(message.timestamp !== undefined ? { timestamp: message.timestamp } : {}),
+				time: formatCtlTime(message.timestamp),
+			}));
+			const body = items
 				.map((message) => {
 					const roleLine = role ? "" : `role: ${message.role}\n`;
-					return `${CTL_MESSAGE_DIVIDER}\n${roleLine}time: ${formatCtlTime(message.timestamp)}\n${message.text}`;
+					return `${CTL_MESSAGE_DIVIDER}\n${roleLine}time: ${message.time}\n${message.text}`;
 				})
 				.join("\n");
 			const requested = request.from !== undefined || request.to !== undefined;
 			const span = to - from + 1;
-			const messages =
-				requested && selected.length !== span ? `${selected.length} (requested ${from}-${to})` : undefined;
-			return { ok: true, text: wrap(body === "" ? "" : `${body}\n`, { messages }) };
+			const messages = requested && items.length !== span ? `${items.length} (requested ${from}-${to})` : undefined;
+			return {
+				ok: true,
+				...resolvedMeta,
+				text: wrap(body === "" ? "" : `${body}\n`, { messages }),
+				data: { kind: "messages", from, to, messages: items },
+			};
 		}
 
 		if (request.op === "last-tool") {
 			if (sessionId === HOME_TAB_ID) {
-				return { ok: false, text: wrap(""), error: "Home has no tool" };
+				return { ok: false, ...resolvedMeta, text: wrap(""), error: "Home has no tool" };
 			}
 			const tab = findTabBySessionId(host.listTabs(), sessionId);
 			if (!tab) throw new Error(`Unknown session: ${sessionId}`);
 			const from = request.from ?? 1;
 			const to = request.to ?? 1;
 			const selected = lastSessionTools(tab, from, to);
-			const body = selected
+			const items: CtlToolItem[] = selected.map((tool) => ({
+				title: tool.title,
+				status: tool.status,
+				...(tool.command !== undefined ? { command: tool.command } : {}),
+				text: tool.text,
+				...(tool.timestamp !== undefined ? { timestamp: tool.timestamp } : {}),
+				time: formatCtlTime(tool.timestamp),
+			}));
+			const body = items
 				.map((tool) => {
 					const commandLine = tool.command ? `command: ${tool.command}\n` : "";
-					return `${CTL_MESSAGE_DIVIDER}\ntool: ${tool.title}\nstatus: ${tool.status}\n${commandLine}time: ${formatCtlTime(tool.timestamp)}\n${tool.text}`;
+					return `${CTL_MESSAGE_DIVIDER}\ntool: ${tool.title}\nstatus: ${tool.status}\n${commandLine}time: ${tool.time}\n${tool.text}`;
 				})
 				.join("\n");
 			const requested = request.from !== undefined || request.to !== undefined;
 			const span = to - from + 1;
-			const messages =
-				requested && selected.length !== span ? `${selected.length} (requested ${from}-${to})` : undefined;
-			return { ok: true, text: wrap(body === "" ? "" : `${body}\n`, { messages }) };
+			const messages = requested && items.length !== span ? `${items.length} (requested ${from}-${to})` : undefined;
+			return {
+				ok: true,
+				...resolvedMeta,
+				text: wrap(body === "" ? "" : `${body}\n`, { messages }),
+				data: { kind: "tools", from, to, tools: items },
+			};
 		}
 
 		if (request.op === "wait") {
 			if (sessionId === HOME_TAB_ID) {
-				return { ok: false, text: wrap(""), error: "Home has no agent run" };
+				return { ok: false, ...resolvedMeta, text: wrap(""), error: "Home has no agent run" };
 			}
 			const tab = findTabBySessionId(host.listTabs(), sessionId);
 			if (!tab) throw new Error(`Unknown session: ${sessionId}`);
 			const timeout = request.timeout ?? CTL_WAIT_DEFAULT_TIMEOUT_SEC;
 			const result = await waitForTabIdle(sessionId, timeout, host);
 			const body = `status: ${result.status}\ntimeout: ${timeout}\n`;
+			const data: CtlResponseData = {
+				kind: "wait",
+				status: result.status,
+				timeout,
+				timedOut: result.timedOut,
+			};
 			if (result.timedOut) {
 				return {
 					ok: false,
+					...resolvedMeta,
 					text: wrap(body),
+					data,
 					error: `Timed out after ${timeout}s (status: ${result.status})`,
 				};
 			}
-			return { ok: true, text: wrap(body) };
+			return { ok: true, ...resolvedMeta, text: wrap(body), data };
 		}
 
 		if (request.op === "dump-screen") {
@@ -561,12 +604,21 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 			const includeLiveOverlays = useLiveTui && tabOverlays.length === 0;
 			const overlays = [...tabOverlays, ...(includeLiveOverlays ? host.renderLiveOverlays(overlayWidth) : [])];
 			const body = overlays.length === 0 ? base.join("\n") : `${base.join("\n")}\n${overlays.join("\n")}`;
-			return { ok: true, text: wrap(body) };
+			return {
+				ok: true,
+				...resolvedMeta,
+				text: wrap(body),
+				data: { kind: "screen", width: dumpWidth, text: body },
+			};
 		}
 
 		throw new Error(`Unknown ctl op: ${(request as { op: string }).op}`);
 	} catch (error) {
-		return { ok: false, error: error instanceof Error ? error.message : String(error) };
+		return {
+			ok: false,
+			...(resolvedMeta ?? {}),
+			error: error instanceof Error ? error.message : String(error),
+		};
 	}
 }
 

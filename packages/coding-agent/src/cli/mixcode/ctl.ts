@@ -54,10 +54,37 @@ export interface CtlRequest {
 	width?: number;
 }
 
+export interface CtlMessageItem {
+	role: "user" | "assistant";
+	text: string;
+	timestamp?: number;
+	time: string;
+}
+
+export interface CtlToolItem {
+	title: string;
+	status: string;
+	command?: string;
+	text: string;
+	timestamp?: number;
+	time: string;
+}
+
+export type CtlResponseData =
+	| { kind: "messages"; from: number; to: number; messages: CtlMessageItem[] }
+	| { kind: "tools"; from: number; to: number; tools: CtlToolItem[] }
+	| { kind: "wait"; status: string; timeout: number; timedOut: boolean }
+	| { kind: "screen"; width: number; text: string }
+	| { kind: "ack" };
+
 export interface CtlResponse {
 	ok: boolean;
 	text?: string;
 	error?: string;
+	tab?: string;
+	session?: string;
+	reason?: string;
+	data?: CtlResponseData;
 }
 
 export interface CtlArgs {
@@ -66,6 +93,7 @@ export interface CtlArgs {
 	sessionId?: string;
 	tabTitle?: string;
 	focus?: boolean;
+	json?: boolean;
 	op: CtlOp;
 	keys?: string[];
 	prompt?: string;
@@ -79,7 +107,7 @@ export interface CtlArgs {
 	help?: boolean;
 }
 
-const CTL_HELP = `Usage: mpi ctl [--pid <n> | --workdir <path>] [--tab <title> | --session <id>] [--focus] <command>
+const CTL_HELP = `Usage: mpi ctl [--pid <n> | --workdir <path>] [--tab <title> | --session <id>] [--focus] [--json] <command>
 
 Commands:
   last-message            Print the target tab's last user/assistant text (includes time)
@@ -100,6 +128,7 @@ Target:
   --tab <title>           Target this tab title without changing UI focus
   --session <id>          Target this session id without changing UI focus (home for Home)
   --focus                 Switch UI focus to the --tab / --session target before executing
+  --json                  Emit structured JSON on stdout (full output, no 8KB truncation)
   --from <n> --to <m>     last-*-message / last-tool: 1-based range from the end (both required; 1=newest)
   --timeout <sec>         wait: max seconds (default 60; 0 checks once)
   --ansi                  dump-screen: keep color/escape sequences (default strips them)
@@ -108,7 +137,7 @@ Target:
   --literal, -l           send-keys: join tokens as literal text (no Enter/C-p mapping)
 
 Output larger than 8192 bytes for last-message, last-assistant-message, last-user-message, last-tool, and
-dump-screen is truncated to 4096 bytes (tail) on stdout; the full text is written to
+dump-screen is truncated to 4096 bytes (tail) on stdout in text mode; the full text is written to
 /tmp/mpi-ctl-<pid>-<command>-<ms>.txt (mode 0600). Notice:
 [Full output: <path>. Truncated: showing last N lines (4.0KB tail limit)]
 `;
@@ -124,6 +153,7 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 	let sessionId: string | undefined;
 	let tabTitle: string | undefined;
 	let focus = false;
+	let json = false;
 	let literal = false;
 	let from: number | undefined;
 	let to: number | undefined;
@@ -182,6 +212,10 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 		}
 		if (arg === "--focus") {
 			focus = true;
+			continue;
+		}
+		if (arg === "--json") {
+			json = true;
 			continue;
 		}
 		if (arg === "--literal" || arg === "-l") {
@@ -288,6 +322,7 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 		sessionId,
 		tabTitle,
 		focus: focus || undefined,
+		json: json || undefined,
 		op: op as CtlOp,
 		keys,
 		prompt,
@@ -474,47 +509,132 @@ export async function resolveSendPromptText(
 	return text;
 }
 
-export async function runCtlCommand(rawArgs: string[]): Promise<void> {
-	const parsed = parseCtlArgs(rawArgs, cwd());
-	if (parsed.help) {
-		process.stdout.write(`${CTL_HELP}\n`);
-		return;
+export function formatCtlJsonResponse(
+	response: CtlResponse,
+	context: { op?: CtlOp; pid?: number; ansi?: boolean } = {},
+): string {
+	const payload: Record<string, unknown> = {
+		ok: response.ok,
+	};
+	if (context.op !== undefined) payload.op = context.op;
+	if (context.pid !== undefined) payload.pid = context.pid;
+	if (response.tab !== undefined) payload.tab = response.tab;
+	if (response.session !== undefined) payload.session = response.session;
+	if (response.reason !== undefined) payload.reason = response.reason;
+	if (response.data) {
+		switch (response.data.kind) {
+			case "messages":
+				payload.from = response.data.from;
+				payload.to = response.data.to;
+				payload.messages = response.data.messages;
+				break;
+			case "tools":
+				payload.from = response.data.from;
+				payload.to = response.data.to;
+				payload.tools = response.data.tools;
+				break;
+			case "wait":
+				payload.status = response.data.status;
+				payload.timeout = response.data.timeout;
+				payload.timedOut = response.data.timedOut;
+				break;
+			case "screen":
+				payload.width = response.data.width;
+				payload.text = normalizeCtlStdout(response.data.text, context.ansi === true);
+				break;
+			case "ack":
+				break;
+		}
 	}
-	const prompt = parsed.op === "send-prompt" ? await resolveSendPromptText(parsed) : parsed.prompt;
-	const fromTabTitle = process.env.MIXCODE_TAB_TITLE?.trim() || undefined;
-	if (parsed.expectResponse && !fromTabTitle) {
-		throw new Error("send-prompt --expect-response requires MIXCODE_TAB_TITLE");
+	if (!response.ok) {
+		payload.error = response.error ?? "ctl request failed";
 	}
-	const stateDir = mixcodeRootStateDir();
-	const instance = await selectCtlInstance(parsed, { stateDir });
-	let fromPid: number | undefined;
+	return JSON.stringify(payload, null, 2);
+}
+
+export interface RunCtlCommandOptions {
+	cwd?: string;
+	stateDir?: string;
+	env?: MixCodePidEnv;
+	now?: Date;
+	stdout?: (text: string) => void;
+	isTTY?: boolean;
+	readStdin?: () => Promise<string>;
+}
+
+/**
+ * Execute `mpi ctl`. Returns process exit code (`0` on success, `1` when `--json`
+ * already wrote a structured error payload to stdout). Non-JSON errors throw.
+ */
+export async function runCtlCommand(rawArgs: string[], options: RunCtlCommandOptions = {}): Promise<number> {
+	const writeStdout = options.stdout ?? ((text: string) => process.stdout.write(text));
+	const wantsJson = rawArgs.includes("--json") && !rawArgs.includes("--help") && !rawArgs.includes("-h");
+	let parsed: CtlArgs | undefined;
+	let targetPid: number | undefined;
 	try {
-		fromPid = mixcodePidFromEnv();
-	} catch {
-		// Explicit --pid/--workdir already bypassed MIXCODE_PID selection; ignore malformed env for metadata.
-		fromPid = undefined;
+		parsed = parseCtlArgs(rawArgs, options.cwd ?? cwd());
+		if (parsed.help) {
+			writeStdout(`${CTL_HELP}\n`);
+			return 0;
+		}
+		const prompt =
+			parsed.op === "send-prompt"
+				? await resolveSendPromptText(parsed, { isTTY: options.isTTY, readStdin: options.readStdin })
+				: parsed.prompt;
+		const env = options.env ?? processEnv;
+		const fromTabTitle = env.MIXCODE_TAB_TITLE?.trim() || undefined;
+		if (parsed.expectResponse && !fromTabTitle) {
+			throw new Error("send-prompt --expect-response requires MIXCODE_TAB_TITLE");
+		}
+		const stateDir = options.stateDir ?? mixcodeRootStateDir();
+		const instance = await selectCtlInstance(parsed, { stateDir, now: options.now, env });
+		targetPid = instance.pid;
+		let fromPid: number | undefined;
+		try {
+			fromPid = mixcodePidFromEnv(env);
+		} catch {
+			// Explicit --pid/--workdir already bypassed MIXCODE_PID selection; ignore malformed env for metadata.
+			fromPid = undefined;
+		}
+		const response = await requestCtl(instanceCtlSocketFile(stateDir, instance.pid), {
+			op: parsed.op,
+			sessionId: parsed.sessionId,
+			tabTitle: parsed.tabTitle,
+			focus: parsed.focus,
+			keys: parsed.keys,
+			prompt,
+			fromTabTitle,
+			fromPid,
+			expectResponse: parsed.expectResponse,
+			from: parsed.from,
+			to: parsed.to,
+			timeout: parsed.timeout,
+			width: parsed.width,
+		});
+		if (parsed.json) {
+			writeStdout(`${formatCtlJsonResponse(response, { op: parsed.op, pid: instance.pid, ansi: parsed.ansi })}\n`);
+			return response.ok ? 0 : 1;
+		}
+		if (response.text) {
+			const text = normalizeCtlStdout(response.text, parsed.ansi === true);
+			const printed = shouldTruncateCtlOutput(parsed.op)
+				? (await truncateCtlStdout(text, { op: parsed.op, pid: instance.pid })).text
+				: text;
+			writeStdout(printed.endsWith("\n") ? printed : `${printed}\n`);
+		}
+		if (!response.ok) throw new Error(response.error ?? "ctl request failed");
+		return 0;
+	} catch (error) {
+		if (wantsJson) {
+			const message = error instanceof Error ? error.message : String(error);
+			writeStdout(
+				`${formatCtlJsonResponse(
+					{ ok: false, error: message },
+					{ op: parsed?.op, pid: targetPid ?? parsed?.pid, ansi: parsed?.ansi },
+				)}\n`,
+			);
+			return 1;
+		}
+		throw error;
 	}
-	const response = await requestCtl(instanceCtlSocketFile(stateDir, instance.pid), {
-		op: parsed.op,
-		sessionId: parsed.sessionId,
-		tabTitle: parsed.tabTitle,
-		focus: parsed.focus,
-		keys: parsed.keys,
-		prompt,
-		fromTabTitle,
-		fromPid,
-		expectResponse: parsed.expectResponse,
-		from: parsed.from,
-		to: parsed.to,
-		timeout: parsed.timeout,
-		width: parsed.width,
-	});
-	if (response.text) {
-		const text = normalizeCtlStdout(response.text, parsed.ansi === true);
-		const printed = shouldTruncateCtlOutput(parsed.op)
-			? (await truncateCtlStdout(text, { op: parsed.op, pid: instance.pid })).text
-			: text;
-		process.stdout.write(printed.endsWith("\n") ? printed : `${printed}\n`);
-	}
-	if (!response.ok) throw new Error(response.error ?? "ctl request failed");
 }

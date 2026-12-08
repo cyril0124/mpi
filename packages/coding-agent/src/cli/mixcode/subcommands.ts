@@ -13,11 +13,13 @@ export async function handleMixcodeCliSubcommand(args: string[]): Promise<boolea
 		if (isStatusCliArgs(args)) {
 			await runStatusCommand(args.slice(1));
 		} else {
-			await runCtlCommand(args.slice(1));
+			const exitCode = await runCtlCommand(args.slice(1));
+			if (exitCode !== 0) process.exitCode = exitCode;
 		}
 		return true;
 	} catch (error) {
 		console.error(chalk.red(`Error: ${error instanceof Error ? error.message : String(error)}`));
-		process.exit(1);
+		process.exitCode = 1;
+		return true;
 	}
 }

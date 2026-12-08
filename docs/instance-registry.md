@@ -26,7 +26,7 @@ mpi status [--json] [--workdir <path>]
 ## `mpi ctl`
 
 ```text
-mpi ctl [--pid <n> | --workdir <path>] [--tab <title> | --session <id>] [--focus] <command>
+mpi ctl [--pid <n> | --workdir <path>] [--tab <title> | --session <id>] [--focus] [--json] <command>
 ```
 
 Target selection:
@@ -40,7 +40,9 @@ Commands:
 - `send-keys [-l|--literal] [key...]` (tmux-style keys; without `--focus`, drives a waiting tab dialog or appends `draftInput` + Enter)
 - `send-prompt [--expect-response] [text...]` (reads stdin when text is omitted or `-`; non-command prompts include sender origin when `MIXCODE_TAB_TITLE` is set)
 
-Outputs over 8192 bytes for `last-*` and `dump-screen` are truncated to a 4096-byte UTF-8 tail and written in full to `/tmp/mpi-ctl-<pid>-<command>-<ms>.txt` (`mode 0600`).
+Output formats:
+- Text mode (default): outputs over 8192 bytes for `last-*` and `dump-screen` are truncated to a 4096-byte UTF-8 tail and written in full to `/tmp/mpi-ctl-<pid>-<command>-<ms>.txt` (`mode 0600`).
+- JSON mode (`--json`): supported on all `ctl` commands (`last-*`, `wait`, `dump-screen`, `send-keys`, `send-prompt`). Emits complete, untruncated JSON on stdout (`{ ok, op, pid, tab, session, ... }`, with `messages[]` for `last-*-message`, `tools[]` for `last-tool`, `status`/`timeout`/`timedOut` for `wait`, and `width`/`text` for `dump-screen`). On errors, emits `{ ok: false, ..., error }` to stdout and exits with status `1`.
 
 ## Per-Tab Bash Environment
 
