@@ -367,7 +367,9 @@ ${chalk.bold("Commands:")}
   ${APP_NAME} config [-l]               Open TUI to enable/disable package resources (Tab switches scope)
   ${APP_NAME} auth <command>            Log in or out, print credentials, or check provider readiness
   ${APP_NAME} mcp <command>             Manage MCP servers
-  ${APP_NAME} <command> --help          Show help for install/remove/uninstall/list/config/auth/mcp
+  ${APP_NAME} status [--json]           List live instances and tabs
+  ${APP_NAME} ctl <command>             Control a live instance or tab
+  ${APP_NAME} <command> --help          Show help for install/remove/uninstall/list/config/auth/mcp/status/ctl
 
 ${chalk.bold("Options:")}
   --provider <name>              Provider to search for --model (requires --model)

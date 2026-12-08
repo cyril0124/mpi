@@ -580,6 +580,8 @@ export interface TUI extends Component {
 	hideOverlay(): void;
 	hasOverlay(): boolean;
 	hasCapturingOverlay(): boolean;
+	injectInput(data: string): void;
+	renderVisibleOverlays(width: number): string[];
 	start(): void;
 	stop(options?: TuiStopOptions): void;
 	renderNow(force?: boolean): void;
@@ -1059,6 +1061,21 @@ export abstract class TuiBase extends Container implements TUI {
 	/** Whether a visible overlay that takes focus is open. */
 	hasCapturingOverlay(): boolean {
 		return this.getTopmostVisibleOverlay() !== undefined;
+	}
+
+	/** Inject synthetic terminal input bytes through the normal TUI input pipeline. */
+	injectInput(data: string): void {
+		this.handleTerminalInput(data);
+	}
+
+	/** Render currently visible overlays at `width` for off-band inspection (e.g. dump-screen). */
+	renderVisibleOverlays(width: number): string[] {
+		const lines: string[] = [];
+		for (const entry of this.overlayStack) {
+			if (!this.isOverlayVisible(entry)) continue;
+			lines.push(...this.resolveFakeCursors(entry.component.render(width)));
+		}
+		return lines;
 	}
 
 	/** Screen rect of an open overlay rendering `component`, if any. */

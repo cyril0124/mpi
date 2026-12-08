@@ -130,7 +130,8 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
   mounting. Home/transcript rendering, session extension setup and core status rendering retain
   host integration. `ExtensionUiController` owns per-tab dialogs, chrome, widgets, custom editors,
   input subscriptions, and the process-wide waiting-for-input count. The `--batch` startup wire
-  (`initialBatch`, plus the abort that fails the command when the script cannot load) also lives
+  (`initialBatch`, plus the abort that fails the command when the script cannot load) and the thin
+  `InteractiveCtlHost` / `registerTabEnvProvider` hooks for `mpi status` and `mpi ctl` also live
   here.
 - `packages/coding-agent/src/core/agent-session-runtime.ts`: the runtime factory accepts the
   project trust context that a tab resumed into another workdir supplies
@@ -145,10 +146,10 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
 - `packages/coding-agent/src/core/slash-commands.ts`
 - `packages/coding-agent/src/core/extensions/runner.ts` reserves the MixCode palette and quit shortcuts.
 - `packages/coding-agent/src/modes/interactive/chat-viewport.ts`
-- `packages/coding-agent/src/main.ts`: the `MIXCODE` host marker, the host pid in `MIXCODE_PID`, the per-tab `EventBus` registration, and the `--batch` invocation that reaches the interactive mode as `initialBatch` or the dry-run plan
+- `packages/coding-agent/src/main.ts`: the `status`/`ctl` CLI subcommand dispatch before `MIXCODE_PID` is overwritten, the `MIXCODE` host marker, the host pid in `MIXCODE_PID`, the per-tab `EventBus` registration, and the `--batch` invocation that reaches the interactive mode as `initialBatch` or the dry-run plan
 - `packages/coding-agent/src/core/session-manager.ts`: `getDefaultSessionDirPath` is exported
 - `packages/coding-agent/src/index.ts`: re-exports `getDefaultSessionDirPath` for embedders
-- `packages/coding-agent/src/core/agent-session.ts`: request-scoped manual compaction model, the claim that marks compaction active before it aborts the running turn, the steering and follow-up queue splice, `resetLeafToRoot()` for `/reset`, and `syncCacheWarmingMode()` (the warming reconcile without the settings write)
+- `packages/coding-agent/src/core/agent-session.ts`: request-scoped manual compaction model, the claim that marks compaction active before it aborts the running turn, the steering and follow-up queue splice, `resetLeafToRoot()` for `/reset`, `syncCacheWarmingMode()` (the warming reconcile without the settings write), and the one-line `applyBashTabEnv` call that brackets per-tab `MIXCODE_TAB_TITLE` / `MIXCODE_FOCUSED_TAB_TITLE` around the winning `bash` tool
 - `packages/coding-agent/src/core/settings-manager.ts`: a retained override layer (`applyOverrides`
   keeps its overrides across scope recompositions, and `clearOverrides` releases named fields)
 - `packages/coding-agent/src/core/extensions/loader.ts`: routes bun-dist extension imports through `virtualModules`, and hands jiti the fork-owned `resolveJitiCacheDir()` as its `cache` option
@@ -195,8 +196,8 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
   child that painted it (the descent a host walks to find the component a transcript row belongs to)
 - `packages/tui/src/tui.ts`: the overlay mouse dispatch reports the overlay it hit, so a point
   outside it can be told from a point on it; `Container.componentAtRow` so a host can resolve a row to
-  the component that painted it, `hasCapturingOverlay`, and the overlay rect lookup the surface
-  resolver needs
+  the component that painted it, `hasCapturingOverlay`, `injectInput`, `renderVisibleOverlays`, and the
+  overlay rect lookup the surface resolver needs
 - `packages/tui/src/mixcode/selection-types.ts`: the `TuiSelectionOptions` contract (including
   `clearOnRelease` and a `highlight` handed the painted line)
 - `packages/tui/src/mixcode/child-at-row.ts`: the row-to-child hit test `Container` and `Box` share
@@ -216,7 +217,7 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
   a copy in the same unit
 - `packages/tui/src/index.ts`: exports for the windowed node, mouse dispatch, the grapheme counter and
   the image-line predicate, and the selection options
-- `packages/coding-agent/src/cli/args.ts`: `--batch` argument separation and help for MixCode commands
+- `packages/coding-agent/src/cli/args.ts`: `--batch` argument separation and help for MixCode commands (`status`, `ctl`, `--batch`)
 - `packages/coding-agent/test/keybindings.test.ts`, `packages/coding-agent/test/interactive-mode-compaction.test.ts`: the queue bindings and the compaction paths
 - `packages/coding-agent/test/interactive-mode-status.test.ts`: the `showExtensionCustom` case gives its
   hand-built host the per-tab interaction registry the dialog methods read

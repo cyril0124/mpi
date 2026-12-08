@@ -287,7 +287,9 @@ export class ExtensionUiController {
 					map.delete(key);
 				}
 				if (content !== undefined) {
-					const component = Array.isArray(content) ? scope.buildExtensionWidget(content) : content(scope.ui, theme);
+					const component = Array.isArray(content)
+						? scope.buildExtensionWidget(content)
+						: content(scope.ui, theme);
 					const target = widgetOptions?.placement === "belowEditor" ? ui.widgetsBelow : ui.widgetsAbove;
 					target.set(key, component);
 				}
@@ -1506,5 +1508,33 @@ export class ExtensionUiController {
 					reject(err);
 				});
 		});
+	}
+
+	/** Number of extension dialogs/overlays currently waiting for input on `tabId`. */
+	waitingInteractionCount(tabId: string): number {
+		return this.tabInteractionsFor(tabId).length;
+	}
+
+	/** Render all pending extension dialogs/overlays owned by `tabId` at `width`. */
+	renderTabInteractions(tabId: string, width: number): string[] {
+		const lines: string[] = [];
+		for (const interaction of this.tabInteractionsFor(tabId)) {
+			if (!interaction.component) continue;
+			lines.push(...interaction.component.render(width));
+		}
+		return lines;
+	}
+
+	/** Dispatch one synthetic key chunk to the topmost waiting interaction owned by `tabId`. */
+	dispatchTabInteractionKey(tabId: string, data: string): boolean {
+		const pending = this.tabInteractionsFor(tabId);
+		for (let index = pending.length - 1; index >= 0; index--) {
+			const component = pending[index]?.component;
+			if (!component?.handleInput) continue;
+			component.handleInput(data);
+			this.host.ui.requestRender();
+			return true;
+		}
+		return false;
 	}
 }

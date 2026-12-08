@@ -24,6 +24,7 @@
 - **[Batch 脚本](batch-scripts.zh.md)**：用 Lua 或 TypeScript 脚本一次性铺开一批 agent 标签页并派发 Prompt，可从 CLI（`--batch`、`--batch-dry-run`）或 TUI 内的 `/batch` 命令执行。
 - **[Skill 隔离](skill-isolation.zh.md)**：`MPI_PROJECT_SKILLS_ONLY` 让会话只使用 workdir 自带的 skill，丢弃用户根与祖先 `.agents/skills` 目录。
 - **[Herdr 窗格上报](herdr.zh.md)**：fork 把自己标记为 MixCode，并在每个标签的 `pi.events` 上广播 `mpi:waiting-for-input` 与 `mpi:mark-done`，使 `mpi-herdr-report` 扩展能把窗格状态上报给 Herdr。
+- **[实例注册表、`status` 与 `ctl`](instance-registry.zh.md)**：按主机分目录的实例心跳、`mpi status`、基于 `0600` Unix Socket 的 `mpi ctl`（`--tab`/`--session` 默认不切焦点、`--focus` 显式切焦点）以及标签页级 `MIXCODE_TAB_TITLE` 环境变量。
 
 ## Fork 机制
 

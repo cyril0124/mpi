@@ -34,6 +34,7 @@ import { resolveCredentialForPrint } from "./cli/credential-print.ts";
 import { processFileArguments } from "./cli/file-processor.ts";
 import { buildInitialMessage } from "./cli/initial-message.ts";
 import { listModels } from "./cli/list-models.ts";
+import { handleMixcodeCliSubcommand } from "./cli/mixcode/subcommands.ts";
 import { createProjectTrustContext } from "./cli/project-trust.ts";
 import { selectSession } from "./cli/session-picker.ts";
 import { shouldRunFirstTimeSetup, showFirstTimeSetup, showStartupSelector } from "./cli/startup-ui.ts";
@@ -633,6 +634,9 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		process.exit(1);
 	}
 	const args = agentDirArg.args;
+	if (await handleMixcodeCliSubcommand(args)) {
+		return;
+	}
 	// MixCode-gated extensions activate only in this host, never in an upstream
 	// pi process that loads the same packages. `??=` keeps an explicit value.
 	process.env.MIXCODE ??= "1";

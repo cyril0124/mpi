@@ -263,6 +263,7 @@ import {
 	InlineWidgetsComponent,
 	type InlineWidgetTabState,
 	type InputMetaData,
+	InteractiveCtlHost,
 	interruptArmMessage,
 	isAgentsSurfaceActive,
 	isContextLimitActive,
@@ -286,6 +287,7 @@ import {
 	parseFollowUpArgs,
 	pauseFollowUps,
 	popQueuedMessage,
+	pushToast,
 	QUEUE_EDIT_ARM_WINDOW_MS,
 	QUIT_CONFIRM_WIDTH,
 	type QueueKind,
@@ -297,6 +299,7 @@ import {
 	type RestoringTabEntry,
 	type ResumeTabHost,
 	type RuntimeCallbackHost,
+	registerTabEnvProvider,
 	reloadSettingsAcrossTabs,
 	rememberTabPrompt,
 	resetVimTabState,
@@ -804,6 +807,7 @@ export class InteractiveMode {
 	private tabRestoreController: TabRestoreController | undefined;
 	private overlayPickerController: OverlayPickerController | undefined;
 	private workdirController: WorkdirController | undefined;
+	private ctlHost: InteractiveCtlHost | undefined;
 	private tabManager: TabManager | undefined;
 	private readonly tabs: TabController;
 	private tabBarContainer: Container | undefined;
@@ -1451,6 +1455,7 @@ export class InteractiveMode {
 
 		// Flush the completed startup state before loading the remaining syntax grammars.
 		this.ui.renderNow();
+		this.startCtlHost();
 		void loadAllHighlightLanguages().then(() => {
 			if (!this.isInitialized) return;
 			this.flushTranscriptRenderCaches();
@@ -4349,6 +4354,7 @@ export class InteractiveMode {
 			this.persistExitLayout();
 		} catch {}
 		this.sharedLayoutErrorShown.clear();
+		this.ctlHost?.dispose();
 		void this.tabs.dispose(this.runtimeHost).finally(exit);
 	}
 
@@ -7340,6 +7346,7 @@ export class InteractiveMode {
 	}
 
 	stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): void {
+		this.ctlHost?.dispose();
 		this.stopMixcodeRedrawLoops();
 		this.disposeActiveSelector();
 		if (this.settingsManager.getShowTerminalProgress()) {
@@ -8173,6 +8180,7 @@ export class InteractiveMode {
 	}
 
 	private bindRuntimeCallbacks(runtime: AgentSessionRuntime): void {
+		this.registerTabEnvForRuntime(runtime);
 		// The reset resolves its tab when it runs, by which time the tab is registered.
 		bindRuntimeCallbacksImpl(this.runtimeCallbackHost(runtime), runtime);
 	}
@@ -8191,6 +8199,7 @@ export class InteractiveMode {
 				return host.tabManager;
 			},
 			rebindRuntime: async () => {
+				this.registerTabEnvForRuntime(runtime);
 				if (runtime === this.runtimeHost) {
 					const session = runtime.session;
 					await this.rebindCurrentSession({ renderBeforeBind: true });
@@ -8487,8 +8496,9 @@ export class InteractiveMode {
 		await this.enqueueTabSwitch(() => this.switchActiveTab(active, leavingHome));
 	}
 
-	private activateHome(): Promise<void> {
-		return InteractiveMode.homeFor(this).activateHome();
+	private async activateHome(): Promise<void> {
+		await InteractiveMode.homeFor(this).activateHome();
+		this.ctlHost?.scheduleSnapshotWrite();
 	}
 
 	private activateAgents(): Promise<void> {
@@ -8608,6 +8618,7 @@ export class InteractiveMode {
 
 	private leaveHome(): void {
 		InteractiveMode.homeFor(this).leaveHome();
+		this.ctlHost?.scheduleSnapshotWrite();
 	}
 
 	/**
@@ -10628,6 +10639,7 @@ export class InteractiveMode {
 			onTabsChanged: () => {
 				clampHomeSelectedTabIndex(this.homeSelection, this.homeRoster());
 				this.ui.requestRender();
+				this.ctlHost?.scheduleSnapshotWrite();
 			},
 			onLayoutChanged: () => this.persistOpenTabs(),
 			onTabClosed: (tabId, removedIndex) => {
@@ -10933,5 +10945,64 @@ export class InteractiveMode {
 		}
 
 		return { submitTab, submitSession };
+	}
+
+	private registerTabEnvForRuntime(runtime: AgentSessionRuntime): void {
+		registerTabEnvProvider(runtime.session, () => {
+			const tab = this.tabManager?.list().find((candidate) => candidate.runtime === runtime);
+			if (!tab) return undefined;
+			const focusedTabTitle = this.homeSelection.active
+				? undefined
+				: (this.tabManager?.get(this.activeTabIdForUi ?? "") ?? this.tabManager?.activeTab())?.title;
+			return { tabTitle: tab.title, focusedTabTitle };
+		});
+	}
+
+	private startCtlHost(): void {
+		if (this.ctlHost) return;
+		const extUi = InteractiveMode.extensionUiFor(this);
+		const handover = InteractiveMode.handoverFor(this);
+		this.ctlHost = new InteractiveCtlHost({
+			workdir: this.tabsWorkdir,
+			getActiveSurfaceId: () => {
+				if (this.homeSelection.active) return HOME_TAB_ID;
+				const active = this.tabManager?.get(this.activeTabIdForUi ?? "") ?? this.tabManager?.activeTab();
+				return active ? active.runtime.session.sessionId : this.session.sessionId;
+			},
+			listTabs: () => this.tabManager?.list() ?? [],
+			findTabBySessionId: (sessionId) =>
+				this.tabManager?.list().find((candidate) => candidate.runtime.session.sessionId === sessionId),
+			focusSurface: async (sessionId) => {
+				if (sessionId === HOME_TAB_ID) {
+					await this.activateHome();
+					return;
+				}
+				const tab = this.tabManager?.list().find((candidate) => candidate.runtime.session.sessionId === sessionId);
+				if (!tab) throw new Error(`Unknown session: ${sessionId}`);
+				await this.activateTab(tab);
+			},
+			injectInput: (data) => this.ui.injectInput(data),
+			ensureSessionBound: (tab) => this.ensureSessionBoundForSubmit(tab),
+			submitFocused: (text) => this.defaultEditor.onSubmit?.(text),
+			newBackgroundTab: (title) => this.handleNewTab(title, false),
+			queueCompactionSteer: (tab, text) => this.queueCompactionMessage(text, "steer", tab),
+			recordPromptHistory: (tab, text) => this.recordPromptHistory(text, tab),
+			showTabToast: (tab, type, message) => {
+				pushToast(tab, { type, message });
+				if (!this.homeSelection.active && this.activeTabIdForUi === tab.id) this.syncToast();
+			},
+			waitingInteractionCount: (tabId) => extUi.waitingInteractionCount(tabId),
+			hasLiveCapturingOverlay: () => this.ui.hasCapturingOverlay(),
+			dispatchTabOverlayKeys: (tabId, data) => extUi.dispatchTabInteractionKey(tabId, data),
+			screenWidth: () => this.ui.terminal.columns,
+			renderLiveTui: (width) => [...this.ui.render(width)],
+			renderLiveOverlays: (width) => this.ui.renderVisibleOverlays(width),
+			renderHome: (width) => (this.homeView ? [...this.homeView.render(width)] : []),
+			cachedTranscriptComponents: (tabId, session) => handover.cachedTranscriptComponents(tabId, session),
+			renderTabOverlays: (tabId, width) => extUi.renderTabInteractions(tabId, width),
+			requestRender: () => this.ui.requestRender(),
+			showWarning: (message) => this.showWarning(message),
+		});
+		this.ctlHost.start();
 	}
 }

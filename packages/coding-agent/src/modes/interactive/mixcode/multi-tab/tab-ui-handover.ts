@@ -213,8 +213,7 @@ export class TabUiHandover {
 	}
 
 	/** Signature follows the active branch and rejects partially streamed transcripts. */
-	transcriptSignature(): string {
-		const session = this.ports.runtime.current.session;
+	transcriptSignature(session: AgentSession = this.ports.runtime.current.session): string {
 		const branch = session.sessionManager.getBranch();
 		const last = branch[branch.length - 1]?.id ?? "";
 		return `${branch.length}:${last}:${session.isStreaming ? "s" : ""}`;
@@ -448,5 +447,18 @@ export class TabUiHandover {
 		this.transcripts.delete(tabId);
 		this.scrollAnchors.delete(tabId);
 		this.pendingResourceBlocks.delete(tabId);
+	}
+
+	/** Return cached chat components for a parked tab only while they still match the current idle branch. */
+	cachedTranscriptComponents(tabId: string, session: AgentSession): readonly Component[] | undefined {
+		const cached = this.transcripts.get(tabId);
+		if (
+			session.isStreaming ||
+			cached?.session !== session ||
+			cached.signature !== this.transcriptSignature(session)
+		) {
+			return undefined;
+		}
+		return cached.chat;
 	}
 }
