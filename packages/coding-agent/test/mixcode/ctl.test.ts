@@ -759,6 +759,101 @@ describe("InteractiveCtlHost, submitCtlPrompt, and dumpTabSurface", () => {
 		await expect(fs.access(instanceCtlSocketFile(tmpDir, process.pid))).rejects.toThrow();
 	});
 
+	it("flushes <pid>.json before returning from --focus ctl requests", async () => {
+		const tabA = {
+			id: "tab-a",
+			title: "Agent-01",
+			status: "idle",
+			loading: false,
+			unread: false,
+			draftInput: "",
+			runtime: {
+				cwd: "/repo/work",
+				session: {
+					sessionId: "sess-a",
+					isCompacting: false,
+					isStreaming: false,
+					sessionManager: { getBranch: () => [] },
+				},
+			},
+		} as unknown as AgentTab;
+		const tabB = {
+			id: "tab-b",
+			title: "Worker-01",
+			status: "idle",
+			loading: false,
+			unread: false,
+			draftInput: "",
+			runtime: {
+				cwd: "/repo/work",
+				session: {
+					sessionId: "sess-b",
+					isCompacting: false,
+					isStreaming: false,
+					sessionManager: { getBranch: () => [] },
+				},
+			},
+		} as unknown as AgentTab;
+
+		let activeSurfaceId = "home";
+		const host = new InteractiveCtlHost(
+			{
+				workdir: "/repo/work",
+				getActiveSurfaceId: () => activeSurfaceId,
+				listTabs: () => [tabA, tabB],
+				findTabBySessionId: (id) => [tabA, tabB].find((tab) => tab.runtime.session.sessionId === id),
+				focusSurface: async (sessionId) => {
+					activeSurfaceId = sessionId;
+				},
+				injectInput: () => {},
+				ensureSessionBound: async () => {},
+				submitFocused: () => {},
+				newBackgroundTab: async () => {},
+				queueCompactionSteer: () => {},
+				recordPromptHistory: () => {},
+				showTabToast: () => {},
+				waitingInteractionCount: () => 0,
+				hasLiveCapturingOverlay: () => false,
+				dispatchTabOverlayKeys: () => false,
+				screenWidth: () => 80,
+				renderLiveTui: () => ["LIVE"],
+				renderLiveOverlays: () => [],
+				renderHome: () => ["HOME"],
+				cachedTranscriptComponents: () => undefined,
+				renderTabOverlays: () => [],
+				requestRender: () => {},
+				showWarning: () => {},
+			},
+			tmpDir,
+		);
+
+		host.start();
+		try {
+			await host.flushSnapshot();
+			expect((await loadLiveInstanceStatus(tmpDir)).instances[0]?.activeTabId).toBe("home");
+
+			// Switching focus via ctl must commit the new activeTabId before the socket reply returns.
+			const toWorker = await requestCtl(instanceCtlSocketFile(tmpDir, process.pid), {
+				op: "dump-screen",
+				tabTitle: "Worker-01",
+				focus: true,
+			});
+			expect(toWorker.ok).toBe(true);
+			expect((await loadLiveInstanceStatus(tmpDir)).instances[0]?.activeTabId).toBe("sess-b");
+
+			// Returning to Home via ctl must also commit immediately without waiting for the 5s heartbeat.
+			const toHome = await requestCtl(instanceCtlSocketFile(tmpDir, process.pid), {
+				op: "dump-screen",
+				sessionId: "home",
+				focus: true,
+			});
+			expect(toHome.ok).toBe(true);
+			expect((await loadLiveInstanceStatus(tmpDir)).instances[0]?.activeTabId).toBe("home");
+		} finally {
+			host.dispose();
+		}
+	});
+
 	it("rejects stale or streaming cached transcripts in TabUiHandover.cachedTranscriptComponents", () => {
 		const branch: Array<{ id: string }> = [{ id: "m1" }];
 		const session = {

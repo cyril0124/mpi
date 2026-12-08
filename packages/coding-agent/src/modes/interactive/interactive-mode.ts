@@ -8496,8 +8496,9 @@ export class InteractiveMode {
 		await this.enqueueTabSwitch(() => this.switchActiveTab(active, leavingHome));
 	}
 
-	private activateHome(): Promise<void> {
-		return InteractiveMode.homeFor(this).activateHome();
+	private async activateHome(): Promise<void> {
+		await InteractiveMode.homeFor(this).activateHome();
+		this.ctlHost?.scheduleSnapshotWrite();
 	}
 
 	private activateAgents(): Promise<void> {
@@ -8617,6 +8618,7 @@ export class InteractiveMode {
 
 	private leaveHome(): void {
 		InteractiveMode.homeFor(this).leaveHome();
+		this.ctlHost?.scheduleSnapshotWrite();
 	}
 
 	/**
@@ -10637,6 +10639,7 @@ export class InteractiveMode {
 			onTabsChanged: () => {
 				clampHomeSelectedTabIndex(this.homeSelection, this.homeRoster());
 				this.ui.requestRender();
+				this.ctlHost?.scheduleSnapshotWrite();
 			},
 			onLayoutChanged: () => this.persistOpenTabs(),
 			onTabClosed: (tabId, removedIndex) => {

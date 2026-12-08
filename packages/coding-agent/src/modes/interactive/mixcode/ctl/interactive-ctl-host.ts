@@ -81,8 +81,10 @@ export class InteractiveCtlHost {
 	private readonly createdAt: string;
 	private server: InstanceCtlServer | undefined;
 	private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
-	private writeInFlight = false;
+	private activeWrite: Promise<void> | undefined;
 	private writePending = false;
+	private snapshotGeneration = 0;
+	private flushedGeneration = 0;
 	private socketFailed = false;
 	private socketWarned = false;
 	private disposed = false;
@@ -135,9 +137,18 @@ export class InteractiveCtlHost {
 		return {
 			getActiveSurfaceId: () => adapter.getActiveSurfaceId(),
 			listTabs: () => adapter.listTabs().map(toCtlTabHandle),
-			focusSurface: (sessionId) => adapter.focusSurface(sessionId),
+			focusSurface: async (sessionId) => {
+				await adapter.focusSurface(sessionId);
+				await this.flushSnapshot();
+			},
 			injectInput: (data) => adapter.injectInput(data),
-			submitToTab: (handle, text, options) => submitCtlPrompt(adapter, resolveTab(handle), text, options),
+			submitToTab: async (handle, text, options) => {
+				try {
+					await submitCtlPrompt(adapter, resolveTab(handle), text, options);
+				} finally {
+					this.scheduleSnapshotWrite();
+				}
+			},
 			reportSubmitFailure: (handle, message) => {
 				const tab = adapter.listTabs().find((candidate) => candidate.id === handle.id);
 				if (!tab) return;
@@ -206,27 +217,50 @@ export class InteractiveCtlHost {
 		}));
 	}
 
-	private scheduleSnapshotWrite(): void {
+	/** Schedule a coalesced asynchronous `<pid>.json` snapshot write. */
+	scheduleSnapshotWrite(): void {
 		if (this.disposed) return;
-		if (this.writeInFlight) {
+		this.snapshotGeneration++;
+		if (this.activeWrite) {
 			this.writePending = true;
 			return;
 		}
-		this.writeInFlight = true;
+		this.startSnapshotWrite();
+	}
+
+	/** Commit a fresh `<pid>.json` snapshot to disk and wait until it completes. */
+	async flushSnapshot(): Promise<void> {
+		if (this.disposed) return;
+		const targetGeneration = ++this.snapshotGeneration;
+		if (this.activeWrite) {
+			this.writePending = true;
+		} else {
+			this.startSnapshotWrite();
+		}
+		while (!this.disposed && this.flushedGeneration < targetGeneration && this.activeWrite) {
+			await this.activeWrite;
+		}
+	}
+
+	private startSnapshotWrite(): void {
+		const capturingGeneration = this.snapshotGeneration;
 		const state = {
 			workdir: this.adapter.workdir,
 			activeTabId: this.adapter.getActiveSurfaceId() || HOME_TAB_ID,
 			tabs: this.buildSnapshotTabs(),
 		};
-		void writeCurrentInstanceSnapshot(this.rootStateDir, state, { createdAt: this.createdAt })
+		this.activeWrite = writeCurrentInstanceSnapshot(this.rootStateDir, state, { createdAt: this.createdAt })
+			.then(() => {
+				this.flushedGeneration = Math.max(this.flushedGeneration, capturingGeneration);
+			})
 			.catch(() => {
 				// Retry on next heartbeat; never crash the interactive TUI.
 			})
 			.finally(() => {
-				this.writeInFlight = false;
+				this.activeWrite = undefined;
 				if (this.writePending && !this.disposed) {
 					this.writePending = false;
-					this.scheduleSnapshotWrite();
+					this.startSnapshotWrite();
 				}
 			});
 	}
