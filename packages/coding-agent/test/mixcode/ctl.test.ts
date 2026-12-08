@@ -178,6 +178,17 @@ describe("ctl CLI parsing and helpers", () => {
 		expect(() => parseCtlArgs(["--from", "3", "--to", "1", "last-message"], "/repo")).toThrow(
 			/--from cannot be greater than --to/,
 		);
+
+		// --role supports user|u and assistant|a (case-insensitive) and applies only to last-message
+		expect(parseCtlArgs(["last-message", "--role", "a"], "/repo").role).toBe("assistant");
+		expect(parseCtlArgs(["last-message", "--role=A"], "/repo").role).toBe("assistant");
+		expect(parseCtlArgs(["last-message", "--role", "assistant"], "/repo").role).toBe("assistant");
+		expect(parseCtlArgs(["last-message", "--role", "u"], "/repo").role).toBe("user");
+		expect(parseCtlArgs(["last-message", "--role=user"], "/repo").role).toBe("user");
+		expect(() => parseCtlArgs(["last-message", "--role", "system"], "/repo")).toThrow(/Invalid --role/);
+		expect(() => parseCtlArgs(["last-tool", "--role", "a"], "/repo")).toThrow(/--role only applies to last-message/);
+		expect(() => parseCtlArgs(["last-assistant-message"], "/repo")).toThrow(/Unknown ctl command/);
+		expect(() => parseCtlArgs(["last-user-message"], "/repo")).toThrow(/Unknown ctl command/);
 	});
 
 	it("parses status CLI arguments", () => {
@@ -433,14 +444,18 @@ describe("instance-ctl-server end-to-end over Unix socket", () => {
 			const stat = await fs.stat(server.socketPath);
 			expect(stat.mode & 0o777).toBe(0o600);
 
-			// 1. Implied focus last-assistant-message includes IMPLIED_FOCUS_REASON
-			const lastAssistant = await requestCtl(server.socketPath, { op: "last-assistant-message" });
+			// 1. Implied focus last-message --role assistant includes IMPLIED_FOCUS_REASON
+			const lastAssistant = await requestCtl(server.socketPath, { op: "last-message", role: "assistant" });
 			expect(lastAssistant.ok).toBe(true);
 			expect(lastAssistant.text).toContain(IMPLIED_FOCUS_REASON);
 			expect(lastAssistant.text).toContain("all done");
 
-			// 2. last-user-message and last-message range
-			const lastUser = await requestCtl(server.socketPath, { op: "last-user-message", tabTitle: "Agent-01" });
+			// 2. last-message --role user and unfiltered last-message range
+			const lastUser = await requestCtl(server.socketPath, {
+				op: "last-message",
+				role: "user",
+				tabTitle: "Agent-01",
+			});
 			expect(lastUser.ok).toBe(true);
 			expect(lastUser.text).not.toContain(IMPLIED_FOCUS_REASON);
 			expect(lastUser.text).toContain("hello one");
@@ -720,7 +735,8 @@ describe("InteractiveCtlHost, submitCtlPrompt, and dumpTabSurface", () => {
 		expect(report.instances[0]?.tabs[0]?.title).toBe("Worker-01");
 
 		const ctlRes = await requestCtl(instanceCtlSocketFile(tmpDir, process.pid), {
-			op: "last-user-message",
+			op: "last-message",
+			role: "user",
 			tabTitle: "Worker-01",
 		});
 		expect(ctlRes.ok).toBe(true);
@@ -1031,14 +1047,16 @@ describe("ctl --json output", () => {
 			expect(messages[1]?.text).toBe(bigText);
 			expect(typeof messages[1]?.time).toBe("string");
 
-			// last-assistant-message & last-user-message with explicit --tab (omits implied reason)
-			const asst = await runJson(["--tab", "Agent-01", "last-assistant-message", "--json"]);
+			// last-message --role a / u with explicit --tab (omits implied reason)
+			const asst = await runJson(["--tab", "Agent-01", "last-message", "--role", "a", "--json"]);
 			expect(asst.exitCode).toBe(0);
 			expect(asst.json.reason).toBeUndefined();
+			expect(asst.json.role).toBe("assistant");
 			expect(asst.json.messages as Array<Record<string, unknown>>).toHaveLength(1);
 
-			const user = await runJson(["--tab", "Agent-01", "last-user-message", "--json"]);
+			const user = await runJson(["--tab", "Agent-01", "last-message", "--role", "u", "--json"]);
 			expect(user.exitCode).toBe(0);
+			expect(user.json.role).toBe("user");
 			expect((user.json.messages as Array<Record<string, unknown>>)[0]?.text).toBe("first question");
 
 			// last-tool --json
@@ -1166,7 +1184,7 @@ describe("ctl --json output", () => {
 
 			// Large plain-text output writes ANSI-free overflow file even when color: true
 			let overflowOut = "";
-			await runCtlCommand(["last-assistant-message"], {
+			await runCtlCommand(["last-message", "--role", "a"], {
 				cwd: workdir,
 				stateDir: tmpDir,
 				env: { MIXCODE_PID: String(process.pid) },

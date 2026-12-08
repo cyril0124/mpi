@@ -15,18 +15,10 @@ import { mixcodeRootStateDir } from "../../core/mixcode/multi-tab/mixcode-state.
 import { encodeSendKeys } from "./ctl-keys.ts";
 import { takeWorkdirFlag } from "./status.ts";
 
-const CTL_OPS = [
-	"last-message",
-	"last-assistant-message",
-	"last-user-message",
-	"last-tool",
-	"wait",
-	"dump-screen",
-	"send-keys",
-	"send-prompt",
-] as const;
+const CTL_OPS = ["last-message", "last-tool", "wait", "dump-screen", "send-keys", "send-prompt"] as const;
 
 export type CtlOp = (typeof CTL_OPS)[number];
+export type CtlMessageRole = "user" | "assistant";
 
 export interface CtlRequest {
 	op: CtlOp;
@@ -36,6 +28,8 @@ export interface CtlRequest {
 	tabTitle?: string;
 	/** When true (requires sessionId or tabTitle), switch UI focus to the target before running. */
 	focus?: boolean;
+	/** Optional role filter for `last-message` ("user" | "assistant"). */
+	role?: CtlMessageRole;
 	/** Encoded stdin chunks; each chunk is one inject() (one send-keys token). */
 	keys?: string[];
 	/** Raw prompt for send-prompt (newlines kept). */
@@ -56,7 +50,7 @@ export interface CtlRequest {
 }
 
 export interface CtlMessageItem {
-	role: "user" | "assistant";
+	role: CtlMessageRole;
 	text: string;
 	timestamp?: number;
 	time: string;
@@ -72,7 +66,7 @@ export interface CtlToolItem {
 }
 
 export type CtlResponseData =
-	| { kind: "messages"; from: number; to: number; messages: CtlMessageItem[] }
+	| { kind: "messages"; role?: CtlMessageRole; from: number; to: number; messages: CtlMessageItem[] }
 	| { kind: "tools"; from: number; to: number; tools: CtlToolItem[] }
 	| { kind: "wait"; status: string; timeout: number; timedOut: boolean }
 	| { kind: "screen"; width: number; text: string }
@@ -95,6 +89,7 @@ export interface CtlArgs {
 	tabTitle?: string;
 	focus?: boolean;
 	json?: boolean;
+	role?: CtlMessageRole;
 	op: CtlOp;
 	keys?: string[];
 	prompt?: string;
@@ -112,8 +107,6 @@ const CTL_HELP = `Usage: mpi ctl [--pid <n> | --workdir <path>] [--tab <title> |
 
 Commands:
   last-message            Print the target tab's last user/assistant text (includes time)
-  last-assistant-message  Print the target tab's last assistant text (includes time)
-  last-user-message       Print the target tab's last user text (includes time)
   last-tool               Print the target tab's last tool/bash result
   wait                    Block until the target tab is not running/thinking
   dump-screen             Print the target tab/home surface as text
@@ -130,18 +123,25 @@ Target:
   --session <id>          Target this session id without changing UI focus (home for Home)
   --focus                 Switch UI focus to the --tab / --session target before executing
   --json                  Emit structured JSON on stdout (full output, no 8KB truncation)
-  --from <n> --to <m>     last-*-message / last-tool: 1-based range from the end (both required; 1=newest)
+  --role <role>           last-message: filter role (user|u or assistant|a)
+  --from <n> --to <m>     last-message / last-tool: 1-based range from the end (both required; 1=newest)
   --timeout <sec>         wait: max seconds (default 60; 0 checks once)
   --ansi                  dump-screen: keep color/escape sequences (default strips them)
   --width <n>             dump-screen: render width (default: live TUI columns; overlay floor 100)
   --expect-response       send-prompt: ask the target to reply via mpi ctl (requires MIXCODE_TAB_TITLE)
   --literal, -l           send-keys: join tokens as literal text (no Enter/C-p mapping)
 
-Output larger than 8192 bytes for last-message, last-assistant-message, last-user-message, last-tool, and
-dump-screen is truncated to 4096 bytes (tail) on stdout in text mode; the full text is written to
-/tmp/mpi-ctl-<pid>-<command>-<ms>.txt (mode 0600). Notice:
-[Full output: <path>. Truncated: showing last N lines (4.0KB tail limit)]
+Output larger than 8192 bytes for last-message, last-tool, and dump-screen is truncated to 4096 bytes (tail)
+on stdout in text mode; the full text is written to /tmp/mpi-ctl-<pid>-<command>-<ms>.txt (mode 0600).
+Notice: [Full output: <path>. Truncated: showing last N lines (4.0KB tail limit)]
 `;
+
+function parseCtlRole(raw: string): CtlMessageRole {
+	const normalized = raw.trim().toLowerCase();
+	if (normalized === "u" || normalized === "user") return "user";
+	if (normalized === "a" || normalized === "assistant") return "assistant";
+	throw new Error(`Invalid --role: ${raw} (expected user|u or assistant|a)`);
+}
 
 export function isCtlCliArgs(args: string[]): boolean {
 	return args[0] === "ctl";
@@ -155,6 +155,7 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 	let tabTitle: string | undefined;
 	let focus = false;
 	let json = false;
+	let role: CtlMessageRole | undefined;
 	let literal = false;
 	let from: number | undefined;
 	let to: number | undefined;
@@ -165,7 +166,7 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 	const rest: string[] = [];
 	for (let index = 0; index < args.length; index++) {
 		const arg = args[index];
-		if (arg === "--help" || arg === "-h") return { op: "last-assistant-message", help: true };
+		if (arg === "--help" || arg === "-h") return { op: "last-message", help: true };
 		if (arg === "--pid") {
 			const value = args[++index];
 			if (!value) throw new Error("--pid requires a number");
@@ -217,6 +218,12 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 		}
 		if (arg === "--json") {
 			json = true;
+			continue;
+		}
+		if (arg === "--role" || arg?.startsWith("--role=")) {
+			const value = arg === "--role" ? args[++index] : arg.slice("--role=".length);
+			if (!value) throw new Error("--role requires a value (user|u or assistant|a)");
+			role = parseCtlRole(value);
 			continue;
 		}
 		if (arg === "--literal" || arg === "-l") {
@@ -277,11 +284,14 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 	const op = rest[0];
 	if (!op || !CTL_OPS.includes(op as CtlOp)) {
 		throw new Error(
-			`Unknown ctl command: ${op ?? "(missing)"}. Use last-message, last-assistant-message, last-user-message, last-tool, wait, dump-screen, send-keys, or send-prompt.`,
+			`Unknown ctl command: ${op ?? "(missing)"}. Use last-message, last-tool, wait, dump-screen, send-keys, or send-prompt.`,
 		);
 	}
 	if (op !== "send-keys" && op !== "send-prompt" && rest.length > 1) {
 		throw new Error(`Unexpected argument: ${rest[1]}`);
+	}
+	if (role !== undefined && op !== "last-message") {
+		throw new Error("--role only applies to last-message");
 	}
 	if ((from === undefined) !== (to === undefined)) {
 		throw new Error("--from and --to must be used together");
@@ -289,12 +299,9 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 	if (from !== undefined && to !== undefined && from > to) {
 		throw new Error("--from cannot be greater than --to");
 	}
-	const messageOp =
-		op === "last-message" || op === "last-assistant-message" || op === "last-user-message" || op === "last-tool";
+	const messageOp = op === "last-message" || op === "last-tool";
 	if ((from !== undefined || to !== undefined) && !messageOp) {
-		throw new Error(
-			"--from/--to only apply to last-message, last-assistant-message, last-user-message, and last-tool",
-		);
+		throw new Error("--from/--to only apply to last-message and last-tool");
 	}
 	if (timeout !== undefined && op !== "wait") {
 		throw new Error("--timeout only applies to wait");
@@ -324,6 +331,7 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 		tabTitle,
 		focus: focus || undefined,
 		json: json || undefined,
+		role,
 		op: op as CtlOp,
 		keys,
 		prompt,
@@ -525,6 +533,7 @@ export function formatCtlJsonResponse(
 	if (response.data) {
 		switch (response.data.kind) {
 			case "messages":
+				if (response.data.role !== undefined) payload.role = response.data.role;
 				payload.from = response.data.from;
 				payload.to = response.data.to;
 				payload.messages = response.data.messages;
@@ -742,6 +751,7 @@ export async function runCtlCommand(rawArgs: string[], options: RunCtlCommandOpt
 			sessionId: parsed.sessionId,
 			tabTitle: parsed.tabTitle,
 			focus: parsed.focus,
+			role: parsed.role,
 			keys: parsed.keys,
 			prompt,
 			fromTabTitle,

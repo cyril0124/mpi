@@ -479,17 +479,12 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 			return { ok: true, ...resolvedMeta, text: wrap(""), data: { kind: "ack" } };
 		}
 
-		if (
-			request.op === "last-message" ||
-			request.op === "last-assistant-message" ||
-			request.op === "last-user-message"
-		) {
-			const role =
-				request.op === "last-assistant-message"
-					? "assistant"
-					: request.op === "last-user-message"
-						? "user"
-						: undefined;
+		if (request.op === "last-message") {
+			// Validate role at the wire trust boundary before using it.
+			const role = request.role;
+			if (role !== undefined && role !== "user" && role !== "assistant") {
+				throw new Error(`Invalid role: ${String(role)}`);
+			}
 			if (sessionId === HOME_TAB_ID) {
 				return {
 					ok: false,
@@ -527,7 +522,7 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 				ok: true,
 				...resolvedMeta,
 				text: wrap(body === "" ? "" : `${body}\n`, { messages }),
-				data: { kind: "messages", from, to, messages: items },
+				data: { kind: "messages", ...(role ? { role } : {}), from, to, messages: items },
 			};
 		}
 
