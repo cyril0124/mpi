@@ -327,21 +327,25 @@ export class ForkCommands {
 		if (!remaining.trim() || remaining === text) this.host.composer.setText(draft);
 	}
 
-	/** Preserve the queued round's existing draft restoration after a successful dispatch. */
+	/** Run a submission through the mounted composer while preserving its existing draft. */
 	async runQueued(text: string): Promise<void> {
 		// The round mounts the tab that queued it, so the composer holds that tab's own draft here.
 		const draft = this.host.composer.editor.getText();
 		const draftOwner = this.mountedComposerOwner();
-		await this.host.composer.submit(text);
-		if (!draft.trim()) return;
-		// A command that opens or focuses another tab moves the composer with it, so the draft goes
-		// back to the tab it was typed in instead of into the tab the command showed.
-		if (draftOwner && draftOwner !== this.mountedComposerOwner()) {
-			if (draftOwner !== HOME_TAB_ID) this.host.routing.manager?.setDraft(draftOwner, draft);
-			return;
+		try {
+			await this.host.composer.submit(text);
+		} finally {
+			if (draft.trim()) {
+				// A command that opens or focuses another tab moves the composer with it, so the draft goes
+				// back to the tab it was typed in instead of into the tab the command showed.
+				if (draftOwner && draftOwner !== this.mountedComposerOwner()) {
+					if (draftOwner !== HOME_TAB_ID) this.host.routing.manager?.setDraft(draftOwner, draft);
+				} else {
+					const remaining = this.host.composer.editor.getText();
+					if (!remaining.trim() || remaining === text) this.host.composer.setText(draft);
+				}
+			}
 		}
-		const remaining = this.host.composer.editor.getText();
-		if (!remaining.trim() || remaining === text) this.host.composer.setText(draft);
 	}
 
 	/**

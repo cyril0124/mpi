@@ -10983,7 +10983,10 @@ export class InteractiveMode {
 			},
 			injectInput: (data) => this.ui.injectInput(data),
 			ensureSessionBound: (tab) => this.ensureSessionBoundForSubmit(tab),
-			submitFocused: (text) => this.defaultEditor.onSubmit?.(text),
+			submitFocused: async (text) => {
+				await InteractiveMode.commandsFor(this).runQueued(text);
+				this.ui.requestRender();
+			},
 			newBackgroundTab: (title) => this.handleNewTab(title, false),
 			queueCompactionSteer: (tab, text) => this.queueCompactionMessage(text, "steer", tab),
 			recordPromptHistory: (tab, text) => this.recordPromptHistory(text, tab),

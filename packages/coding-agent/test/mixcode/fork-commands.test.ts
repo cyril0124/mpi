@@ -208,4 +208,13 @@ describe("fork command workflows", () => {
 		// A queued /editor that empties the draft still restores it.
 		expect(editor.getText()).toBe("draft [paste]");
 	});
+
+	it("restores draft in runQueued when a command throws after clearing the composer", async () => {
+		const { commands, editor, host } = commandHost();
+		host.actions.batch = async () => {
+			throw new Error("boom");
+		};
+		await expect(commands.runQueued("/batch fail")).rejects.toThrow("boom");
+		expect(editor.getText()).toBe("draft [paste]");
+	});
 });
