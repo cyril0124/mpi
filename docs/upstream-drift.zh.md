@@ -118,10 +118,12 @@
 以下每一个都是潜在冲突点，因此改动要压缩到"调用 `mixcode/` 代码的接线"这一层：
 
 - `packages/coding-agent/src/modes/interactive/interactive-mode.ts`：fork 自有 `TabController`、
-  `ExtensionUiController`、`ForkCommands`、`TurnController` 与 `TabUiHandover` 的接线。
+  `ExtensionUiController`、`ForkCommands`、`TurnController`、`TabUiHandover` 与
+  `TabExtensionLoader` 的接线。
   命令识别与被命令挤走的草稿归属 `ForkCommands`；撤回用的 run markers 与失败/settle
   反应位于 `TurnController`，在明确的事件位置调用。`TabUiHandover` 持有对话区缓存与预热、
-  串行切换、绑定去重及延迟资源挂载。Home/对话区渲染、会话扩展绑定与核心状态渲染保留
+  串行切换、绑定去重及延迟资源挂载。`TabExtensionLoader` 持有标签页级临时扩展加载、回合
+  边界排队与失败回滚。Home/对话区渲染、会话扩展绑定与核心状态渲染保留
   宿主接线。`ExtensionUiController` 持有每标签页的对话框、chrome、widget、自定义编辑器、
   输入订阅与进程级 waiting-for-input 计数。`--batch` 的启动接线（`initialBatch`，以及脚本无法加载时
   终止整条命令并恢复终端的收尾），以及 `mpi status` / `mpi ctl` 所需的 `InteractiveCtlHost` 与
@@ -137,6 +139,9 @@
 - `packages/coding-agent/src/modes/interactive/components/extension-selector.ts`：`keyShortcuts` 选项，以及扩展选择器上的 `y`/`n` 快捷键分支
 - `packages/coding-agent/src/core/keybindings.ts`
 - `packages/coding-agent/src/core/slash-commands.ts`
+- `packages/coding-agent/src/core/resource-loader.ts`：在 `ResourceLoader` / `DefaultResourceLoader`
+  增加 `addExtensionPaths` 与 `removeExtensionPaths`，供标签页级临时本地扩展重载及失败回滚使用，
+  不修改 `settings.json`
 - `packages/coding-agent/src/core/extensions/runner.ts` 为 MixCode 的命令面板和退出快捷键保留绑定。
 - `packages/coding-agent/src/modes/interactive/chat-viewport.ts`
 - `packages/coding-agent/src/main.ts`：在覆写 `MIXCODE_PID` 之前分发 `status`/`ctl` 子命令、`MIXCODE` 宿主标记、`MIXCODE_PID` 里的宿主进程 pid、每标签 `EventBus` 的登记，以及以 `initialBatch` 或以 dry-run 计划到达交互模式的 `--batch` 调用

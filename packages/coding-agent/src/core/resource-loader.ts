@@ -191,6 +191,10 @@ export interface ResourceLoader {
 	getAppendSystemPrompt(): string[];
 	getAppendSystemPromptSources(): Array<{ path: string }>;
 	extendResources(paths: ResourceExtensionPaths): void;
+	/** Append temporary local extension paths for subsequent reloads without mutating settings. */
+	addExtensionPaths?(paths: readonly string[]): string[];
+	/** Remove previously added temporary extension paths (used to roll back failed loads). */
+	removeExtensionPaths?(paths: readonly string[]): void;
 	reload(options?: ResourceLoaderReloadOptions): Promise<void>;
 }
 
@@ -480,6 +484,27 @@ export class DefaultResourceLoader implements ResourceLoader {
 
 	getAgentsFiles(): { agentsFiles: Array<{ path: string; content: string }> } {
 		return { agentsFiles: this.agentsFiles };
+	}
+
+	addExtensionPaths(paths: readonly string[]): string[] {
+		const existing = new Set(this.additionalExtensionPaths.map((entry) => resolvePath(entry, this.cwd)));
+		const added: string[] = [];
+		for (const raw of paths) {
+			const normalized = resolvePath(raw, this.cwd);
+			if (existing.has(normalized)) continue;
+			existing.add(normalized);
+			this.additionalExtensionPaths.push(normalized);
+			added.push(normalized);
+		}
+		return added;
+	}
+
+	removeExtensionPaths(paths: readonly string[]): void {
+		if (paths.length === 0) return;
+		const toRemove = new Set(paths.map((entry) => resolvePath(entry, this.cwd)));
+		this.additionalExtensionPaths = this.additionalExtensionPaths.filter(
+			(entry) => !toRemove.has(resolvePath(entry, this.cwd)),
+		);
 	}
 
 	getSystemPrompt(): string | undefined {

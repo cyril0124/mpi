@@ -63,6 +63,7 @@ export interface ForkCommandHost {
 		widgets(args: string): void;
 		reset(): Promise<void>;
 		resumeTrash(): void;
+		loadExtension(args: string): Promise<void>;
 		error(message: string): void;
 		warning(message: string): void;
 		status(message: string): void;
@@ -190,6 +191,11 @@ export class ForkCommands {
 			const target = text.slice("/workdir".length).trim();
 			this.consumeCommandText();
 			return handled(this.host.actions.workdir(target));
+		}
+		if (text === "/load-extension" || text.startsWith("/load-extension ")) {
+			const args = text.startsWith("/load-extension ") ? text.slice("/load-extension ".length).trim() : "";
+			this.consumeCommandText();
+			return handled(this.host.actions.loadExtension(args));
 		}
 		if (text === "/new-session" || text.startsWith("/new-session ")) {
 			const parsed = parseNewSessionArgs(text.startsWith("/new-session ") ? text.slice("/new-session ".length) : "");

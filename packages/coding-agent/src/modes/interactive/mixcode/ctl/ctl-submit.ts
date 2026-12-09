@@ -1,8 +1,11 @@
+import * as path from "node:path";
 import { isValidThinkingLevel } from "../../../../cli/args.ts";
+import type { CtlLoadExtensionResult } from "../../../../cli/mixcode/ctl.ts";
 import { applyContextLimitToSession, parseContextLimitValue } from "../../../../core/mixcode/context-limit.ts";
 import type { AgentTab } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { findExactModelReferenceMatch } from "../../../../core/model-resolver.ts";
 import { runInTabConsole } from "../interactive-helpers.ts";
+import { parseLoadExtensionArgs } from "./ctl-load-extension.ts";
 
 export interface CtlSubmitAdapter {
 	ensureSessionBound(tab: AgentTab): Promise<void>;
@@ -10,6 +13,12 @@ export interface CtlSubmitAdapter {
 	submitFocused(text: string): void | Promise<void>;
 	/** Open a new tab without stealing UI focus. */
 	newBackgroundTab(title?: string): Promise<void>;
+	/** Load local extension paths into a tab (or queue until idle when busy). */
+	loadExtensions?(
+		tab: AgentTab,
+		paths: readonly string[],
+		options?: { baseCwd?: string; continuePrompt?: string },
+	): Promise<CtlLoadExtensionResult>;
 	/** Queue a steer message while the target tab is compacting. */
 	queueCompactionSteer(tab: AgentTab, text: string): void;
 	/** Record submitted prompt into per-tab prompt history. */
@@ -88,6 +97,26 @@ async function runBackgroundSlashCommand(adapter: CtlSubmitAdapter, tab: AgentTa
 			if (parsed === undefined) throw new Error(`Invalid context limit: ${rawArgs}`);
 			const toast = applyContextLimitToSession(tab, parsed, session);
 			adapter.showTabToast(tab, "info", toast.message);
+			adapter.requestRender();
+			return true;
+		}
+		case "load-extension": {
+			const paths = parseLoadExtensionArgs(rawArgs);
+			if (paths.length === 0) {
+				throw new Error("Usage: /load-extension <path...>");
+			}
+			if (!adapter.loadExtensions) {
+				throw new Error("load-extension is not supported by this host");
+			}
+			const result = await adapter.loadExtensions(tab, paths, {
+				baseCwd: session.sessionManager.getCwd(),
+			});
+			const names = result.paths.map((item) => path.basename(item)).join(", ");
+			adapter.showTabToast(
+				tab,
+				"info",
+				result.queued ? `Queued extension (after turn): ${names}` : `Loaded extension: ${names}`,
+			);
 			adapter.requestRender();
 			return true;
 		}

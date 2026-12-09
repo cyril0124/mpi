@@ -13,9 +13,30 @@ import {
 } from "../../core/mixcode/ctl/instance-registry.ts";
 import { mixcodeRootStateDir } from "../../core/mixcode/multi-tab/mixcode-state.ts";
 import { encodeSendKeys } from "./ctl-keys.ts";
-import { takeWorkdirFlag } from "./status.ts";
+import { expandTilde, takeWorkdirFlag } from "./status.ts";
 
-const CTL_OPS = ["last-message", "last-tool", "wait", "dump-screen", "send-keys", "send-prompt"] as const;
+const CTL_OPS = [
+	"last-message",
+	"last-tool",
+	"wait",
+	"dump-screen",
+	"send-keys",
+	"send-prompt",
+	"load-extension",
+] as const;
+const REMOTE_EXTENSION_SOURCE_PATTERN = /^(?:npm:|git:|https?:\/\/|ssh:\/\/)/i;
+
+/** Validate and resolve one local extension path against `baseWorkdir`, rejecting remote specs. */
+export function normalizeLocalExtensionPath(rawPath: string, baseWorkdir: string): string {
+	const trimmed = rawPath.trim();
+	if (!trimmed) {
+		throw new Error("load-extension requires non-empty local paths");
+	}
+	if (REMOTE_EXTENSION_SOURCE_PATTERN.test(trimmed)) {
+		throw new Error(`load-extension only accepts local file or directory paths: ${trimmed}`);
+	}
+	return path.resolve(baseWorkdir, expandTilde(trimmed));
+}
 
 export type CtlOp = (typeof CTL_OPS)[number];
 export type CtlMessageRole = "user" | "assistant";
@@ -47,6 +68,10 @@ export interface CtlRequest {
 	timeout?: number;
 	/** dump-screen: render width; overlay still uses a 100-col floor when omitted. */
 	width?: number;
+	/** load-extension: local file or directory paths to add to the target tab and reload. */
+	extensionPaths?: string[];
+	/** load-extension: optional prompt submitted automatically after the reload completes. */
+	continuePrompt?: string;
 }
 
 export interface CtlMessageItem {
@@ -65,11 +90,19 @@ export interface CtlToolItem {
 	time: string;
 }
 
+export interface CtlLoadExtensionResult {
+	status: "loaded" | "queued";
+	paths: string[];
+	queued: boolean;
+	continued: boolean;
+}
+
 export type CtlResponseData =
 	| { kind: "messages"; role: CtlMessageRole; from: number; to: number; messages: CtlMessageItem[] }
 	| { kind: "tools"; from: number; to: number; tools: CtlToolItem[] }
 	| { kind: "wait"; status: string; timeout: number; timedOut: boolean }
 	| { kind: "screen"; width: number; text: string }
+	| ({ kind: "load-extension" } & CtlLoadExtensionResult)
 	| { kind: "ack" };
 
 export interface CtlResponse {
@@ -100,6 +133,8 @@ export interface CtlArgs {
 	ansi?: boolean;
 	width?: number;
 	expectResponse?: boolean;
+	extensionPaths?: string[];
+	continuePrompt?: string;
 	help?: boolean;
 }
 
@@ -112,6 +147,7 @@ Commands:
   dump-screen               Print the target tab/home surface as text
   send-keys [-l] [key...]   Inject tmux-style keys into the TUI or target tab
   send-prompt [text...]     Submit text to the target tab; no text reads stdin (heredoc/pipe)
+  load-extension <path...>  Load local extension path(s) into the target tab (queues if busy)
 
 Target:
   --pid <n>               Control this live instance (mutually exclusive with --workdir)
@@ -129,6 +165,7 @@ Target:
   --ansi                  dump-screen: keep color/escape sequences (default strips them)
   --width <n>             dump-screen: render width (default: live TUI columns; overlay floor 100)
   --expect-response       send-prompt: ask the target to reply via mpi ctl (requires MIXCODE_TAB_TITLE)
+  --continue <prompt>     load-extension: submit prompt automatically after the tab reloads
   --literal, -l           send-keys: join tokens as literal text (no Enter/C-p mapping)
 
 Output larger than 8192 bytes for last-message, last-tool, and dump-screen is truncated to 4096 bytes (tail)
@@ -163,6 +200,7 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 	let ansi = false;
 	let width: number | undefined;
 	let expectResponse = false;
+	let continuePrompt: string | undefined;
 	const rest: string[] = [];
 	for (let index = 0; index < args.length; index++) {
 		const arg = args[index];
@@ -238,6 +276,12 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 			expectResponse = true;
 			continue;
 		}
+		if (arg === "--continue" || arg?.startsWith("--continue=")) {
+			const value = arg === "--continue" ? args[++index] : arg.slice("--continue=".length);
+			if (!value || !value.trim()) throw new Error("--continue requires a non-empty prompt");
+			continuePrompt = value;
+			continue;
+		}
 		if (arg === "--width" || arg?.startsWith("--width=")) {
 			const value = arg === "--width" ? args[++index] : arg.slice("--width=".length);
 			if (!value) throw new Error("--width requires a positive integer");
@@ -284,10 +328,10 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 	const op = rest[0];
 	if (!op || !CTL_OPS.includes(op as CtlOp)) {
 		throw new Error(
-			`Unknown ctl command: ${op ?? "(missing)"}. Use last-message, last-tool, wait, dump-screen, send-keys, or send-prompt.`,
+			`Unknown ctl command: ${op ?? "(missing)"}. Use last-message, last-tool, wait, dump-screen, send-keys, send-prompt, or load-extension.`,
 		);
 	}
-	if (op !== "send-keys" && op !== "send-prompt" && rest.length > 1) {
+	if (op !== "send-keys" && op !== "send-prompt" && op !== "load-extension" && rest.length > 1) {
 		throw new Error(`Unexpected argument: ${rest[1]}`);
 	}
 	if (role !== undefined && op !== "last-message") {
@@ -321,12 +365,23 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 	if (expectResponse && op !== "send-prompt") {
 		throw new Error("--expect-response only applies to send-prompt");
 	}
+	if (continuePrompt !== undefined && op !== "load-extension") {
+		throw new Error("--continue only applies to load-extension");
+	}
 	if (op === "wait" && timeout === undefined) timeout = 60;
 	const keys = op === "send-keys" ? rest.slice(1).map((token) => encodeSendKeys([token], { literal })) : undefined;
 	const promptArgs = op === "send-prompt" ? rest.slice(1) : [];
 	const promptFromStdin =
 		op === "send-prompt" && (promptArgs.length === 0 || (promptArgs.length === 1 && promptArgs[0] === "-"));
 	const prompt = op === "send-prompt" && !promptFromStdin ? promptArgs.join(" ") : undefined;
+	let extensionPaths: string[] | undefined;
+	if (op === "load-extension") {
+		const rawPaths = rest.slice(1);
+		if (rawPaths.length === 0) {
+			throw new Error("load-extension requires at least one local extension path");
+		}
+		extensionPaths = rawPaths.map((raw) => normalizeLocalExtensionPath(raw, baseWorkdir));
+	}
 	return {
 		pid,
 		workdir,
@@ -345,6 +400,8 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 		ansi,
 		width,
 		expectResponse: expectResponse || undefined,
+		extensionPaths,
+		continuePrompt,
 	};
 }
 
@@ -399,12 +456,16 @@ export async function selectCtlInstance(
 }
 
 const CTL_CLIENT_IDLE_TIMEOUT_MS = 10_000;
+const CTL_CLIENT_RELOAD_TIMEOUT_MS = 30_000;
 const CTL_CLIENT_WAIT_SLACK_SEC = 5;
 
-/** Client socket deadline. `wait` must outlive `--timeout`; other ops stay at 10s. */
+/** Client socket deadline. `wait` outlives `--timeout`, `load-extension` allows reload time, other ops stay at 10s. */
 export function ctlClientTimeoutMs(request: Pick<CtlRequest, "op" | "timeout">): number {
 	if (request.op === "wait") {
 		return ((request.timeout ?? 60) + CTL_CLIENT_WAIT_SLACK_SEC) * 1000;
+	}
+	if (request.op === "load-extension") {
+		return CTL_CLIENT_RELOAD_TIMEOUT_MS;
 	}
 	return CTL_CLIENT_IDLE_TIMEOUT_MS;
 }
@@ -441,7 +502,7 @@ const CTL_STDOUT_LIMIT_BYTES = 8192;
 const CTL_STDOUT_PREVIEW_BYTES = 4096;
 
 export function shouldTruncateCtlOutput(op: CtlOp): boolean {
-	return op !== "send-keys" && op !== "send-prompt" && op !== "wait";
+	return op !== "send-keys" && op !== "send-prompt" && op !== "wait" && op !== "load-extension";
 }
 
 export function normalizeCtlStdout(text: string, ansi = false): string {
@@ -554,6 +615,12 @@ export function formatCtlJsonResponse(
 			case "screen":
 				payload.width = response.data.width;
 				payload.text = normalizeCtlStdout(response.data.text, context.ansi === true);
+				break;
+			case "load-extension":
+				payload.status = response.data.status;
+				payload.paths = response.data.paths;
+				payload.queued = response.data.queued;
+				payload.continued = response.data.continued;
 				break;
 			case "ack":
 				break;
@@ -691,6 +758,15 @@ export function formatCtlPrettyText(
 						: "OK";
 			return `${badge} ${data.status} ${c ? c.dim(`(timeout ${data.timeout}s)`) : `(timeout ${data.timeout}s)`} ${c ? c.dim("·") : "·"} ${target}`;
 		}
+		case "load-extension": {
+			const badgeText = data.queued ? "QUEUED" : "OK";
+			const badge = c ? (data.queued ? c.yellow.bold(badgeText) : c.green.bold(badgeText)) : badgeText;
+			const arrow = c ? c.dim("->") : "->";
+			const detail = data.queued ? "after turn" : "loaded";
+			const names = data.paths.map((item) => path.basename(item)).join(", ");
+			const suffix = data.continued ? (c ? ` ${c.dim("· continue")}` : " · continue") : "";
+			return `${badge} load-extension (${detail}: ${names}) ${arrow} ${formatTargetHeader(response, { c })}${suffix}`;
+		}
 		case "ack": {
 			const badge = c ? c.green.bold("OK") : "OK";
 			const arrow = c ? c.dim("->") : "->";
@@ -764,6 +840,8 @@ export async function runCtlCommand(rawArgs: string[], options: RunCtlCommandOpt
 			to: parsed.to,
 			timeout: parsed.timeout,
 			width: parsed.width,
+			extensionPaths: parsed.extensionPaths,
+			continuePrompt: parsed.continuePrompt,
 		});
 		if (parsed.json) {
 			writeStdout(`${formatCtlJsonResponse(response, { op: parsed.op, pid: instance.pid, ansi: parsed.ansi })}\n`);

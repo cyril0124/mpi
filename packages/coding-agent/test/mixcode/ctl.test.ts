@@ -15,6 +15,7 @@ import {
 	resolveSendPromptText,
 	runCtlCommand,
 	selectCtlInstance,
+	shouldTruncateCtlOutput,
 	truncateCtlStdout,
 } from "../../src/cli/mixcode/ctl.ts";
 import { parseStatusArgs } from "../../src/cli/mixcode/status.ts";
@@ -41,7 +42,13 @@ import {
 } from "../../src/core/mixcode/ctl/tab-env.ts";
 import { HOME_TAB_ID } from "../../src/core/mixcode/home/home-state.ts";
 import type { AgentTab } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
+import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { dumpTabSurface } from "../../src/modes/interactive/mixcode/ctl/ctl-dump.ts";
+import {
+	parseLoadExtensionArgs,
+	resolveLocalExtensionPaths,
+	TabExtensionLoader,
+} from "../../src/modes/interactive/mixcode/ctl/ctl-load-extension.ts";
 import { submitCtlPrompt } from "../../src/modes/interactive/mixcode/ctl/ctl-submit.ts";
 import { InteractiveCtlHost } from "../../src/modes/interactive/mixcode/ctl/interactive-ctl-host.ts";
 import { TabUiHandover } from "../../src/modes/interactive/mixcode/multi-tab/tab-ui-handover.ts";
@@ -1347,5 +1354,279 @@ describe("ctl --json output", () => {
 		} finally {
 			server.dispose();
 		}
+	});
+});
+
+describe("dynamic per-tab extension loading (mpi ctl load-extension & TabExtensionLoader)", () => {
+	let tmpDir: string;
+
+	beforeEach(async () => {
+		tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-ctl-load-ext-"));
+	});
+
+	afterEach(async () => {
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	});
+
+	it("parses load-extension CLI args, enforces local paths, and formats JSON/pretty output", () => {
+		const parsed = parseCtlArgs(
+			["--tab", "Worker-01", "load-extension", "./a.ts", "./b-dir", "--continue", "resume work", "--json"],
+			tmpDir,
+		);
+		expect(parsed.op).toBe("load-extension");
+		expect(parsed.extensionPaths).toEqual([path.join(tmpDir, "a.ts"), path.join(tmpDir, "b-dir")]);
+		expect(parsed.continuePrompt).toBe("resume work");
+		expect(parsed.json).toBe(true);
+		expect(ctlClientTimeoutMs({ op: "load-extension" })).toBe(30_000);
+		expect(shouldTruncateCtlOutput("load-extension")).toBe(false);
+
+		expect(() => parseCtlArgs(["load-extension"], tmpDir)).toThrow(/at least one local extension path/);
+		expect(() => parseCtlArgs(["load-extension", "npm:some-pkg"], tmpDir)).toThrow(/local file or directory/);
+		expect(() => parseCtlArgs(["wait", "--continue", "hi"], tmpDir)).toThrow(/--continue only applies/);
+		expect(() => parseCtlArgs(["load-extension", "./a.ts", "--continue", "   "], tmpDir)).toThrow(/non-empty/);
+
+		expect(parseLoadExtensionArgs("./one.ts \"dir with spaces/two.ts\" 'three.ts'")).toEqual([
+			"./one.ts",
+			"dir with spaces/two.ts",
+			"three.ts",
+		]);
+		expect(() => parseLoadExtensionArgs('"unterminated')).toThrow(/Unterminated quote/);
+
+		const loadedJson = JSON.parse(
+			formatCtlJsonResponse(
+				{
+					ok: true,
+					tab: "Worker-01",
+					session: "sess-1",
+					data: {
+						kind: "load-extension",
+						status: "loaded",
+						paths: ["/tmp/demo.ts"],
+						queued: false,
+						continued: true,
+					},
+				},
+				{ op: "load-extension", pid: 42 },
+			),
+		);
+		expect(loadedJson).toEqual({
+			ok: true,
+			op: "load-extension",
+			pid: 42,
+			tab: "Worker-01",
+			session: "sess-1",
+			status: "loaded",
+			paths: ["/tmp/demo.ts"],
+			queued: false,
+			continued: true,
+		});
+
+		expect(
+			formatCtlPrettyText(
+				{
+					ok: true,
+					tab: "Worker-01",
+					session: "sess-1",
+					data: {
+						kind: "load-extension",
+						status: "queued",
+						paths: ["/tmp/demo.ts"],
+						queued: true,
+						continued: true,
+					},
+				},
+				{ op: "load-extension", color: false },
+			),
+		).toBe("QUEUED load-extension (after turn: demo.ts) -> Worker-01 (sess-1) · continue");
+	});
+
+	it("adds and rolls back temporary local extension paths on DefaultResourceLoader without modifying settings", async () => {
+		const agentDir = path.join(tmpDir, "agent");
+		const workdir = path.join(tmpDir, "work");
+		await fs.mkdir(agentDir, { recursive: true });
+		await fs.mkdir(workdir, { recursive: true });
+		const extPath = path.join(tmpDir, "dyn-ext.ts");
+		await fs.writeFile(
+			extPath,
+			`export default function (pi) { pi.registerCommand("dyn-ping", { description: "ping", handler: async () => {} }); }\n`,
+			"utf-8",
+		);
+
+		const loader = new DefaultResourceLoader({
+			cwd: workdir,
+			agentDir,
+			noExtensions: true,
+			noSkills: true,
+			noPromptTemplates: true,
+			noThemes: true,
+		});
+		await loader.reload();
+		expect(loader.getExtensions().extensions.some((ext) => ext.resolvedPath === extPath)).toBe(false);
+
+		const added = loader.addExtensionPaths([extPath, extPath]);
+		expect(added).toEqual([extPath]);
+		await loader.reload();
+		expect(loader.getExtensions().errors).toEqual([]);
+		expect(loader.getExtensions().extensions.some((ext) => ext.resolvedPath === extPath)).toBe(true);
+
+		loader.removeExtensionPaths(added);
+		await loader.reload();
+		expect(loader.getExtensions().extensions.some((ext) => ext.resolvedPath === extPath)).toBe(false);
+		await expect(fs.access(path.join(agentDir, "settings.json"))).rejects.toThrow();
+	});
+
+	it("reloads idle tabs, preserves mounted drafts, rolls back broken extensions, and queues busy tabs until settle", async () => {
+		const goodExt = path.join(tmpDir, "good-ext.ts");
+		const badExt = path.join(tmpDir, "bad-ext.ts");
+		await fs.writeFile(goodExt, "export default function () {}\n", "utf-8");
+		await fs.writeFile(badExt, "export default ((\n", "utf-8");
+
+		await expect(resolveLocalExtensionPaths(["npm:foo"], tmpDir)).rejects.toThrow(/local file or directory/);
+		await expect(resolveLocalExtensionPaths([path.join(tmpDir, "missing.ts")], tmpDir)).rejects.toThrow(/not found/);
+
+		const extraPaths = new Set<string>();
+		let reloadCount = 0;
+		let streaming = false;
+		let mounted = true;
+		let editorText = "unsent user draft";
+		const events: string[] = [];
+		const prompted: string[] = [];
+		const toasts: Array<{ type: string; message: string }> = [];
+
+		const fakeResourceLoader = {
+			addExtensionPaths: (paths: readonly string[]) => {
+				const added: string[] = [];
+				for (const item of paths) {
+					if (!extraPaths.has(item)) {
+						extraPaths.add(item);
+						added.push(item);
+					}
+				}
+				return added;
+			},
+			removeExtensionPaths: (paths: readonly string[]) => {
+				for (const item of paths) extraPaths.delete(item);
+			},
+			getExtensions: () => ({
+				extensions: [],
+				errors: extraPaths.has(badExt) ? [{ path: badExt, error: "SyntaxError: unexpected token" }] : [],
+				runtime: {} as never,
+			}),
+		};
+
+		const fakeTab = {
+			id: "tab-1",
+			title: "Worker-01",
+			status: "idle",
+			loading: false,
+			unread: false,
+			draftInput: "",
+			runtime: {
+				cwd: tmpDir,
+				session: {
+					sessionId: "sess-1",
+					get isStreaming() {
+						return streaming;
+					},
+					isCompacting: false,
+					resourceLoader: fakeResourceLoader,
+					sessionManager: { getCwd: () => tmpDir, getBranch: () => [] },
+					reload: async () => {
+						reloadCount++;
+						events.push(`reload:${[...extraPaths].map((p) => path.basename(p)).join(",")}`);
+						if (mounted) editorText = "";
+					},
+					prompt: async (text: string) => {
+						prompted.push(text);
+					},
+				},
+			},
+		} as unknown as AgentTab;
+
+		const loader = new TabExtensionLoader({
+			findTabById: (id) => (id === fakeTab.id ? fakeTab : undefined),
+			isMountedTab: (id) => mounted && id === fakeTab.id,
+			ensureSessionBound: async () => {},
+			getMountedEditorText: () => editorText,
+			setMountedEditorText: (text) => {
+				editorText = text;
+			},
+			resetTabExtensionUi: (id) => events.push(`reset:${id}`),
+			onMountedTabReloaded: (tab) => events.push(`mounted:${tab.id}`),
+			onBackgroundTabReloaded: (tab) => events.push(`bg:${tab.id}`),
+			showTabToast: (_tab, type, message) => toasts.push({ type, message }),
+			onSnapshotChanged: () => events.push("snapshot"),
+			requestRender: () => {},
+		});
+
+		// Idle mounted tab reloads immediately and preserves unsent editor draft.
+		const res1 = await loader.load(fakeTab, [goodExt]);
+		expect(res1).toEqual({ status: "loaded", paths: [goodExt], queued: false, continued: false });
+		expect(editorText).toBe("unsent user draft");
+		expect(events).toContain("mounted:tab-1");
+		expect(reloadCount).toBe(1);
+
+		// Broken extension rolls back the added path and leaves the tab intact.
+		await expect(loader.load(fakeTab, [badExt])).rejects.toThrow(/Failed to load extension/);
+		expect(extraPaths.has(badExt)).toBe(false);
+		expect(extraPaths.has(goodExt)).toBe(true);
+		expect(editorText).toBe("unsent user draft");
+
+		// Busy background tab queues reload and continue prompt until turn end without stealing focus.
+		mounted = false;
+		streaming = true;
+		const secondExt = path.join(tmpDir, "second-ext.ts");
+		await fs.writeFile(secondExt, "export default function () {}\n", "utf-8");
+		const queuedRes = await loader.load(fakeTab, [secondExt], { continuePrompt: "CONTINUE_AFTER_LOAD" });
+		expect(queuedRes).toEqual({ status: "queued", paths: [secondExt], queued: true, continued: true });
+		expect(extraPaths.has(secondExt)).toBe(false);
+
+		// Draining while still streaming is a no-op.
+		loader.drainIfIdle(fakeTab.id);
+		expect(extraPaths.has(secondExt)).toBe(false);
+
+		// Once settled, draining reloads offscreen and submits the continue prompt.
+		streaming = false;
+		loader.drainIfIdle(fakeTab.id);
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(extraPaths.has(secondExt)).toBe(true);
+		expect(events).toContain("bg:tab-1");
+		expect(prompted).toEqual(["CONTINUE_AFTER_LOAD"]);
+		expect(toasts.some((t) => t.type === "info" && t.message.includes("second-ext.ts"))).toBe(true);
+
+		// Closing a tab cancels its queued reload.
+		streaming = true;
+		const thirdExt = path.join(tmpDir, "third-ext.ts");
+		await fs.writeFile(thirdExt, "export default function () {}\n", "utf-8");
+		await loader.load(fakeTab, [thirdExt]);
+		loader.cancel(fakeTab.id);
+		streaming = false;
+		loader.drainIfIdle(fakeTab.id);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(extraPaths.has(thirdExt)).toBe(false);
+
+		// Background /load-extension via submitCtlPrompt does not focus the tab.
+		const bgLoaded: string[][] = [];
+		await submitCtlPrompt(
+			{
+				ensureSessionBound: async () => {},
+				submitFocused: () => {
+					throw new Error("should not call submitFocused");
+				},
+				newBackgroundTab: async () => {},
+				loadExtensions: async (_tab, paths) => {
+					bgLoaded.push([...paths]);
+					return { status: "loaded", paths: [thirdExt], queued: false, continued: false };
+				},
+				queueCompactionSteer: () => {},
+				recordPromptHistory: () => {},
+				showTabToast: (_tab, type, message) => toasts.push({ type, message }),
+				requestRender: () => {},
+			},
+			fakeTab,
+			`/load-extension "${thirdExt}"`,
+			{ focus: false },
+		);
+		expect(bgLoaded).toEqual([[thirdExt]]);
 	});
 });

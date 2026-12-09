@@ -39,10 +39,11 @@ Commands:
 - `dump-screen [--ansi] [--width <n>]` (uses live TUI for implied focus / `--focus`, and offscreen tab/Home surface otherwise; overlays default to a 100-column minimum width)
 - `send-keys [-l|--literal] [key...]` (tmux-style keys; without `--focus`, drives a waiting tab dialog or appends `draftInput` + Enter)
 - `send-prompt [--expect-response] [text...]` (reads stdin when text is omitted or `-`; non-command prompts include sender origin when `MIXCODE_TAB_TITLE` is set)
+- `load-extension <path...> [--continue <prompt>]` (adds local file or directory extension paths to the target tab only without changing `settings.json`, then reloads that tab without stealing focus; when the tab is streaming or compacting, returns immediately with `queued: true` and runs the reload plus optional `--continue` prompt once the current turn settles; rolls back added paths if loading fails)
 
 Output formats:
 - Text mode (default): outputs over 8192 bytes for `last-*` and `dump-screen` are truncated to a 4096-byte UTF-8 tail and written in full to `/tmp/mpi-ctl-<pid>-<command>-<ms>.txt` (`mode 0600`).
-- JSON mode (`--json`): supported on all `ctl` commands (`last-message`, `last-tool`, `wait`, `dump-screen`, `send-keys`, `send-prompt`). Emits complete, untruncated JSON on stdout (`{ ok, op, pid, tab, session, ... }`, with `role` and `messages[]` for `last-message`, `tools[]` for `last-tool`, `status`/`timeout`/`timedOut` for `wait`, and `width`/`text` for `dump-screen`). On errors, emits `{ ok: false, ..., error }` to stdout and exits with status `1`.
+- JSON mode (`--json`): supported on all `ctl` commands (`last-message`, `last-tool`, `wait`, `dump-screen`, `send-keys`, `send-prompt`, `load-extension`). Emits complete, untruncated JSON on stdout (`{ ok, op, pid, tab, session, ... }`, with `role` and `messages[]` for `last-message`, `tools[]` for `last-tool`, `status`/`timeout`/`timedOut` for `wait`, `width`/`text` for `dump-screen`, and `status`/`paths`/`queued`/`continued` for `load-extension`). On errors, emits `{ ok: false, ..., error }` to stdout and exits with status `1`.
 
 ## Per-Tab Bash Environment
 
