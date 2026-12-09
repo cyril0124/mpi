@@ -13,7 +13,7 @@ type SubmitContext = {
 		prompt: (text: string, options?: unknown) => Promise<void>;
 	};
 	tabManager?: { activeTab: () => SubmitTab; get: (id: string) => SubmitTab | undefined };
-	homeSelection: { active: boolean };
+	homeSelection: { active: boolean; surface?: "none" | "home" | "agents" };
 	activeTabIdForUi: string | undefined;
 	promptHistory: Map<string, string[]>;
 	recordPromptHistory(text: string, tab: SubmitTab | undefined): void;
@@ -153,6 +153,32 @@ describe("interactive submit routes to the composer's tab", () => {
 		expect(context.ensureSessionBoundForSubmit).not.toHaveBeenCalled();
 		expect(session.prompt).not.toHaveBeenCalled();
 		expect(context.editor.setText).not.toHaveBeenCalled();
+	});
+
+	it("dispatches allowlisted Home launcher commands without attaching a background tab", async () => {
+		const { context, session } = createSubmitContext({ withTabManager: true });
+		const activateTab = vi.fn(async () => {});
+		const handleThinkingCommand = vi.fn();
+		const handleModelCommand = vi.fn(async () => {});
+		context.homeSelection = { active: true, surface: "home" };
+		Object.assign(context, {
+			activateTab,
+			handleThinkingCommand,
+			handleModelCommand,
+			homeRoster: () => [{ id: "s1", status: "idle", unread: false, tab: context.tabManager!.activeTab() }],
+		});
+		interactiveModePrototype.setupEditorSubmitHandler.call(context);
+
+		await context.defaultEditor.onSubmit?.("/thinking");
+		await context.defaultEditor.onSubmit?.("/model");
+		await context.defaultEditor.onSubmit?.("/compact");
+
+		expect(handleThinkingCommand).toHaveBeenCalledWith(undefined);
+		expect(handleModelCommand).toHaveBeenCalledWith(undefined);
+		expect(activateTab).not.toHaveBeenCalled();
+		expect(context.attachHomeSelectionForSubmit).not.toHaveBeenCalled();
+		expect(context.ensureSessionBoundForSubmit).not.toHaveBeenCalled();
+		expect(session.prompt).not.toHaveBeenCalled();
 	});
 
 	it("keeps the shared input queue for a session without tabs", async () => {

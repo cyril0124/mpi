@@ -266,6 +266,7 @@ import {
 	InteractiveCtlHost,
 	interruptArmMessage,
 	isAgentsSurfaceActive,
+	isAllowedHomeLauncherCommand,
 	isContextLimitActive,
 	isConversationMessage,
 	isHomeCommandInput,
@@ -10918,6 +10919,13 @@ export class InteractiveMode {
 		mode: InteractiveMode,
 		text: string,
 	): Promise<{ submitTab: AgentTab | undefined; submitSession: AgentSession } | undefined> {
+		// Allowlisted slash commands on the Home launch page act on Home's pre-launch
+		// config or open selectors in HomeLauncherView instead of attaching a tab.
+		if (isHomeLauncherActive(mode.homeSelection)) {
+			if (!isAllowedHomeLauncherCommand(text)) return undefined;
+			return { submitTab: undefined, submitSession: mode.session };
+		}
+
 		// Manager focus can advance before the composer switches. Capture the mounted owner,
 		// or Home's selected recipient, before binding yields to another key or tab switch.
 		const fromHome = mode.homeSelection.active;
