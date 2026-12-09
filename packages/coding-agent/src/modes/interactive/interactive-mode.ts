@@ -302,6 +302,7 @@ import {
 	registerTabEnvProvider,
 	reloadSettingsAcrossTabs,
 	rememberTabPrompt,
+	renderOffscreenTabWidgets,
 	resetVimTabState,
 	resolveOutputEditor,
 	responseModelNoticeText,
@@ -11053,6 +11054,17 @@ export class InteractiveMode {
 			renderLiveOverlays: (width) => this.ui.renderVisibleOverlays(width),
 			renderHome: (width) => (this.homeView ? [...this.homeView.render(width)] : []),
 			cachedTranscriptComponents: (tabId, session) => handover.cachedTranscriptComponents(tabId, session),
+			renderTabWidgets: (tabId, width) =>
+				renderOffscreenTabWidgets(
+					{
+						...extUi.tabWidgets(tabId),
+						inlineState: this.inlineWidgetTabStates.get(tabId),
+						defaultInlineWidgets: this.mixcodeSettings.ui.inlineWidgets,
+						panelState: this.widgetPanelTabStates.get(tabId),
+						viewportRows: this.transcriptScrollView?.viewportHeight || this.renderer.terminal.rows,
+					},
+					width,
+				),
 			renderTabOverlays: (tabId, width) => extUi.renderTabInteractions(tabId, width),
 			requestRender: () => this.ui.requestRender(),
 			showWarning: (message) => this.showWarning(message),

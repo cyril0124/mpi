@@ -3,7 +3,15 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
-import { Container, stripTerminalSequences, type Terminal, Text, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
+import {
+	type Component,
+	Container,
+	stripTerminalSequences,
+	type Terminal,
+	Text,
+	TuiAltScreen,
+	VStack,
+} from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	ctlClientTimeoutMs,
@@ -44,7 +52,9 @@ import { HOME_TAB_ID } from "../../src/core/mixcode/home/home-state.ts";
 import type { AgentTab } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
 import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { createChatViewport } from "../../src/modes/interactive/chat-viewport.ts";
-import { dumpTabSurface } from "../../src/modes/interactive/mixcode/ctl/ctl-dump.ts";
+import { createInlineWidgetTabState } from "../../src/modes/interactive/components/mixcode/inline-widgets/inline-widgets.ts";
+import { createWidgetPanelTabState } from "../../src/modes/interactive/components/mixcode/widget-panel/widget-panel.ts";
+import { dumpTabSurface, renderOffscreenTabWidgets } from "../../src/modes/interactive/mixcode/ctl/ctl-dump.ts";
 import {
 	parseLoadExtensionArgs,
 	resolveLocalExtensionPaths,
@@ -52,7 +62,9 @@ import {
 } from "../../src/modes/interactive/mixcode/ctl/ctl-load-extension.ts";
 import { submitCtlPrompt } from "../../src/modes/interactive/mixcode/ctl/ctl-submit.ts";
 import { InteractiveCtlHost } from "../../src/modes/interactive/mixcode/ctl/interactive-ctl-host.ts";
+import { ExtensionUiController } from "../../src/modes/interactive/mixcode/extensions/extension-ui-controller.ts";
 import { TabUiHandover } from "../../src/modes/interactive/mixcode/multi-tab/tab-ui-handover.ts";
+import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 
 interface FakeTab {
 	id: string;
@@ -1727,6 +1739,226 @@ describe("mpi ctl dump-screen in fullscreen TuiAltScreen", () => {
 		} finally {
 			server.dispose();
 			tui.stop({ preserveScreen: true });
+		}
+	});
+});
+
+describe("offscreen per-tab widget rendering in dumpTabSurface", () => {
+	let tmpDir: string;
+
+	beforeEach(async () => {
+		initTheme();
+		tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-ctl-tab-widgets-"));
+	});
+
+	afterEach(async () => {
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	});
+
+	it("renders inline, side-panel, and dock widgets offscreen without mutating live tab state", () => {
+		const above = new Map<string, Component>([
+			["metrics", new Text("status: ok\ncpu: 42%", 0, 0)],
+			["hidden", new Text("should stay collapsed", 0, 0)],
+		]);
+		const below = new Map<string, Component>([
+			["status-card", new Text("BELOW-STATUS", 0, 0)],
+			["empty", { render: () => [], invalidate: () => {} }],
+		]);
+
+		// Inline mode honors manual collapse state without mutating auto-hold metadata.
+		const inlineState = createInlineWidgetTabState(true);
+		inlineState.collapsed.set("hidden", true);
+		inlineState.autoNaturalRows = 7;
+		const inlineOut = stripTerminalSequences(
+			renderOffscreenTabWidgets({ above, below, inlineState, defaultInlineWidgets: true }, 80).join("\n"),
+		);
+		expect(inlineOut).toContain("Inline · metrics");
+		expect(inlineOut).toContain("status: ok");
+		expect(inlineOut).toContain("Inline · hidden");
+		expect(inlineOut).not.toContain("should stay collapsed");
+		expect(inlineOut).toContain("Inline · status-card");
+		expect(inlineOut).toContain("BELOW-STATUS");
+		expect(inlineOut).not.toContain("Inline · empty");
+		expect(inlineState.autoNaturalRows).toBe(7);
+
+		// Side-panel mode renders framed widgets at >= 80 cols without mutating scrollOffset,
+		// and falls back to inline mode below the panel width floor.
+		const panelState = createWidgetPanelTabState();
+		panelState.open = true;
+		panelState.scrollOffset = 99;
+		const panelOut = stripTerminalSequences(
+			renderOffscreenTabWidgets(
+				{ above, below, inlineState, defaultInlineWidgets: true, panelState, viewportRows: 24 },
+				100,
+			).join("\n"),
+		);
+		expect(panelOut).toContain("Widgets");
+		expect(panelOut).toContain("metrics");
+		expect(panelOut).toContain("status: ok");
+		expect(panelOut).toContain("→ to close");
+		expect(panelState.scrollOffset).toBe(99);
+
+		const narrowFallback = stripTerminalSequences(
+			renderOffscreenTabWidgets(
+				{ above, below, inlineState, defaultInlineWidgets: true, panelState, viewportRows: 24 },
+				60,
+			).join("\n"),
+		);
+		expect(narrowFallback).toContain("Inline · metrics");
+		expect(narrowFallback).not.toContain("→ to close");
+
+		// Dock mode renders above-editor widgets before below-editor widgets when inline is disabled.
+		const dockOut = stripTerminalSequences(
+			renderOffscreenTabWidgets({ above, below, defaultInlineWidgets: false }, 80).join("\n"),
+		);
+		expect(dockOut).toContain("status: ok");
+		expect(dockOut).toContain("BELOW-STATUS");
+		expect(dockOut.indexOf("status: ok")).toBeLessThan(dockOut.indexOf("BELOW-STATUS"));
+		expect(dockOut).not.toContain("Inline ·");
+
+		// ExtensionUiController.tabWidgets reads mounted live maps and parked tab maps without
+		// allocating records for unknown tabs.
+		const extUi = new ExtensionUiController({} as never);
+		extUi.activeTabIdForUi = "tab-active";
+		extUi.extensionWidgetsAbove.set("live", new Text("LIVE-W", 0, 0));
+		extUi.tabExtensionUi("tab-parked").widgetsBelow.set("parked", new Text("PARKED-W", 0, 0));
+		expect(extUi.tabWidgets("tab-active").above.has("live")).toBe(true);
+		expect(extUi.tabWidgets("tab-parked").below.has("parked")).toBe(true);
+		expect(extUi.tabWidgets("tab-unknown").above.size).toBe(0);
+		expect(extUi.tabUi.has("tab-unknown")).toBe(false);
+	});
+
+	it("appends per-tab widgets before draft in both cached and offscreen dumpTabSurface paths without stealing focus", async () => {
+		const cachedTab = {
+			id: "tab-cached",
+			title: "Cached-Tab",
+			status: "idle" as const,
+			loading: false,
+			unread: false,
+			draftInput: "pending draft",
+			runtime: {
+				cwd: "/repo",
+				session: {
+					sessionId: "sess-cached",
+					sessionManager: {
+						buildContextEntries: () => [],
+						getBranch: () => [],
+					},
+				},
+			},
+		} as unknown as AgentTab;
+
+		const bgEntry = {
+			type: "message",
+			id: "m1",
+			parentId: null,
+			timestamp: "2026-01-01T00:00:00.000Z",
+			message: { role: "user", content: "check status", timestamp: 1 },
+		};
+		const offscreenTab = {
+			id: "tab-bg",
+			title: "Background-Tab",
+			status: "idle" as const,
+			loading: false,
+			unread: false,
+			draftInput: "bg draft",
+			runtime: {
+				cwd: "/repo",
+				session: {
+					sessionId: "sess-bg",
+					sessionManager: {
+						buildContextEntries: () => [bgEntry],
+						getBranch: () => [bgEntry],
+					},
+				},
+			},
+		} as unknown as AgentTab;
+
+		const bgWidgets = new Map<string, Component>([["metrics", new Text("BG-WIDGET: ready", 0, 0)]]);
+		const cachedWidgets = new Map<string, Component>([["metrics", new Text("CACHED-WIDGET: active", 0, 0)]]);
+		const renderWidgets = (tabId: string, width: number) =>
+			renderOffscreenTabWidgets(
+				{
+					above: tabId === "tab-bg" ? bgWidgets : cachedWidgets,
+					below: new Map(),
+					defaultInlineWidgets: true,
+				},
+				width,
+			);
+
+		// Cached transcript path appends tab widgets before draft.
+		const cachedLines = dumpTabSurface(
+			{
+				renderHome: () => [],
+				findTabBySessionId: (sid) => (sid === "sess-cached" ? cachedTab : undefined),
+				cachedTranscriptComponents: () => [new Text("Cached assistant reply", 0, 0)],
+				renderTabWidgets: renderWidgets,
+			},
+			"sess-cached",
+			80,
+		);
+		const cachedText = stripTerminalSequences(cachedLines.join("\n"));
+		expect(cachedText).toContain("Cached assistant reply");
+		expect(cachedText).toContain("Inline · metrics");
+		expect(cachedText).toContain("CACHED-WIDGET: active");
+		expect(cachedText).toContain("draft: pending draft");
+		expect(cachedText.indexOf("CACHED-WIDGET: active")).toBeLessThan(cachedText.indexOf("draft: pending draft"));
+
+		// Background dump-screen without --focus renders offscreen transcript, widgets, draft, and overlays
+		// in order while leaving active focus unchanged.
+		let focused = "sess-cached";
+		const host = new InteractiveCtlHost(
+			{
+				workdir: "/repo",
+				getActiveSurfaceId: () => focused,
+				listTabs: () => [cachedTab, offscreenTab],
+				findTabBySessionId: (sid) =>
+					sid === "sess-cached" ? cachedTab : sid === "sess-bg" ? offscreenTab : undefined,
+				focusSurface: async (sid) => {
+					focused = sid;
+				},
+				injectInput: () => {},
+				ensureSessionBound: async () => {},
+				submitFocused: () => {},
+				newBackgroundTab: async () => {},
+				queueCompactionSteer: () => {},
+				recordPromptHistory: () => {},
+				showTabToast: () => {},
+				waitingInteractionCount: () => 0,
+				hasLiveCapturingOverlay: () => false,
+				dispatchTabOverlayKeys: () => false,
+				screenWidth: () => 80,
+				renderLiveTui: () => ["LIVE-TUI"],
+				renderLiveOverlays: () => [],
+				renderHome: () => ["HOME"],
+				cachedTranscriptComponents: () => undefined,
+				renderTabWidgets: renderWidgets,
+				renderTabOverlays: () => ["TAB-OVERLAY"],
+				requestRender: () => {},
+				showWarning: () => {},
+			},
+			tmpDir,
+		);
+
+		host.start();
+		try {
+			const res = await requestCtl(instanceCtlSocketFile(tmpDir, process.pid), {
+				op: "dump-screen",
+				tabTitle: "Background-Tab",
+			});
+			expect(res.ok).toBe(true);
+			expect(focused).toBe("sess-cached");
+			const plain = stripTerminalSequences(res.text ?? "");
+			expect(plain).toContain("> check status");
+			expect(plain).toContain("Inline · metrics");
+			expect(plain).toContain("BG-WIDGET: ready");
+			expect(plain).toContain("draft: bg draft");
+			expect(plain).toContain("TAB-OVERLAY");
+			expect(plain).not.toContain("LIVE-TUI");
+			expect(plain.indexOf("BG-WIDGET: ready")).toBeLessThan(plain.indexOf("draft: bg draft"));
+			expect(plain.indexOf("draft: bg draft")).toBeLessThan(plain.indexOf("TAB-OVERLAY"));
+		} finally {
+			host.dispose();
 		}
 	});
 });

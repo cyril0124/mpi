@@ -202,6 +202,7 @@ export {
 } from "./batch/batch-command.ts";
 export { type CommandSource, collectSlashCommands, type TabArgumentOption } from "./command-list.ts";
 export { ForkCommands } from "./commands/fork-commands.ts";
+export { renderOffscreenTabWidgets } from "./ctl/ctl-dump.ts";
 export { TabExtensionLoader } from "./ctl/ctl-load-extension.ts";
 export { InteractiveCtlHost } from "./ctl/interactive-ctl-host.ts";
 export {

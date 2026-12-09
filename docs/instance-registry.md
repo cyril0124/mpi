@@ -36,7 +36,7 @@ Target selection:
 Commands:
 - `last-message --role <user|u|assistant|a>`, `last-tool` (optional `--from <n> --to <m>`, 1-based from newest)
 - `wait [--timeout <sec>]` (default 60s; `0` checks once)
-- `dump-screen [--ansi] [--width <n>]` (uses live TUI for implied focus / `--focus`, and offscreen tab/Home surface otherwise; overlays default to a 100-column minimum width)
+- `dump-screen [--ansi] [--width <n>]` (uses live TUI viewport for implied focus / `--focus`, and offscreen tab transcript + widgets or Home surface otherwise; overlays default to a 100-column minimum width)
 - `send-keys [-l|--literal] [key...]` (tmux-style keys; without `--focus`, drives a waiting tab dialog or appends `draftInput` + Enter)
 - `send-prompt [--expect-response] [text...]` (reads stdin when text is omitted or `-`; non-command prompts include sender origin when `MIXCODE_TAB_TITLE` is set)
 - `load-extension <path...> [--continue <prompt>]` (adds local file or directory extension paths to the target tab only without changing `settings.json`, then reloads that tab without stealing focus; when the tab is streaming or compacting, returns immediately with `queued: true` and runs the reload plus optional `--continue` prompt once the current turn settles; rolls back added paths if loading fails)
