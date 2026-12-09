@@ -201,8 +201,8 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
   child that painted it (the descent a host walks to find the component a transcript row belongs to)
 - `packages/tui/src/tui.ts`: the overlay mouse dispatch reports the overlay it hit, so a point
   outside it can be told from a point on it; `Container.componentAtRow` so a host can resolve a row to
-  the component that painted it, `hasCapturingOverlay`, `injectInput`, `renderVisibleOverlays`, and the
-  overlay rect lookup the surface resolver needs
+  the component that painted it, `hasCapturingOverlay`, `injectInput`, `renderLiveSurface`,
+  `renderVisibleOverlays`, and the overlay rect lookup the surface resolver needs
 - `packages/tui/src/mixcode/selection-types.ts`: the `TuiSelectionOptions` contract (including
   `clearOnRelease` and a `highlight` handed the painted line)
 - `packages/tui/src/mixcode/child-at-row.ts`: the row-to-child hit test `Container` and `Box` share
@@ -217,7 +217,9 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
   receives whether the pointer is over the label; a `selection` option scopes the drag to host surfaces
   and takes the host's text cleanup, style and release clearing; a `shouldDeferPageKeys` predicate hands
   `pageUp`/`pageDown` to the focused component while a modal surface owns input, so the vim page action
-  scrolls its 10 rows instead of a viewport page
+  scrolls its 10 rows instead of a viewport page; `renderLiveSurface` delegates to
+  `packages/tui/src/mixcode/alt-screen-surface.ts` so off-band screen dumps capture the viewport layout
+  rather than collapsing flex children in `VStack.render`
 - `packages/tui/src/mixcode/text-metrics.ts`: `countGraphemes`, so the coding-agent toast can report
   a copy in the same unit
 - `packages/tui/src/index.ts`: exports for the windowed node, mouse dispatch, the grapheme counter and

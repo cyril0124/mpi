@@ -3,7 +3,7 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
-import { Container, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { Container, stripTerminalSequences, type Terminal, Text, TuiAltScreen, VStack } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	ctlClientTimeoutMs,
@@ -43,6 +43,7 @@ import {
 import { HOME_TAB_ID } from "../../src/core/mixcode/home/home-state.ts";
 import type { AgentTab } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
 import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
+import { createChatViewport } from "../../src/modes/interactive/chat-viewport.ts";
 import { dumpTabSurface } from "../../src/modes/interactive/mixcode/ctl/ctl-dump.ts";
 import {
 	parseLoadExtensionArgs,
@@ -1628,5 +1629,104 @@ describe("dynamic per-tab extension loading (mpi ctl load-extension & TabExtensi
 			{ focus: false },
 		);
 		expect(bgLoaded).toEqual([[thirdExt]]);
+	});
+});
+
+describe("mpi ctl dump-screen in fullscreen TuiAltScreen", () => {
+	let tmpDir: string;
+
+	beforeEach(async () => {
+		tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-ctl-fullscreen-dump-"));
+	});
+
+	afterEach(async () => {
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	});
+
+	it("renders fullscreen chat viewport, widgets, editor, footer, and visible overlays", async () => {
+		const terminal: Terminal = {
+			columns: 80,
+			rows: 18,
+			kittyProtocolActive: false,
+			start: () => {},
+			stop: () => {},
+			drainInput: async () => {},
+			write: () => {},
+			moveBy: () => {},
+			hideCursor: () => {},
+			showCursor: () => {},
+			clearLine: () => {},
+			clearFromCursor: () => {},
+			clearScreen: () => {},
+			setTitle: () => {},
+			setProgress: () => {},
+			setProgramStatus: () => {},
+		};
+		const tui = new TuiAltScreen(terminal);
+
+		const document = new Container();
+		document.addChild(new Text("User: check viewport", 0, 0));
+		document.addChild(new Text("INLINE-WIDGET\nstate: active", 0, 0));
+
+		const viewport = createChatViewport({
+			document,
+			pendingMessages: new Container(),
+			status: new Container(),
+			widgetsAbove: new Text("ABOVE-WIDGET", 0, 0),
+			editor: new Text("EDITOR-BOX", 0, 0),
+			widgetsBelow: new Text("BELOW-WIDGET", 0, 0),
+			footer: new Text("FOOTER-STATUS", 0, 0),
+		});
+		const root = new VStack([
+			{ component: new Text("TAB-BAR\n────────", 0, 0), basis: "auto", grow: 0, shrink: 1, minSize: 0 },
+			{ component: viewport.root, basis: 0, grow: 1, shrink: 1, minSize: 1 },
+		]);
+		tui.setLayoutRoot(root);
+		tui.start();
+		tui.showOverlay({
+			render: () => ["OVERLAY-PANEL"],
+			invalidate: () => {},
+		});
+
+		const tabs: FakeTab[] = [
+			{
+				id: "t1",
+				sessionId: "sess-1",
+				title: "Agent-01",
+				status: "idle",
+				draftInput: "",
+				waitingCount: 0,
+				overlays: [],
+				messages: [],
+			},
+		];
+		const fake = createFakeHost(tabs, "sess-1");
+		fake.host.screenWidth = () => terminal.columns;
+		fake.host.renderLiveTui = (width) => tui.renderLiveSurface(width);
+		fake.host.renderLiveOverlays = (width) => tui.renderVisibleOverlays(width);
+
+		const server = startInstanceCtlServer({ rootStateDir: tmpDir, host: fake.host, pid: process.pid });
+		try {
+			const res = await requestCtl(server.socketPath, {
+				op: "dump-screen",
+				tabTitle: "Agent-01",
+				focus: true,
+			});
+			expect(res.ok).toBe(true);
+
+			const plain = stripTerminalSequences(res.text ?? "");
+			expect(plain).toContain("TAB-BAR");
+			expect(plain).toContain("User: check viewport");
+			expect(plain).toContain("INLINE-WIDGET");
+			expect(plain).toContain("state: active");
+			expect(plain).toContain("ABOVE-WIDGET");
+			expect(plain).toContain("EDITOR-BOX");
+			expect(plain).toContain("BELOW-WIDGET");
+			expect(plain).toContain("FOOTER-STATUS");
+			expect(plain.match(/OVERLAY-PANEL/g)).toHaveLength(1);
+		} finally {
+			server.dispose();
+			tui.stop({ preserveScreen: true });
+		}
 	});
 });

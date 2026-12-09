@@ -11049,7 +11049,7 @@ export class InteractiveMode {
 			hasLiveCapturingOverlay: () => this.ui.hasCapturingOverlay(),
 			dispatchTabOverlayKeys: (tabId, data) => extUi.dispatchTabInteractionKey(tabId, data),
 			screenWidth: () => this.ui.terminal.columns,
-			renderLiveTui: (width) => [...this.ui.render(width)],
+			renderLiveTui: (width) => this.ui.renderLiveSurface(width),
 			renderLiveOverlays: (width) => this.ui.renderVisibleOverlays(width),
 			renderHome: (width) => (this.homeView ? [...this.homeView.render(width)] : []),
 			cachedTranscriptComponents: (tabId, session) => handover.cachedTranscriptComponents(tabId, session),

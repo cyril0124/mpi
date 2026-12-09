@@ -581,6 +581,7 @@ export interface TUI extends Component {
 	hasOverlay(): boolean;
 	hasCapturingOverlay(): boolean;
 	injectInput(data: string): void;
+	renderLiveSurface(width: number): string[];
 	renderVisibleOverlays(width: number): string[];
 	start(): void;
 	stop(options?: TuiStopOptions): void;
@@ -1066,6 +1067,11 @@ export abstract class TuiBase extends Container implements TUI {
 	/** Inject synthetic terminal input bytes through the normal TUI input pipeline. */
 	injectInput(data: string): void {
 		this.handleTerminalInput(data);
+	}
+
+	/** Render the live surface at `width` for off-band inspection (e.g. dump-screen). */
+	renderLiveSurface(width: number): string[] {
+		return [...this.render(width)];
 	}
 
 	/** Render currently visible overlays at `width` for off-band inspection (e.g. dump-screen). */

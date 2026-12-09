@@ -19,6 +19,7 @@ import {
 	type ScrollbarGeometry,
 } from "./layout.ts";
 import { getLayoutNode } from "./layout-node.ts";
+import { renderAltScreenSurface } from "./mixcode/alt-screen-surface.ts";
 import { getComponentBox, getScrollLineProvider, materializeScrollLines } from "./mixcode/layout-queries.ts";
 import { applyHostSelectionHighlight } from "./mixcode/selection-highlight.ts";
 import { countGraphemes } from "./mixcode/text-metrics.ts";
@@ -413,6 +414,23 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	override render(width: number): readonly string[] {
 		return this.layoutRoot?.render(width) ?? super.render(width);
+	}
+
+	override renderLiveSurface(width: number): string[] {
+		return renderAltScreenSurface(
+			{
+				root: this.layoutRoot ?? this.implicitScrollView,
+				terminalColumns: this.terminal.columns,
+				terminalRows: this.terminal.rows,
+				altScreenActive: this.altScreenActive && !this.stopped,
+				getCurrentLayout: () => this.currentLayout,
+				renderNow: () => this.renderNow(),
+				requestRender: () => this.requestRender(),
+				resolveFakeCursors: (lines) => this.resolveFakeCursors(lines),
+				applyLineResets: (lines) => this.applyLineResets(lines),
+			},
+			width,
+		);
 	}
 
 	protected override getMountedRoots(): readonly Component[] {
