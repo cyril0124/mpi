@@ -406,6 +406,11 @@ export class TabUiHandover {
 		this.mountBoundTabChrome(tab);
 	}
 
+	/** Defer resource refresh for a background tab whose extensions reloaded offscreen. */
+	markTabReloaded(tabId: string): void {
+		this.pendingResourceBlocks.add(tabId);
+	}
+
 	/** Remember the row the mounted tab is showing so its next visit resumes there. */
 	captureScroll(tabId: string): void {
 		const anchor = this.ports.transcript.scrollAnchor();

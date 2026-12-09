@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type {
+	CtlLoadExtensionResult,
 	CtlMessageItem,
 	CtlRequest,
 	CtlResponse,
@@ -54,6 +55,12 @@ export interface CtlServerHost {
 	dumpTabSurface(sessionId: string, width: number): string[];
 	/** Pending interaction overlay lines owned by a specific tab. */
 	renderTabOverlays(tab: CtlTabHandle, width: number): string[];
+	/** Load local extension paths into a tab (or queue until idle when busy). */
+	loadExtensions?(
+		tab: CtlTabHandle,
+		paths: readonly string[],
+		options?: { continuePrompt?: string },
+	): Promise<CtlLoadExtensionResult>;
 	/** Trigger UI repaint after mutating tab state (e.g. draftInput). */
 	requestRender(): void;
 }
@@ -433,6 +440,28 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 
 		const wrap = (body: string, extras?: { time?: string; messages?: string }) =>
 			withPreamble(request, host, sessionId, body, extras);
+
+		if (request.op === "load-extension") {
+			if (!request.extensionPaths || request.extensionPaths.length === 0) {
+				throw new Error("load-extension requires at least one local extension path");
+			}
+			if (sessionId === HOME_TAB_ID) throw new Error("Home has no agent session");
+			const tab = findTabBySessionId(host.listTabs(), sessionId);
+			if (!tab) throw new Error(`Unknown session: ${sessionId}`);
+			if (!host.loadExtensions) throw new Error("load-extension is not supported by this host");
+			const result = await host.loadExtensions(tab, request.extensionPaths, {
+				continuePrompt: request.continuePrompt,
+			});
+			return {
+				ok: true,
+				...resolvedMeta,
+				text: wrap(""),
+				data: {
+					kind: "load-extension",
+					...result,
+				},
+			};
+		}
 
 		if (request.op === "send-prompt") {
 			if (request.prompt === undefined) throw new Error("send-prompt requires text");

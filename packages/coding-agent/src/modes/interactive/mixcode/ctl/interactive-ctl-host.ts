@@ -134,6 +134,7 @@ export class InteractiveCtlHost {
 			if (!tab) throw new Error(`Tab closed: ${handle.title}`);
 			return tab;
 		};
+		const loadExtensions = adapter.loadExtensions;
 		return {
 			getActiveSurfaceId: () => adapter.getActiveSurfaceId(),
 			listTabs: () => adapter.listTabs().map(toCtlTabHandle),
@@ -163,6 +164,15 @@ export class InteractiveCtlHost {
 			renderLiveOverlays: (width) => adapter.renderLiveOverlays(width),
 			dumpTabSurface: (sessionId, width) => dumpTabSurface(adapter, sessionId, width),
 			renderTabOverlays: (handle, width) => adapter.renderTabOverlays(handle.id, width),
+			loadExtensions: loadExtensions
+				? async (handle, paths, options) => {
+						try {
+							return await loadExtensions(resolveTab(handle), paths, options);
+						} finally {
+							this.scheduleSnapshotWrite();
+						}
+					}
+				: undefined,
 			requestRender: () => adapter.requestRender(),
 		};
 	}

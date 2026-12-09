@@ -123,11 +123,13 @@ or adds, on every surface, is collected in [Keybindings](keybindings.md).
 Each one is a potential conflict point, so edits are kept down to the wiring that calls into `mixcode/` code:
 
 - `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: wiring for the fork-owned
-  `TabController`, `ExtensionUiController`, `ForkCommands`, `TurnController`, and `TabUiHandover`.
+  `TabController`, `ExtensionUiController`, `ForkCommands`, `TurnController`, `TabUiHandover`,
+  and `TabExtensionLoader`.
   Command recognition and displaced draft ownership live in `ForkCommands`; retract markers and
   failure/settle reactions live in `TurnController` at explicit event checkpoints. `TabUiHandover`
   owns transcript caching/warming, serialized switching, bind deduplication and deferred resource
-  mounting. Home/transcript rendering, session extension setup and core status rendering retain
+  mounting. `TabExtensionLoader` owns per-tab temporary extension loading, turn-boundary queueing,
+  and rollback. Home/transcript rendering, session extension setup and core status rendering retain
   host integration. `ExtensionUiController` owns per-tab dialogs, chrome, widgets, custom editors,
   input subscriptions, and the process-wide waiting-for-input count. The `--batch` startup wire
   (`initialBatch`, plus the abort that fails the command when the script cannot load) and the thin
@@ -144,6 +146,9 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
 - `packages/coding-agent/src/modes/interactive/components/extension-selector.ts`: the `keyShortcuts` option and the `y`/`n` shortcut arm on extension selectors
 - `packages/coding-agent/src/core/keybindings.ts`
 - `packages/coding-agent/src/core/slash-commands.ts`
+- `packages/coding-agent/src/core/resource-loader.ts`: `addExtensionPaths` and `removeExtensionPaths`
+  on `ResourceLoader` / `DefaultResourceLoader` for temporary per-tab local extension reloads and
+  rollback without mutating `settings.json`
 - `packages/coding-agent/src/core/extensions/runner.ts` reserves the MixCode palette and quit shortcuts.
 - `packages/coding-agent/src/modes/interactive/chat-viewport.ts`
 - `packages/coding-agent/src/main.ts`: the `status`/`ctl` CLI subcommand dispatch before `MIXCODE_PID` is overwritten, the `MIXCODE` host marker, the host pid in `MIXCODE_PID`, the per-tab `EventBus` registration, and the `--batch` invocation that reaches the interactive mode as `initialBatch` or the dry-run plan
@@ -196,8 +201,8 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
   child that painted it (the descent a host walks to find the component a transcript row belongs to)
 - `packages/tui/src/tui.ts`: the overlay mouse dispatch reports the overlay it hit, so a point
   outside it can be told from a point on it; `Container.componentAtRow` so a host can resolve a row to
-  the component that painted it, `hasCapturingOverlay`, `injectInput`, `renderVisibleOverlays`, and the
-  overlay rect lookup the surface resolver needs
+  the component that painted it, `hasCapturingOverlay`, `injectInput`, `renderLiveSurface`,
+  `renderVisibleOverlays`, and the overlay rect lookup the surface resolver needs
 - `packages/tui/src/mixcode/selection-types.ts`: the `TuiSelectionOptions` contract (including
   `clearOnRelease` and a `highlight` handed the painted line)
 - `packages/tui/src/mixcode/child-at-row.ts`: the row-to-child hit test `Container` and `Box` share
@@ -212,7 +217,9 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
   receives whether the pointer is over the label; a `selection` option scopes the drag to host surfaces
   and takes the host's text cleanup, style and release clearing; a `shouldDeferPageKeys` predicate hands
   `pageUp`/`pageDown` to the focused component while a modal surface owns input, so the vim page action
-  scrolls its 10 rows instead of a viewport page
+  scrolls its 10 rows instead of a viewport page; `renderLiveSurface` delegates to
+  `packages/tui/src/mixcode/alt-screen-surface.ts` so off-band screen dumps capture the viewport layout
+  rather than collapsing flex children in `VStack.render`
 - `packages/tui/src/mixcode/text-metrics.ts`: `countGraphemes`, so the coding-agent toast can report
   a copy in the same unit
 - `packages/tui/src/index.ts`: exports for the windowed node, mouse dispatch, the grapheme counter and

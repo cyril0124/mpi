@@ -88,6 +88,9 @@ function commandHost() {
 			widgets: vi.fn(),
 			reset: vi.fn(async () => {}),
 			resumeTrash: vi.fn(),
+			loadExtension: vi.fn(async (args) => {
+				trace.push(`load-ext:${args}`);
+			}),
 			error: (message) => errors.push(message),
 			warning: vi.fn(),
 			status: vi.fn(),
@@ -215,6 +218,13 @@ describe("fork command workflows", () => {
 			throw new Error("boom");
 		};
 		await expect(commands.runQueued("/batch fail")).rejects.toThrow("boom");
+		expect(editor.getText()).toBe("draft [paste]");
+	});
+
+	it("dispatches /load-extension and preserves draft when invoked via runQueued", async () => {
+		const { commands, editor, trace } = commandHost();
+		await commands.runQueued('/load-extension "./my ext.ts" ./other.ts');
+		expect(trace).toContain('load-ext:"./my ext.ts" ./other.ts');
 		expect(editor.getText()).toBe("draft [paste]");
 	});
 });

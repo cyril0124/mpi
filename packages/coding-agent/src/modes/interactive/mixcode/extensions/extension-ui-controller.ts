@@ -177,6 +177,8 @@ function isExpandable(obj: unknown): obj is Expandable {
 /** Maximum string-array widget rows before its truncation notice. */
 const MAX_WIDGET_LINES = 10;
 
+const EMPTY_WIDGET_MAP: ReadonlyMap<string, Component> = new Map();
+
 /** Owns extension chrome, pending dialogs and raw input subscriptions across tab switches. */
 export class ExtensionUiController {
 	private readonly host: ExtensionUiHost;
@@ -1513,6 +1515,18 @@ export class ExtensionUiController {
 	/** Number of extension dialogs/overlays currently waiting for input on `tabId`. */
 	waitingInteractionCount(tabId: string): number {
 		return this.tabInteractionsFor(tabId).length;
+	}
+
+	/** Live widget maps owned by `tabId` (mounted or parked), without creating a tab record. */
+	tabWidgets(tabId: string): { above: ReadonlyMap<string, Component>; below: ReadonlyMap<string, Component> } {
+		if (tabId === this.activeTabIdForUi) {
+			return { above: this.extensionWidgetsAbove, below: this.extensionWidgetsBelow };
+		}
+		const ui = this.tabUi.get(tabId);
+		return {
+			above: ui?.widgetsAbove ?? EMPTY_WIDGET_MAP,
+			below: ui?.widgetsBelow ?? EMPTY_WIDGET_MAP,
+		};
 	}
 
 	/** Render all pending extension dialogs/overlays owned by `tabId` at `width`. */

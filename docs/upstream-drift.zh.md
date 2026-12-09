@@ -118,10 +118,12 @@
 以下每一个都是潜在冲突点，因此改动要压缩到"调用 `mixcode/` 代码的接线"这一层：
 
 - `packages/coding-agent/src/modes/interactive/interactive-mode.ts`：fork 自有 `TabController`、
-  `ExtensionUiController`、`ForkCommands`、`TurnController` 与 `TabUiHandover` 的接线。
+  `ExtensionUiController`、`ForkCommands`、`TurnController`、`TabUiHandover` 与
+  `TabExtensionLoader` 的接线。
   命令识别与被命令挤走的草稿归属 `ForkCommands`；撤回用的 run markers 与失败/settle
   反应位于 `TurnController`，在明确的事件位置调用。`TabUiHandover` 持有对话区缓存与预热、
-  串行切换、绑定去重及延迟资源挂载。Home/对话区渲染、会话扩展绑定与核心状态渲染保留
+  串行切换、绑定去重及延迟资源挂载。`TabExtensionLoader` 持有标签页级临时扩展加载、回合
+  边界排队与失败回滚。Home/对话区渲染、会话扩展绑定与核心状态渲染保留
   宿主接线。`ExtensionUiController` 持有每标签页的对话框、chrome、widget、自定义编辑器、
   输入订阅与进程级 waiting-for-input 计数。`--batch` 的启动接线（`initialBatch`，以及脚本无法加载时
   终止整条命令并恢复终端的收尾），以及 `mpi status` / `mpi ctl` 所需的 `InteractiveCtlHost` 与
@@ -137,6 +139,9 @@
 - `packages/coding-agent/src/modes/interactive/components/extension-selector.ts`：`keyShortcuts` 选项，以及扩展选择器上的 `y`/`n` 快捷键分支
 - `packages/coding-agent/src/core/keybindings.ts`
 - `packages/coding-agent/src/core/slash-commands.ts`
+- `packages/coding-agent/src/core/resource-loader.ts`：在 `ResourceLoader` / `DefaultResourceLoader`
+  增加 `addExtensionPaths` 与 `removeExtensionPaths`，供标签页级临时本地扩展重载及失败回滚使用，
+  不修改 `settings.json`
 - `packages/coding-agent/src/core/extensions/runner.ts` 为 MixCode 的命令面板和退出快捷键保留绑定。
 - `packages/coding-agent/src/modes/interactive/chat-viewport.ts`
 - `packages/coding-agent/src/main.ts`：在覆写 `MIXCODE_PID` 之前分发 `status`/`ctl` 子命令、`MIXCODE` 宿主标记、`MIXCODE_PID` 里的宿主进程 pid、每标签 `EventBus` 的登记，以及以 `initialBatch` 或以 dry-run 计划到达交互模式的 `--batch` 调用
@@ -171,7 +176,7 @@
 - `packages/tui/src/layout.ts`：窗口化滚动子组件、滚动盒携带的行提供者、被挂起的滚动视图传给窗口化子组件的 `honorOffset` 参数、交给同一子组件的相对增量传递，以及已有高度的 `HStack` 拉伸子项跳过固有高度测量
 - `packages/tui/src/mixcode/layout-queries.ts`：`getComponentBox`、滚动行提供者查询与物化整行的查询
 - `packages/tui/src/components/scroll-view.ts`：`setFollowSuspended` / `isFollowSuspended` / `resumeFollowEnd`，让指针手势能钉住它正在选中的那些行；`syncContentHeight`，供布局外刚量测完窗口化子组件的调用方在 `scrollTo` 前同步总行数；以及为窗口化子组件累积的 `scrollBy` 相对增量，绝对跳转会清掉它，仅在无待结算增量时忽略顶/底原地请求
-- `packages/tui/src/tui.ts`：浮层鼠标派发会返回命中的浮层，以便区分“在浮层外”与“在浮层上”；把某一行解析到画出它的组件的 `Container.componentAtRow`、`hasCapturingOverlay`、`injectInput`、`renderVisibleOverlays`，以及区域解析所需的浮层矩形查询
+- `packages/tui/src/tui.ts`：浮层鼠标派发会返回命中的浮层，以便区分“在浮层外”与“在浮层上”；把某一行解析到画出它的组件的 `Container.componentAtRow`、`hasCapturingOverlay`、`injectInput`、`renderLiveSurface`、`renderVisibleOverlays`，以及区域解析所需的浮层矩形查询
 - `packages/tui/src/mixcode/selection-types.ts`：`TuiSelectionOptions` 契约（含 `clearOnRelease` 与带绘制行信息的 `highlight`）
 - `packages/tui/src/mixcode/child-at-row.ts`：`Container` 与 `Box` 共用的行到子组件命中测试
 - `packages/tui/src/mixcode/settings-sections.ts`：列表渲染与命中测试共用的分组标题行计划
@@ -180,7 +185,7 @@
   `onCopyResult` 选项让宿主自行确认复制结果，替代该屏幕自带的一行 flash，并按 grapheme 数报告复制长度；
   跟踪被 hover 的组件，以便后续移动到别处、打开浮层或指针被捕获时向其发送 leave 事件；
   `scrollToEndIndicator` 会收到指针是否在标签上；`selection` 选项把拖拽限定到宿主公布的区域，并交给宿主做文本清洗、着色，以及在复制那次松手时清除高亮；
-  `shouldDeferPageKeys` 谓词说明模态界面已接管输入，此时 `pageUp`/`pageDown` 交给焦点组件，让 vim 的翻页动作滚 10 行而不是整页
+  `shouldDeferPageKeys` 谓词说明模态界面已接管输入，此时 `pageUp`/`pageDown` 交给焦点组件，让 vim 的翻页动作滚 10 行而不是整页；`renderLiveSurface` 委托给 `packages/tui/src/mixcode/alt-screen-surface.ts`，使屏幕抓取按视口布局渲染完整全屏帧，避免 `VStack.render` 在无高度约束时折叠弹性子项
 - `packages/tui/src/mixcode/text-metrics.ts`：`countGraphemes`，让 coding-agent 的 toast 能用同一单位报告复制长度
 - `packages/tui/src/index.ts`：导出窗口化节点、鼠标派发、grapheme 计数器与图片行判定，以及选中选项
 - `packages/coding-agent/src/cli/args.ts`：`--batch` 参数分隔规则和 MixCode 命令（`status`、`ctl`、`--batch`）帮助

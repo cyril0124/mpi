@@ -302,6 +302,7 @@ import {
 	registerTabEnvProvider,
 	reloadSettingsAcrossTabs,
 	rememberTabPrompt,
+	renderOffscreenTabWidgets,
 	resetVimTabState,
 	resolveOutputEditor,
 	responseModelNoticeText,
@@ -326,6 +327,7 @@ import {
 	type TabBarItem,
 	type TabBarModel,
 	TabController,
+	TabExtensionLoader,
 	type TabExtensionUi,
 	type TabInteraction,
 	type TabLifecycleHost,
@@ -807,6 +809,7 @@ export class InteractiveMode {
 	private tabRestoreController: TabRestoreController | undefined;
 	private overlayPickerController: OverlayPickerController | undefined;
 	private workdirController: WorkdirController | undefined;
+	private tabExtensionLoader: TabExtensionLoader | undefined;
 	private ctlHost: InteractiveCtlHost | undefined;
 	private tabManager: TabManager | undefined;
 	private readonly tabs: TabController;
@@ -4829,6 +4832,9 @@ export class InteractiveMode {
 		const ownerLabel =
 			ownerTabId !== undefined && ownerTab && ownerTab.id !== this.activeTabIdForUi ? `${ownerTab.title}: ` : "";
 		if (parkedQueue.length === 0) {
+			if (!options?.willRetry && ownerTab) {
+				queueMicrotask(() => this.tabExtensionLoader?.drainIfIdle(ownerTab.id));
+			}
 			return;
 		}
 
@@ -4912,6 +4918,9 @@ export class InteractiveMode {
 			void promptPromise;
 		} catch (error) {
 			restoreQueue(error);
+		}
+		if (!options?.willRetry && ownerTab) {
+			queueMicrotask(() => this.tabExtensionLoader?.drainIfIdle(ownerTab.id));
 		}
 	}
 
@@ -7814,6 +7823,7 @@ export class InteractiveMode {
 				widgets: (args) => mode.handleWidgetsCommand(args),
 				reset: () => mode.handleResetCommand(),
 				resumeTrash: () => mode.showTrashSelector(),
+				loadExtension: (args) => mode.handleLoadExtensionCommand(args),
 				error: (message) => mode.showError(message),
 				warning: (message) => mode.showWarning(message),
 				status: (message) => mode.showStatus(message),
@@ -10654,10 +10664,12 @@ export class InteractiveMode {
 				this.pendingBashComponents.delete(tabId);
 				this.compactionQueues.delete(tabId);
 				this.promptHistory.delete(tabId);
+				this.tabExtensionLoader?.cancel(tabId);
 			},
 			onTabSettled: (tabId) => {
 				// The mounted subscription moves these blocks to chat. A parked tab will replay the recorded output.
 				if (this.activeTabIdForUi !== tabId || !this.unsubscribe) this.pendingBashComponents.delete(tabId);
+				queueMicrotask(() => this.tabExtensionLoader?.drainIfIdle(tabId));
 			},
 			// Ring the bell when a tab the user is not looking at finishes.
 			onBackgroundCompletion: () => this.ui.terminal.write("\x07"),
@@ -10958,10 +10970,49 @@ export class InteractiveMode {
 		});
 	}
 
+	private static extensionLoaderFor(mode: InteractiveMode): TabExtensionLoader {
+		if (mode.tabExtensionLoader) return mode.tabExtensionLoader;
+		const handover = InteractiveMode.handoverFor(mode);
+		mode.tabExtensionLoader = new TabExtensionLoader({
+			findTabById: (tabId) => mode.tabManager?.get(tabId),
+			isMountedTab: (tabId) => !mode.homeSelection.active && mode.activeTabIdForUi === tabId,
+			ensureSessionBound: (tab) => mode.ensureSessionBoundForSubmit(tab),
+			getMountedEditorText: () => mode.editorText(),
+			setMountedEditorText: (text) => mode.setEditorText(text),
+			resetTabExtensionUi: (tabId) => mode.resetExtensionUI(tabId),
+			onMountedTabReloaded: (tab) => {
+				setRegisteredThemes(tab.runtime.session.resourceLoader.getThemes().themes);
+				mode.applyRuntimeSettings();
+				mode.setupAutocompleteProvider();
+				mode.setupExtensionShortcuts(tab.runtime.session.extensionRunner);
+				mode.showLoadedResources({ force: false, showDiagnosticsWhenQuiet: true });
+			},
+			onBackgroundTabReloaded: (tab) => {
+				handover.markTabReloaded(tab.id);
+			},
+			showTabToast: (tab, type, message) => {
+				pushToast(tab, { type, message });
+				if (!mode.homeSelection.active && mode.activeTabIdForUi === tab.id) mode.syncToast();
+			},
+			onSnapshotChanged: () => mode.ctlHost?.scheduleSnapshotWrite(),
+			requestRender: () => mode.ui.requestRender(),
+		});
+		return mode.tabExtensionLoader;
+	}
+
+	private handleLoadExtensionCommand(rawArgs: string): Promise<void> {
+		const tab = this.tabManager?.get(this.activeTabIdForUi ?? "") ?? this.tabManager?.activeTab();
+		return InteractiveMode.extensionLoaderFor(this).runSlashCommand(rawArgs, tab, {
+			showStatus: (message) => this.showStatus(message),
+			showError: (message) => this.showError(message),
+		});
+	}
+
 	private startCtlHost(): void {
 		if (this.ctlHost) return;
 		const extUi = InteractiveMode.extensionUiFor(this);
 		const handover = InteractiveMode.handoverFor(this);
+		const extensionLoader = InteractiveMode.extensionLoaderFor(this);
 		this.ctlHost = new InteractiveCtlHost({
 			workdir: this.tabsWorkdir,
 			getActiveSurfaceId: () => {
@@ -10988,6 +11039,7 @@ export class InteractiveMode {
 				this.ui.requestRender();
 			},
 			newBackgroundTab: (title) => this.handleNewTab(title, false),
+			loadExtensions: (tab, paths, options) => extensionLoader.load(tab, paths, options),
 			queueCompactionSteer: (tab, text) => this.queueCompactionMessage(text, "steer", tab),
 			recordPromptHistory: (tab, text) => this.recordPromptHistory(text, tab),
 			showTabToast: (tab, type, message) => {
@@ -10998,10 +11050,21 @@ export class InteractiveMode {
 			hasLiveCapturingOverlay: () => this.ui.hasCapturingOverlay(),
 			dispatchTabOverlayKeys: (tabId, data) => extUi.dispatchTabInteractionKey(tabId, data),
 			screenWidth: () => this.ui.terminal.columns,
-			renderLiveTui: (width) => [...this.ui.render(width)],
+			renderLiveTui: (width) => this.ui.renderLiveSurface(width),
 			renderLiveOverlays: (width) => this.ui.renderVisibleOverlays(width),
 			renderHome: (width) => (this.homeView ? [...this.homeView.render(width)] : []),
 			cachedTranscriptComponents: (tabId, session) => handover.cachedTranscriptComponents(tabId, session),
+			renderTabWidgets: (tabId, width) =>
+				renderOffscreenTabWidgets(
+					{
+						...extUi.tabWidgets(tabId),
+						inlineState: this.inlineWidgetTabStates.get(tabId),
+						defaultInlineWidgets: this.mixcodeSettings.ui.inlineWidgets,
+						panelState: this.widgetPanelTabStates.get(tabId),
+						viewportRows: this.transcriptScrollView?.viewportHeight || this.renderer.terminal.rows,
+					},
+					width,
+				),
 			renderTabOverlays: (tabId, width) => extUi.renderTabInteractions(tabId, width),
 			requestRender: () => this.ui.requestRender(),
 			showWarning: (message) => this.showWarning(message),
