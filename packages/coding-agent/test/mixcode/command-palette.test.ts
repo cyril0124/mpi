@@ -174,6 +174,98 @@ describe("command palette", () => {
 		}
 	});
 
+	it("moves the highlight with ctrl+j and ctrl+k without submitting or editing the query", async () => {
+		const runs: string[] = [];
+		const palette = new CommandPaletteComponent(
+			ENTRIES,
+			ROW_BUDGET,
+			(name) => runs.push(name),
+			() => {},
+		);
+		const { terminal, ui, screen } = await mountOverlay(palette);
+		try {
+			// Legacy ctrl+j (`\n`) must move down instead of submitting through Input.
+			terminal.sendInput("\n");
+			await terminal.waitForRender();
+			expect(screen()).toContain("→ /new");
+			expect(runs).toEqual([]);
+
+			// Kitty CSI-u ctrl+j also moves down.
+			terminal.sendInput("\x1b[106;5u");
+			await terminal.waitForRender();
+			expect(screen()).toContain("→ /tree");
+
+			// Legacy ctrl+k (`\x0b`) and Kitty CSI-u ctrl+k move up and wrap to the bottom.
+			terminal.sendInput("\x0b");
+			await terminal.waitForRender();
+			expect(screen()).toContain("→ /new");
+
+			terminal.sendInput("\x1b[107;5u");
+			await terminal.waitForRender();
+			expect(screen()).toContain("→ /model");
+
+			terminal.sendInput("\x0b");
+			await terminal.waitForRender();
+			expect(screen()).toContain("→ /quit");
+
+			// Carriage-return Enter still runs the highlighted command.
+			terminal.sendInput("\r");
+			await terminal.waitForRender();
+			expect(runs).toEqual(["quit"]);
+		} finally {
+			ui.stop();
+		}
+	});
+
+	it("keeps the search query intact when ctrl+k is pressed with the cursor before the end", async () => {
+		const runs: string[] = [];
+		const entries: CommandPaletteEntry[] = [
+			{ name: "tree", description: "Navigate the session tree" },
+			{ name: "quit", description: "Quit pi" },
+		];
+		const palette = new CommandPaletteComponent(
+			entries,
+			ROW_BUDGET,
+			(name) => runs.push(name),
+			() => {},
+		);
+		const { terminal, ui, screen } = await mountOverlay(palette);
+		try {
+			// Type "t", move cursor left before "t", then press ctrl+k: must move the
+			// highlight instead of running deleteToLineEnd on the search input.
+			terminal.sendInput("t");
+			terminal.sendInput("\x1b[D");
+			terminal.sendInput("\x0b");
+			await terminal.waitForRender();
+			expect(screen()).toContain("→ /quit");
+			expect(screen()).toContain("> t");
+			expect(runs).toEqual([]);
+		} finally {
+			ui.stop();
+		}
+	});
+
+	it("honors custom app.palette.selectPrevious and app.palette.selectNext keybindings", () => {
+		setKeybindings(
+			new KeybindingsManager({
+				"app.palette.selectPrevious": "ctrl+u",
+				"app.palette.selectNext": "ctrl+d",
+			}),
+		);
+		const runs: string[] = [];
+		const palette = new CommandPaletteComponent(
+			ENTRIES,
+			ROW_BUDGET,
+			(name) => runs.push(name),
+			() => {},
+		);
+		palette.handleInput("\x04"); // ctrl+d -> next
+		expect(plain(palette.render(80))).toContain("→ /new");
+		palette.handleInput("\x15"); // ctrl+u -> previous
+		expect(plain(palette.render(80))).toContain("→ /model");
+		expect(runs).toEqual([]);
+	});
+
 	it("shows a placeholder when nothing matches and runs nothing on enter", async () => {
 		const runs: string[] = [];
 		const palette = new CommandPaletteComponent(

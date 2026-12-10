@@ -43,6 +43,8 @@ id。本页说明 fork 重新绑定了什么、新增了哪些 id、composer 按
 | --- | --- | --- |
 | `app.quit` | `ctrl+q`（Windows 与 WSL 为 `ctrl+shift+q`） | 退出，先询问 —— 见 [命令面板](command-palette.zh.md) |
 | `app.palette` | `ctrl+p` | 命令面板 |
+| `app.palette.selectPrevious` | `up`、`ctrl+k` | 命令面板：上移高亮 |
+| `app.palette.selectNext` | `down`、`ctrl+j` | 命令面板：下移高亮 |
 | `app.notice.copy` | `c`、`y` | 输入框为空时复制控制台 Notice 文本 —— 见 [控制台历史](console-history.zh.md) |
 | `app.notice.dismiss` | `escape`、`q` | 关闭控制台 Notice |
 | `app.tab.next` | `tab`、`ctrl+shift+right` | 下一个 agent 标签页 —— 见 [Agent 标签页](tabs.zh.md) |

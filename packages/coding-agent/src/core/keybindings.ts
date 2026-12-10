@@ -31,6 +31,16 @@ const APP_KEYBINDINGS = {
 	// the only follow-up chord those terminals deliver.
 	"app.quit": { defaultKeys: windowsKeybindings ? "ctrl+shift+q" : "ctrl+q", description: "Quit" },
 	"app.palette": { defaultKeys: "ctrl+p", description: "Open command palette" },
+	// The terminal sends ctrl+j as the byte Enter carries, so the movement chords are answered
+	// before the search input and ctrl+j moves the highlight instead of running the command.
+	"app.palette.selectPrevious": {
+		defaultKeys: ["up", "ctrl+k"],
+		description: "Command palette: move the highlight up",
+	},
+	"app.palette.selectNext": {
+		defaultKeys: ["down", "ctrl+j"],
+		description: "Command palette: move the highlight down",
+	},
 	"app.suspend": {
 		defaultKeys: process.platform === "win32" ? [] : "ctrl+z",
 		description: "Suspend to background",

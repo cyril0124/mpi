@@ -238,7 +238,8 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
   the test host provides the response-model notice callback used by transcript rendering
 - `packages/coding-agent/test/suite/regressions/5080-signal-shutdown-extension-cleanup.test.ts`: covers signal and interactive shutdown order and checks that quitting a persisted session omits the single-session hint
 
-The fork also adds keys to upstream's `keybindings.ts` — the `app.workdir.*` bindings the workdir
+The fork also adds keys to upstream's `keybindings.ts` — the `app.palette.*` bindings the command
+palette answers, the `app.workdir.*` bindings the workdir
 picker answers, the `app.queueEdit.*` ones the queued-message editor answers, and the `app.tab.jump`
 / `app.tabJump.toggleNonIdle` pair the Tab Jump overlay answers — while
 `core/mixcode/multi-tab/tab-manager.ts` and `tab-state.ts` are fork-owned.

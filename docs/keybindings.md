@@ -45,6 +45,8 @@ Context-scoped, so a key may appear once per surface.
 | --- | --- | --- |
 | `app.quit` | `ctrl+q` (`ctrl+shift+q` on Windows and WSL) | quit, asking first — see [Command Palette](command-palette.md) |
 | `app.palette` | `ctrl+p` | command palette |
+| `app.palette.selectPrevious` | `up`, `ctrl+k` | command palette: move the highlight up |
+| `app.palette.selectNext` | `down`, `ctrl+j` | command palette: move the highlight down |
 | `app.notice.copy` | `c`, `y` | copy the console notice while the composer is empty — see [Console History](console-history.md) |
 | `app.notice.dismiss` | `escape`, `q` | close the console notice |
 | `app.tab.next` | `tab`, `ctrl+shift+right` | next agent tab — see [Agent Tabs](tabs.md) |

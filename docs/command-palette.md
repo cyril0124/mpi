@@ -12,7 +12,7 @@ height), so the draft being typed stays visible behind it.
 | Action | Keys |
 | --- | --- |
 | Open the palette | `ctrl+p` (`app.palette`) |
-| Move the highlight | `up`, `down` (wraps) |
+| Move the highlight | `up` / `ctrl+k` (`app.palette.selectPrevious`), `down` / `ctrl+j` (`app.palette.selectNext`) (wraps) |
 | Run the highlighted command | `enter` |
 | Close without running anything | `esc`, `ctrl+c` |
 | Run a row with the mouse | click it (fullscreen mode only; the regular renderer has no mouse input) |

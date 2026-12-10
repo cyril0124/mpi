@@ -113,6 +113,16 @@ export class CommandPaletteComponent implements Component {
 		this.selectList = this.buildSelectList(filtered);
 	}
 
+	/** Move the highlight by `delta` rows, wrapping across the filtered list. */
+	private moveSelection(delta: -1 | 1): void {
+		const count = this.visibleNames.length;
+		if (count === 0) return;
+		const selected = this.selectList.getSelectedItem();
+		const current = selected ? this.visibleNames.indexOf(selected.value) : 0;
+		const base = current >= 0 ? current : 0;
+		this.selectList.setSelectedIndex((((base + delta) % count) + count) % count);
+	}
+
 	/**
 	 * Identity of the list a pointer row currently maps into. Filtering, reordering or
 	 * moving the window discards the highlight before another row can inherit it.
@@ -155,7 +165,7 @@ export class CommandPaletteComponent implements Component {
 				theme.fg("borderMuted", "─".repeat(contentWidth)),
 				...rows,
 				"",
-				theme.fg("dim", "  ↑↓ select   enter run   esc close"),
+				theme.fg("dim", "  ↑↓/ctrl+j/k select   enter run   esc close"),
 			],
 			width,
 		);
@@ -186,15 +196,18 @@ export class CommandPaletteComponent implements Component {
 
 	handleInput(data: string): void {
 		const keybindings = getKeybindings();
-		// Arrows move the highlight and Esc closes; everything else, Enter
-		// included, belongs to the search input, whose submit forwards to the
-		// list so the query text survives navigation.
-		const isNavigation =
-			keybindings.matches(data, "tui.select.up") ||
-			keybindings.matches(data, "tui.select.down") ||
-			keybindings.matches(data, "tui.select.cancel");
-		if (isNavigation) {
-			this.selectList.handleInput(data);
+		// Movement chords are answered before the search input: legacy terminals send
+		// ctrl+j as `\n` (which Input treats as submit) and ctrl+k as delete-to-line-end.
+		if (keybindings.matches(data, "app.palette.selectPrevious")) {
+			this.moveSelection(-1);
+			return;
+		}
+		if (keybindings.matches(data, "app.palette.selectNext")) {
+			this.moveSelection(1);
+			return;
+		}
+		if (keybindings.matches(data, "tui.select.cancel")) {
+			this.onCancel();
 			return;
 		}
 		this.searchInput.handleInput(data);

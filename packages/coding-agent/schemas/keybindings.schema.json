@@ -215,6 +215,14 @@
       "$ref": "#/$defs/KeybindingValue",
       "description": "Open command palette"
     },
+    "app.palette.selectPrevious": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Command palette: move the highlight up"
+    },
+    "app.palette.selectNext": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Command palette: move the highlight down"
+    },
     "app.suspend": {
       "$ref": "#/$defs/KeybindingValue",
       "description": "Suspend to background"
@@ -365,7 +373,7 @@
     },
     "app.home.send": {
       "$ref": "#/$defs/KeybindingValue",
-      "description": "Launch an agent from Home or send to the selected agent on Agents"
+      "description": "Launch an agent from Home or attach to the selected agent on Agents"
     },
     "app.home.toggleNonIdle": {
       "$ref": "#/$defs/KeybindingValue",

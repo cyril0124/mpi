@@ -11,7 +11,7 @@
 | 动作 | 按键 |
 | --- | --- |
 | 打开命令面板 | `ctrl+p`（`app.palette`） |
-| 移动高亮 | `up`、`down`（循环） |
+| 移动高亮 | `up` / `ctrl+k`（`app.palette.selectPrevious`）、`down` / `ctrl+j`（`app.palette.selectNext`）（循环） |
 | 执行高亮命令 | `enter` |
 | 关闭且不执行任何命令 | `esc`、`ctrl+c` |
 | 用鼠标执行某一行 | 点击该行（仅全屏模式；常规渲染器没有鼠标输入） |
