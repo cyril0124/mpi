@@ -146,7 +146,7 @@ async function createTwoTabHost(): Promise<{
 	sessionB: SessionStub;
 	tabA: ReturnType<TabManager["getActive"]>;
 	tabB: ReturnType<TabManager["getActive"]>;
-	mount: (tab: { id: string; runtime: AgentSessionRuntime }) => void;
+	mount: (tab: { id: string; runtime?: AgentSessionRuntime }) => void;
 }> {
 	const sessionA = stubSession("first prompt on A");
 	const sessionB = stubSession("first prompt on B");
@@ -187,9 +187,9 @@ async function createTwoTabHost(): Promise<{
 		flushPendingBashComponents: () => {},
 		ensureSessionBoundForSubmit: async () => {},
 	});
-	const mount = (tab: { id: string; runtime: AgentSessionRuntime }): void => {
+	const mount = (tab: { id: string; runtime?: AgentSessionRuntime }): void => {
 		context.tabManager.activate(tab.id);
-		context.runtimeHost = tab.runtime;
+		context.runtimeHost = tab.runtime!;
 		context.activeTabIdForUi = tab.id;
 		// `switchActiveTab` hands the incoming tab's parked draft to the composer.
 		editor.setText(context.tabManager.get(tab.id)?.draftInput ?? "");

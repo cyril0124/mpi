@@ -50,7 +50,7 @@ async function createClient(sessionPath?: string) {
 }
 
 function ids(manager: TabManager): string[] {
-	return manager.list().map((tab) => tab.runtime.session.sessionManager.getSessionId());
+	return manager.list().map((tab) => tab.runtime!.session.sessionManager.getSessionId());
 }
 
 function storedIds(): string[] {
@@ -108,19 +108,19 @@ describe("shared tab runtime integration", () => {
 	it("keeps two live managers aligned through empty-tab create, close, replacement and restart", async () => {
 		const a = await createClient();
 		const original = a.manager.getActive();
-		const originalPath = original.runtime.session.sessionFile!;
+		const originalPath = original.runtime!.session.sessionFile!;
 		expect(existsSync(originalPath)).toBe(true);
 		harness.setResponses([fauxAssistantMessage("Persisted after publication")]);
-		await original.runtime.session.prompt("First turn after publishing an empty session");
+		await original.runtime!.session.prompt("First turn after publishing an empty session");
 		const entries = readFileSync(originalPath, "utf8")
 			.trim()
 			.split("\n")
 			.map((line) => JSON.parse(line) as { type: string });
 		expect(entries.filter((entry) => entry.type === "session")).toHaveLength(1);
-		expect(original.runtime.session.messages.filter((message) => message.role === "user")).toHaveLength(1);
-		expect(original.runtime.session.messages.filter((message) => message.role === "assistant")).toHaveLength(1);
+		expect(original.runtime!.session.messages.filter((message) => message.role === "user")).toHaveLength(1);
+		expect(original.runtime!.session.messages.filter((message) => message.role === "assistant")).toHaveLength(1);
 		expect(SessionManager.open(originalPath, sessionDir).getEntries()).toEqual(
-			original.runtime.session.sessionManager.getEntries(),
+			original.runtime!.session.sessionManager.getEntries(),
 		);
 		const b = await createClient(originalPath);
 		const focusedInB = b.manager.getActive().id;
@@ -175,7 +175,7 @@ describe("shared tab runtime integration", () => {
 	it("publishes adjacent moves without changing the focused tab or its draft", async () => {
 		const local = await createClient();
 		const first = local.manager.getActive();
-		const firstPath = first.runtime.session.sessionFile!;
+		const firstPath = first.runtime!.session.sessionFile!;
 		expect(local.manager.moveActiveTab(-1)).toBe(false);
 		expect(local.manager.moveActiveTab(1)).toBe(false);
 		const middle = await local.manager.createTab({ title: "Research" });
@@ -212,7 +212,7 @@ describe("shared tab runtime integration", () => {
 
 	it("moves a tab directly to either end and preserves the order of the other tabs", async () => {
 		const local = await createClient();
-		const firstPath = local.manager.getActive().runtime.session.sessionFile!;
+		const firstPath = local.manager.getActive().runtime!.session.sessionFile!;
 		expect(local.manager.moveActiveTab("head")).toBe(false);
 		expect(local.manager.moveActiveTab("tail")).toBe(false);
 		await local.manager.createTab({ title: "Research" });
@@ -274,7 +274,7 @@ describe("shared tab runtime integration", () => {
 		const sessionId = ids(a.manager)[0]!;
 		a.manager.markLoaded(tab.id);
 		a.manager.markDone(tab.id);
-		const sessionPath = tab.runtime.session.sessionFile!;
+		const sessionPath = tab.runtime!.session.sessionFile!;
 		expect(readTabMeta(workdir).get(sessionId)?.unread).toBe(true);
 
 		// The restart opens the same session as its first tab and never runs the layout
@@ -289,7 +289,7 @@ describe("shared tab runtime integration", () => {
 		const source = client.manager.getActive();
 		const sourceId = ids(client.manager)[0]!;
 		harness.setResponses([fauxAssistantMessage("Persisted after publication")]);
-		await source.runtime.session.prompt("First turn after publishing an empty session");
+		await source.runtime!.session.prompt("First turn after publishing an empty session");
 		const beta = await client.manager.createTab({ title: "Beta" });
 		const betaId = beta.runtime.session.sessionManager.getSessionId();
 		client.manager.activate(source.id);
@@ -310,7 +310,7 @@ describe("shared tab runtime integration", () => {
 	it("does not erase a peer rename or unread badge when an unchanged local layout publishes", async () => {
 		const a = await createClient();
 		const sharedId = ids(a.manager)[0]!;
-		const b = await createClient(a.manager.getActive().runtime.session.sessionFile);
+		const b = await createClient(a.manager.getActive().runtime!.session.sessionFile);
 		saveTabMeta(workdir, [
 			{ sessionId: sharedId, title: "Remote chosen title", workdir, color: "blue", unread: true },
 		]);
@@ -331,11 +331,11 @@ describe("shared tab runtime integration", () => {
 
 	it("publishes a layout replacement once and keeps a busy removed tab until idle", async () => {
 		const a = await createClient();
-		const b = await createClient(a.manager.getActive().runtime.session.sessionFile);
+		const b = await createClient(a.manager.getActive().runtime!.session.sessionFile);
 		const keep = await a.manager.createTab({ title: "Keep" });
 		await b.shared.reconcileNow();
 		const previous = b.manager.list()[0]!;
-		const busy = vi.spyOn(previous.runtime.session, "isStreaming", "get").mockReturnValue(true);
+		const busy = vi.spyOn(previous.runtime!.session, "isStreaming", "get").mockReturnValue(true);
 		await a.shared.transaction(
 			async () => {
 				await a.manager.closeTab(a.manager.list()[0]!.id);
@@ -349,7 +349,7 @@ describe("shared tab runtime integration", () => {
 		busy.mockRestore();
 		await b.shared.reconcileNow();
 		expect(ids(b.manager)).toEqual(storedIds());
-		expect(b.manager.getActive().runtime.session.sessionManager.getSessionId()).toBe(storedIds()[0]);
+		expect(b.manager.getActive().runtime!.session.sessionManager.getSessionId()).toBe(storedIds()[0]);
 		expect(b.errors).toEqual([]);
 	});
 
@@ -383,14 +383,14 @@ describe("shared tab runtime integration", () => {
 
 	it("tells the host to bind a tab it opens for a peer, so its chip leaves the loading state", async () => {
 		const a = await createClient();
-		const b = await createClient(a.manager.getActive().runtime.session.sessionFile);
+		const b = await createClient(a.manager.getActive().runtime!.session.sessionFile);
 		const peer = await b.manager.createTab({ title: "Peer" });
 
 		await a.shared.reconcileNow();
 		expect(a.openedUi).toHaveLength(1);
 		expect(a.manager.get(a.openedUi[0]!)).toBeDefined();
 		expect(peer.runtime.session.sessionManager.getSessionId()).toBe(
-			a.manager.get(a.openedUi[0]!)!.runtime.session.sessionManager.getSessionId(),
+			a.manager.get(a.openedUi[0]!)!.runtime!.session.sessionManager.getSessionId(),
 		);
 	});
 

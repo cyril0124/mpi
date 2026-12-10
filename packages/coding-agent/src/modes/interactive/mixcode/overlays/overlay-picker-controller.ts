@@ -338,7 +338,7 @@ export class OverlayPickerController {
 	 */
 	dropContextLimitOverride(): void {
 		const tab = this.host.activeTab();
-		if (!tab) return;
+		if (!tab?.runtime) return;
 		clearContextLimitOverride(tab, tab.runtime.session);
 	}
 
@@ -411,7 +411,7 @@ export class OverlayPickerController {
 	 */
 	private applyContextLimit(value: ContextLimitValue): void {
 		const tab = this.host.activeTab();
-		if (!tab) {
+		if (!tab?.runtime) {
 			this.host.showWarning("Context limit needs an agent tab; return to an agent first.");
 			return;
 		}
@@ -428,7 +428,7 @@ export class OverlayPickerController {
 	/** The picker's fractions are taken from the tab's own model, not the current limit. */
 	private showContextLimitSelector(): void {
 		const tab = this.host.activeTab();
-		if (!tab) {
+		if (!tab?.runtime) {
 			this.host.showWarning("Context limit needs an agent tab; return to an agent first.");
 			return;
 		}

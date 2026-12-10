@@ -13,7 +13,7 @@ import {
 } from "../../src/core/agent-session-runtime.ts";
 import type { ExtensionUIContext } from "../../src/core/extensions/types.ts";
 import * as tabState from "../../src/core/mixcode/multi-tab/mixcode-state.ts";
-import type { AgentTab } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
+import { type AgentTab, tabSessionId } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
 import { listTrash, moveToTrash } from "../../src/core/mixcode/session-trash.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
@@ -289,10 +289,9 @@ describe("InteractiveMode tab diagnostic ownership", () => {
 });
 
 describe("InteractiveMode startup restore contract", () => {
-	test("Home precedes slow binds, parked binds release later tabs, and canonical ids are published once", async () => {
+	test("Home precedes slow binds, background tabs stay deferred until visited, and canonical ids are published once", async () => {
 		const host = await createStartupHost();
-		const slow = deferred();
-		const lastCreation = deferred();
+		const slowC = deferred();
 		const recordedA = randomUUID();
 		const actualA = randomUUID();
 		const b = randomUUID();
@@ -311,8 +310,8 @@ describe("InteractiveMode startup restore contract", () => {
 			]);
 			const initialLayout = readFileSync(tabState.openTabsFilePath(host.workdir), "utf8");
 			const rewrites = vi.spyOn(tabState, "replaceOpenTabSessionIds");
-			host.bindActions.set(actualA, async () => {
-				await slow.promise;
+			host.bindActions.set(c, async () => {
+				await slowC.promise;
 			});
 			host.bindActions.set(b, async (context, sessionManager) => {
 				await context.custom<string>(
@@ -325,31 +324,28 @@ describe("InteractiveMode startup restore contract", () => {
 				// A local bind adopts a session id only after its parked question is answered.
 				sessionManager.newSession({ id: actualB });
 			});
-			host.createGates.set(c, lastCreation.promise);
 			initialization = host.mode.init();
-			await vi.waitFor(() => expect(host.trace).toContain(`bind:${actualA}`));
+			await vi.waitFor(() => expect(host.trace).toContain(`bind:${c}`));
 			expect(host.trace.indexOf("paint:home")).toBeGreaterThanOrEqual(0);
-			expect(host.trace.indexOf("paint:home")).toBeLessThan(host.trace.indexOf(`bind:${actualA}`));
+			expect(host.trace.indexOf("paint:home")).toBeLessThan(host.trace.indexOf(`bind:${c}`));
 			expect(await host.capture()).toContain("MixCode / HOME");
+			expect(host.trace).not.toContain(`create:${actualA}`);
 			expect(host.trace).not.toContain(`create:${b}`);
 			expect(host.peerStart).not.toHaveBeenCalled();
 			expect(readFileSync(tabState.openTabsFilePath(host.workdir), "utf8")).toBe(initialLayout);
 
-			slow.resolve();
-			await vi.waitFor(() => expect(host.trace).toContain(`create:${c}`));
-			expect(host.manager.get(b)?.loadingPhase).toBe("waiting for input");
-			expect(host.trace).not.toContain(`ready:${b}`);
-			expect(host.peerStart).not.toHaveBeenCalled();
-			expect(rewrites.mock.calls).toEqual([[host.workdir, [{ from: recordedA, to: actualA }]]]);
-			lastCreation.resolve();
+			slowC.resolve();
 			await initialization;
 			expect(host.peerStart).toHaveBeenCalledOnce();
 			expect(host.trace.indexOf(`ready:${c}`)).toBeLessThan(host.trace.indexOf("peer:start"));
 			expect(host.manager.list().map((tab) => tab.id)).toEqual([recordedA, b, c]);
+			// Only the initial transient tab and active tab `c` were created during startup; A and B are deferred.
+			expect(host.trace.filter((event) => event.startsWith("create:"))).toEqual([
+				`create:${host.initialId}`,
+				`create:${c}`,
+			]);
 			expect(host.trace.filter((event) => event.startsWith("bind:"))).toEqual([
 				`bind:${host.initialId}`,
-				`bind:${actualA}`,
-				`bind:${b}`,
 				`bind:${c}`,
 			]);
 			expect(host.manager.list().map((tab) => tab.title)).toEqual(["Agent-03", "Agent-01", "Notes"]);
@@ -358,40 +354,41 @@ describe("InteractiveMode startup restore contract", () => {
 				titleLocked: true,
 				unread: true,
 				loading: false,
+				runtime: undefined,
 			});
+			expect(host.manager.get(b)).toMatchObject({ loading: false, runtime: undefined });
 			expect(host.manager.get(c)).toMatchObject({ color: "green", unread: true, loading: false });
-			expect(host.manager.get(b)?.loading).toBe(true);
 			expect(host.manager.getActive().id).toBe(c);
 			expect(host.manager.get(host.initialTabId)).toBeUndefined();
 			expect(await host.capture()).toContain("MixCode / HOME");
 			expect(tabState.readOpenTabs(host.workdir)).toMatchObject({
 				kind: "ok",
-				snapshot: { version: 1, sessionIds: [actualA, b, c], activeSessionId: c },
+				snapshot: { version: 1, sessionIds: [recordedA, b, c], activeSessionId: c },
 			});
 
-			answer!("resume");
-			await vi.waitFor(() => expect(host.manager.get(b)?.loading).toBe(false));
-			expect(rewrites.mock.calls).toEqual([
-				[host.workdir, [{ from: recordedA, to: actualA }]],
-				[host.workdir, [{ from: b, to: actualB }]],
-			]);
-			await host.shared.reconcileNow();
-			await host.shared.reconcileNow();
-			expect(host.manager.list().map((tab) => tab.runtime.session.sessionManager.getSessionId())).toEqual([
-				actualA,
-				actualB,
-				c,
-			]);
-			expect(rewrites).toHaveBeenCalledTimes(2);
-			expect(host.trace.filter((event) => event.startsWith("create:"))).toHaveLength(4);
+			// Visiting deferred tab A materializes it on demand and publishes its canonical id once.
+			await host.activate(host.manager.get(recordedA)!);
+			await vi.waitFor(() => expect(host.manager.get(recordedA)?.loading).toBe(false));
+			expect(host.manager.get(recordedA)?.runtime).toBeDefined();
+			expect(rewrites.mock.calls).toEqual([[host.workdir, [{ from: recordedA, to: actualA }]]]);
 			expect(tabState.readOpenTabs(host.workdir)).toMatchObject({
 				kind: "ok",
-				snapshot: { version: 1, sessionIds: [actualA, actualB, c] },
+				snapshot: { version: 1, sessionIds: [actualA, b, c] },
 			});
+
+			// Visiting deferred tab B materializes it on demand and parks on its session_start question.
+			await host.activate(host.manager.get(b)!);
+			await vi.waitFor(() => expect(answer).toBeDefined());
+			expect(host.manager.get(b)?.loading).toBe(true);
+			answer!("resume");
+			await vi.waitFor(() => expect(host.manager.get(b)?.loading).toBe(false));
+			await host.shared.reconcileNow();
+			await host.shared.reconcileNow();
+			expect(host.manager.list().map((tab) => tabSessionId(tab))).toEqual([actualA, actualB, c]);
+			expect(host.trace.filter((event) => event.startsWith("create:"))).toHaveLength(4);
 			expect(host.warnings).toEqual([]);
 		} finally {
-			slow.resolve();
-			lastCreation.resolve();
+			slowC.resolve();
 			answer?.("cleanup");
 			await initialization;
 			await host.dispose();
@@ -469,13 +466,15 @@ describe("InteractiveMode startup restore contract", () => {
 			await host.mode.init();
 			expect(host.manager.list().map((tab) => tab.id)).toEqual([host.initialTabId]);
 			expect(host.manager.getActive().loading).toBe(false);
+			// Active candidate failed[1] is tried first, then falls back to failed[0].
 			expect(host.trace.filter((event) => event.startsWith("create:"))).toEqual([
 				`create:${host.initialId}`,
-				...failed.map((id) => `create:${id}`),
+				`create:${failed[1]}`,
+				`create:${failed[0]}`,
 			]);
-			expect(host.warnings).toEqual([`Could not restore tabs: planned restore failure: ${failed[0]}`]);
+			expect(host.warnings).toEqual([`Could not restore tabs: planned restore failure: ${failed[1]}`]);
 			expect(host.peerStart).toHaveBeenCalledOnce();
-			expect(host.trace.indexOf(`create:${failed[1]}`)).toBeLessThan(host.trace.indexOf("peer:start"));
+			expect(host.trace.indexOf(`create:${failed[0]}`)).toBeLessThan(host.trace.indexOf("peer:start"));
 			const model: () => { tabs: unknown[] } = Reflect.get(host.mode, "getTabBarModel").bind(host.mode);
 			expect(model().tabs).toHaveLength(1);
 			expect(await host.capture()).toContain("MixCode / HOME");
@@ -490,8 +489,7 @@ describe("InteractiveMode startup restore contract", () => {
 
 	test("switching to a restored tab during startup loading keeps focus, clears its unread badge, and keeps Tab/Shift+Tab working", async () => {
 		const host = await createStartupHost();
-		const bindA = deferred();
-		const createB = deferred();
+		const bindB = deferred();
 		const a = randomUUID();
 		const b = randomUUID();
 		const c = randomUUID();
@@ -503,13 +501,12 @@ describe("InteractiveMode startup restore contract", () => {
 			tabState.writeOpenTabs(host.workdir, [a, b, c], b);
 			tabState.saveTabMeta(host.workdir, [
 				{ sessionId: a, title: "Alpha", unread: true },
-				{ sessionId: b, title: "Beta", unread: false },
+				{ sessionId: b, title: "Beta", unread: true },
 				{ sessionId: c, title: "Gamma", unread: true },
 			]);
-			host.bindActions.set(a, async () => {
-				await bindA.promise;
+			host.bindActions.set(b, async () => {
+				await bindB.promise;
 			});
-			host.createGates.set(b, createB.promise);
 
 			const cycleTab = Reflect.get(host.mode, "cycleTab").bind(host.mode) as (delta: number) => void;
 			const homeSelection = Reflect.get(host.mode, "homeSelection") as { active: boolean };
@@ -521,56 +518,66 @@ describe("InteractiveMode startup restore contract", () => {
 				);
 
 			initialization = host.mode.init();
-			await vi.waitFor(() => expect(host.trace).toContain(`bind:${a}`));
+			await vi.waitFor(() => expect(host.trace).toContain(`bind:${b}`));
 			expect(homeSelection.active).toBe(true);
 
-			// Tab from Home enters the already-built Alpha tab while Beta and Gamma are still unloaded.
+			// Tab from Home enters the already-built Beta tab while Alpha and Gamma are still unloaded.
 			cycleTab(1);
 			await flushSwitchQueue();
 			expect(homeSelection.active).toBe(false);
-			expect(activeTabIdForUi()).toBe(a);
-			expect(host.manager.getActive().id).toBe(a);
+			expect(activeTabIdForUi()).toBe(b);
+			expect(host.manager.getActive().id).toBe(b);
 
-			// Pressing Tab again while Beta is still unloaded cycles cleanly back to Home instead of dead-ending.
+			// Pressing Tab again while Alpha and Gamma are still placeholder chips cycles cleanly back to Home.
 			cycleTab(1);
 			await flushSwitchQueue();
 			expect(homeSelection.active).toBe(true);
 
-			// Return to Alpha and stay on it while the remaining tabs finish restoring.
+			// Return to Beta and stay on it while restore finishes.
 			cycleTab(1);
 			await flushSwitchQueue();
 			expect(homeSelection.active).toBe(false);
-			expect(activeTabIdForUi()).toBe(a);
-			expect(host.manager.getActive().id).toBe(a);
+			expect(activeTabIdForUi()).toBe(b);
+			expect(host.manager.getActive().id).toBe(b);
 
-			bindA.resolve();
-			createB.resolve();
+			bindB.resolve();
 			await initialization;
 
-			// Restore completion must not hijack manager focus to Beta or re-mark the viewed Alpha tab unread.
+			// Restore completion must keep focus on Beta, clear its unread badge, and keep A/C deferred with unread intact.
 			expect(homeSelection.active).toBe(false);
+			expect(activeTabIdForUi()).toBe(b);
+			expect(host.manager.getActive().id).toBe(b);
+			expect(host.manager.get(b)?.unread).toBe(false);
+			expect(host.manager.get(a)?.unread).toBe(true);
+			expect(host.manager.get(c)?.unread).toBe(true);
+			expect(host.manager.get(a)?.runtime).toBeUndefined();
+			expect(host.manager.get(c)?.runtime).toBeUndefined();
+
+			// Forward cycling from Beta materializes Gamma on demand and clears Gamma's unread badge.
+			cycleTab(1);
+			await flushSwitchQueue();
+			expect(activeTabIdForUi()).toBe(c);
+			expect(host.manager.getActive().id).toBe(c);
+			expect(host.manager.get(c)?.runtime).toBeDefined();
+			expect(host.manager.get(c)?.unread).toBe(false);
+
+			// Forward cycling from Gamma wraps back to Home, then enters Alpha (materializing Alpha on demand).
+			cycleTab(1);
+			await flushSwitchQueue();
+			expect(homeSelection.active).toBe(true);
+			cycleTab(1);
+			await flushSwitchQueue();
 			expect(activeTabIdForUi()).toBe(a);
 			expect(host.manager.getActive().id).toBe(a);
+			expect(host.manager.get(a)?.runtime).toBeDefined();
 			expect(host.manager.get(a)?.unread).toBe(false);
-			expect(host.manager.get(c)?.unread).toBe(true);
 
-			// Shift+Tab from Alpha returns to Home cleanly instead of deadlocking.
+			// Shift+Tab from Alpha returns to Home cleanly.
 			cycleTab(-1);
 			await flushSwitchQueue();
 			expect(homeSelection.active).toBe(true);
-
-			// Forward cycling reaches Alpha and Beta in order with manager focus and mounted UI in sync.
-			cycleTab(1);
-			await flushSwitchQueue();
-			expect(activeTabIdForUi()).toBe(a);
-			expect(host.manager.getActive().id).toBe(a);
-			cycleTab(1);
-			await flushSwitchQueue();
-			expect(activeTabIdForUi()).toBe(b);
-			expect(host.manager.getActive().id).toBe(b);
 		} finally {
-			bindA.resolve();
-			createB.resolve();
+			bindB.resolve();
 			await initialization;
 			await host.dispose();
 		}
@@ -578,7 +585,7 @@ describe("InteractiveMode startup restore contract", () => {
 
 	test("returning from Home to an already-mounted tab syncs manager focus after restore moved it behind Home", async () => {
 		const host = await createStartupHost();
-		const bindA = deferred();
+		const bindB = deferred();
 		const a = randomUUID();
 		const b = randomUUID();
 		let initialization: Promise<void> | undefined;
@@ -586,8 +593,8 @@ describe("InteractiveMode startup restore contract", () => {
 			host.saveSession(a);
 			host.saveSession(b);
 			tabState.writeOpenTabs(host.workdir, [a, b], b);
-			host.bindActions.set(a, async () => {
-				await bindA.promise;
+			host.bindActions.set(b, async () => {
+				await bindB.promise;
 			});
 
 			const cycleTab = Reflect.get(host.mode, "cycleTab").bind(host.mode) as (delta: number) => void;
@@ -600,33 +607,38 @@ describe("InteractiveMode startup restore contract", () => {
 				);
 
 			initialization = host.mode.init();
-			await vi.waitFor(() => expect(host.trace).toContain(`bind:${a}`));
+			await vi.waitFor(() => expect(host.trace).toContain(`bind:${b}`));
 
-			// Visit Alpha while it is still binding, then return to Home before restore finishes.
-			await host.activate(host.manager.get(a)!);
-			expect(activeTabIdForUi()).toBe(a);
+			// Visit Beta while it is still binding, then return to Home before restore finishes.
+			await host.activate(host.manager.get(b)!);
+			expect(activeTabIdForUi()).toBe(b);
 			await host.activateHome();
 			expect(homeSelection.active).toBe(true);
 
-			bindA.resolve();
+			bindB.resolve();
 			await initialization;
 
-			// Restore finished on Home with Beta selected in manager while Alpha remained the mounted UI tab.
+			// Restore finished on Home with Beta selected in manager and Alpha deferred.
 			expect(homeSelection.active).toBe(true);
 			expect(host.manager.getActive().id).toBe(b);
+			expect(host.manager.get(a)?.runtime).toBeUndefined();
 
-			// Activating Alpha from Home must sync manager focus to Alpha as well.
-			await host.activate(host.manager.get(a)!);
+			// Activating Beta from Home returns cleanly to Beta.
+			await host.activate(host.manager.get(b)!);
 			expect(homeSelection.active).toBe(false);
+			expect(activeTabIdForUi()).toBe(b);
+			expect(host.manager.getActive().id).toBe(b);
+
+			// Shift+Tab from Beta moves to Alpha (materializing it), then Shift+Tab returns to Home.
+			cycleTab(-1);
+			await flushSwitchQueue();
 			expect(activeTabIdForUi()).toBe(a);
 			expect(host.manager.getActive().id).toBe(a);
-
-			// Shift+Tab from Alpha must return cleanly to Home.
 			cycleTab(-1);
 			await flushSwitchQueue();
 			expect(homeSelection.active).toBe(true);
 		} finally {
-			bindA.resolve();
+			bindB.resolve();
 			await initialization;
 			await host.dispose();
 		}

@@ -23,6 +23,7 @@ export async function reloadSettingsAcrossTabs(
 ): Promise<void> {
 	await togglingSettings.flush();
 	for (const tab of tabs) {
+		if (!tab.runtime) continue;
 		const session = tab.runtime.session;
 		await session.settingsManager.reload();
 		applySessionCopiedSettings(session);

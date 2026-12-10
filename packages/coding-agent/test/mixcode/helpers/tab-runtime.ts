@@ -121,7 +121,7 @@ export async function createTabClient(options: {
 			sharedTabLayout: shared,
 			tabsWorkdir: workdir,
 			get session() {
-				return manager.getActive().runtime.session;
+				return manager.getActive().runtime!.session;
 			},
 			enqueueTabSwitch: enqueue,
 			switchActiveTab,

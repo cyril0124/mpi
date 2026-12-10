@@ -18,6 +18,8 @@ import {
 	type TabManager,
 	tabDeletionPhrase,
 	tabDeletionReason,
+	tabSessionFile,
+	tabSessionId,
 } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { deleteSessionFile } from "../../../../core/mixcode/session-delete.ts";
 import { MissingSessionCwdError } from "../../../../core/session-cwd.ts";
@@ -83,7 +85,7 @@ export async function handleNewTab(
 	let createdTab: AgentTab | undefined;
 	const create = async () => {
 		const tab = await tabManager.createTab(title ? { title } : {});
-		if (title && tab.runtime.session.sessionManager.getSessionName() !== title) {
+		if (title && tab.runtime && tab.runtime.session.sessionManager.getSessionName() !== title) {
 			tab.runtime.session.setSessionName(title);
 		}
 		createdTab = tab;
@@ -190,11 +192,11 @@ export async function handleResumeIntoTab(host: ResumeTabHost, sessionPath: stri
 	// draft, so the host skips the handover there.
 	host.saveComposerDraft();
 
-	const open = tabManager.list().find((tab) => tab.runtime.session.sessionFile === sessionPath);
+	const open = tabManager.list().find((tab) => tabSessionFile(tab) === sessionPath);
 	if (open) {
-		// Focus moves in the manager first, the way activateTab does it, so the tab bar
-		// and every command that follows the manager's focus agree with the activation.
-		tabManager.activate(open.id);
+		// Focus moves in the manager first for already-loaded tabs, the way activateTab does it;
+		// deferred tabs move focus inside activateTab once materialized.
+		if (open.runtime) tabManager.activate(open.id);
 		await host.activateTab(open);
 		host.showStatus(`Session is already open in tab "${open.title}".`);
 		return;
@@ -275,7 +277,7 @@ export async function handleDeleteTabs(
 		);
 		return;
 	}
-	const paths = targets.map((tab) => tab.runtime.session.sessionFile).filter((item): item is string => Boolean(item));
+	const paths = targets.map((tab) => tabSessionFile(tab)).filter((item): item is string => Boolean(item));
 	if (paths.length === 0) {
 		host.showError("No saved session files to delete.");
 		return;
@@ -284,7 +286,7 @@ export async function handleDeleteTabs(
 	// The sessions this command removes from the shared layout. Read before the tabs close,
 	// and forgotten explicitly afterwards: the delta publish derives its removals from the
 	// last local snapshot, which misses ids a failed or interrupted publish never recorded.
-	const deletedSessionIds = targets.map((tab) => tab.runtime.session.sessionManager.getSessionId());
+	const deletedSessionIds = targets.map((tab) => tabSessionId(tab));
 	const errors: string[] = [];
 	let deleted = 0;
 	let replacementVetoed = false;
@@ -302,7 +304,7 @@ export async function handleDeleteTabs(
 				record(await deleteOneTab(tabManager, tab));
 				host.disposeTabUi(tab.id);
 			}
-			const keepPath = keep.runtime.session.sessionFile;
+			const keepPath = tabSessionFile(keep);
 			// An extension can veto the replacement through `session_before_switch`. The tab then keeps
 			// its conversation, so its file has to stay where that session writes: moving it to the
 			// trash leaves the live session appending to a path that is no longer there.
@@ -327,7 +329,7 @@ export async function handleDeleteTabs(
 	try {
 		await (host.sharedTabLayout?.transaction(runDelete) ?? runDelete());
 	} finally {
-		const liveSessionIds = new Set(tabManager.list().map((tab) => tab.runtime.session.sessionManager.getSessionId()));
+		const liveSessionIds = new Set(tabManager.list().map((tab) => tabSessionId(tab)));
 		host.sharedTabLayout?.forgetSessions(deletedSessionIds.filter((id) => !liveSessionIds.has(id)));
 	}
 

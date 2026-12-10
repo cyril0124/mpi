@@ -48,7 +48,12 @@ import {
 	createFollowUpQueueState,
 	type FollowUpQueueState,
 } from "../../../../core/mixcode/follow-up/runtime-follow-up-queue.ts";
-import type { AgentTab, TabManager } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
+import {
+	type AgentTab,
+	type MaterializedAgentTab,
+	type TabManager,
+	tabWorkdir,
+} from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { isTabColorName } from "../../../../core/mixcode/multi-tab/types.ts";
 import { findExactModelReferenceMatch } from "../../../../core/model-resolver.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../../../core/slash-commands.ts";
@@ -159,14 +164,16 @@ export function batchFollowUpHostFor(host: BatchCommandHost, tabId: string): Fol
 		return tab;
 	};
 	const port: OwnerQueuePort = {
-		ownerSession: (id) => host.tabManager?.get(id)?.runtime.session,
+		ownerSession: (id) => host.tabManager?.get(id)?.runtime?.session,
 		promptOwner: (id, text, preflightResult) => {
 			const tab = requireTab(id);
-			return host.withTabConsole(tab, () => tab.runtime.session.prompt(text, { preflightResult }));
+			if (!tab.runtime) throw new Error(`Error: Batch tab '${tab.title}' is not loaded`);
+			const session = tab.runtime.session;
+			return host.withTabConsole(tab, () => session.prompt(text, { preflightResult }));
 		},
 		runOwnerCommand: (id, text) => dispatchBatchOwnerInput(host, requireTab(id), text),
 		isOwnerCommandText: (id, text) => {
-			const session = host.tabManager?.get(id)?.runtime.session;
+			const session = host.tabManager?.get(id)?.runtime?.session;
 			return session ? isQueuedFollowUpCommandFor(session, text) : false;
 		},
 		isCompactionClaimed: () => host.compactionClaimed,
@@ -179,8 +186,12 @@ export function batchFollowUpHostFor(host: BatchCommandHost, tabId: string): Fol
 	return createOwnerFollowUpHost(port, tabId);
 }
 
-/** Bind a tab's extensions if needed, then require the bind to have succeeded. */
+/** Materialize a deferred tab if needed, then bind its extensions and require success. */
 async function ensureTabExtensionsBound(host: BatchCommandHost, tab: AgentTab): Promise<void> {
+	if (!tab.runtime && host.tabManager) {
+		await host.tabManager.materializeTab(tab.id);
+	}
+	if (!tab.runtime) throw new Error(`Error: Batch tab '${tab.title}' failed to load`);
 	if (host.boundSessions?.has(tab.runtime.session)) return;
 	await host.bindTabExtensions(tab);
 	if (!host.boundSessions?.has(tab.runtime.session)) {
@@ -212,9 +223,11 @@ export async function dispatchBatchOwnerInput(host: BatchCommandHost, tab: Agent
 	}
 	if (await runOwnerLocalCommand(host, tab, trimmed)) return;
 	await ensureTabExtensionsBound(host, tab);
+	if (!tab.runtime) throw new Error(`Error: Batch tab '${tab.title}' failed to load`);
+	const session = tab.runtime.session;
 	await host.withTabConsole(tab, async () => {
-		const streamingBehavior = tab.runtime.session.isStreaming ? "followUp" : undefined;
-		await tab.runtime.session.prompt(input, streamingBehavior ? { streamingBehavior } : undefined);
+		const streamingBehavior = session.isStreaming ? "followUp" : undefined;
+		await session.prompt(input, streamingBehavior ? { streamingBehavior } : undefined);
 	});
 }
 
@@ -231,6 +244,8 @@ export async function runOwnerLocalCommand(host: BatchCommandHost, tab: AgentTab
 	const name = match?.[1];
 	if (!name) return false;
 	const args = (match?.[2] ?? "").trim();
+	if (!tab.runtime && host.tabManager) await host.tabManager.materializeTab(tab.id);
+	if (!tab.runtime) throw new Error(`Error: Batch tab '${tab.title}' failed to load`);
 	const session = tab.runtime.session;
 	switch (name) {
 		case "color": {
@@ -309,9 +324,11 @@ function buildSnapshot(input: {
 		tabs: input.manager.list().map((tab) => ({
 			name: tab.title,
 			sessionId: tab.id,
-			workdir: tab.runtime.cwd,
-			model: `${tab.runtime.session.model?.provider ?? ""}/${tab.runtime.session.model?.id ?? ""}`,
-			thinking: tab.runtime.session.thinkingLevel,
+			workdir: tabWorkdir(tab),
+			model: tab.runtime
+				? `${tab.runtime.session.model?.provider ?? ""}/${tab.runtime.session.model?.id ?? ""}`
+				: "/",
+			thinking: tab.runtime?.session.thinkingLevel ?? "off",
 			status: tab.status,
 		})),
 		models: input.catalog.map(catalogModelToInfo),
@@ -340,25 +357,33 @@ function resolveModelReference(
  * A workdir is only accepted when it matches the tab's own: moving an existing
  * session to another directory is not supported by the batch path.
  */
-async function applyTabConfig(tab: AgentTab, config: BatchTabConfig, catalog: readonly CatalogModel[]): Promise<void> {
-	if (config.workdir !== undefined && path.resolve(tab.runtime.cwd) !== path.resolve(config.workdir)) {
+async function applyTabConfig(
+	manager: TabManager,
+	tab: AgentTab,
+	config: BatchTabConfig,
+	catalog: readonly CatalogModel[],
+): Promise<void> {
+	if (config.workdir !== undefined && path.resolve(tabWorkdir(tab)) !== path.resolve(config.workdir)) {
 		throw new Error("Error: changing an existing batch tab workdir is not supported");
 	}
+	if (!tab.runtime) await manager.materializeTab(tab.id);
+	if (!tab.runtime) throw new Error(`Error: Batch tab '${tab.title}' failed to load`);
+	const session = tab.runtime.session;
 	if (config.model) {
 		const model = catalog.find(
 			(candidate) => candidate.provider === config.model!.provider && candidate.id === config.model!.modelId,
 		);
 		if (!model) throw new Error(`Error: Batch model is unavailable: ${config.model.id}`);
-		await tab.runtime.session.setModel(model, { persist: false });
+		await session.setModel(model, { persist: false });
 	}
-	if (config.thinking) tab.runtime.session.setThinkingLevel(config.thinking, { persist: false });
-	if (config.contextLimit !== undefined) applyContextLimitToSession(tab, config.contextLimit, tab.runtime.session);
+	if (config.thinking) session.setThinkingLevel(config.thinking, { persist: false });
+	if (config.contextLimit !== undefined) applyContextLimitToSession(tab, config.contextLimit, session);
 }
 
 /** The tab the invocation is anchored on: its model resolves bare ids and its workdir the script path. */
 function anchorTab(manager: TabManager): { tab: AgentTab; model: BatchResolvedModel } | undefined {
 	const tab = manager.getActive();
-	const model = tab.runtime.session.model;
+	const model = tab.runtime?.session.model;
 	return model ? { tab, model: catalogModelToResolved(model) } : undefined;
 }
 
@@ -381,12 +406,12 @@ function createExecutorHost(input: {
 	// A new tab is configured before its extensions bind, so `session_start` sees the
 	// requested model/thinking; the bind must settle before the name is persisted and
 	// the tab is shown, so a failed setup never looks like a ready batch tab.
-	const lifecyclePort: BatchLifecyclePort<AgentTab> = {
+	const lifecyclePort: BatchLifecyclePort<MaterializedAgentTab> = {
 		createRawTab: (request) => manager.createTab({ title: request.name, workdir: request.workdir }),
-		configureTab: (tab, config) => applyTabConfig(tab, config, catalog),
+		configureTab: (tab, config) => applyTabConfig(manager, tab, config, catalog),
 		bindExtensions: (tab) => host.bindTabExtensions(tab),
-		isExtensionsBound: (tab) => host.boundSessions?.has(tab.runtime.session) ?? false,
-		persistSessionName: (tab, name) => tab.runtime.session.setSessionName(name),
+		isExtensionsBound: (tab) => (tab.runtime ? (host.boundSessions?.has(tab.runtime.session) ?? false) : false),
+		persistSessionName: (tab, name) => tab.runtime?.session.setSessionName(name),
 		lockTitle: (tab, name) => manager.lockTitle(tab.id, name),
 		showTab: (tab) => host.showTab(tab),
 	};
@@ -397,7 +422,7 @@ function createExecutorHost(input: {
 			return tab ? { sessionId: tab.id } : undefined;
 		},
 		resolveModelByTitle: (title) => {
-			const model = findTab(title)?.runtime.session.model;
+			const model = findTab(title)?.runtime?.session.model;
 			return model ? catalogModelToResolved(model) : undefined;
 		},
 		tabExists: (title) => Boolean(findTab(title)),
@@ -412,9 +437,11 @@ function createExecutorHost(input: {
 			const tab = await createBatchTab(lifecyclePort, request, config);
 			return tab.id;
 		},
-		configureTab: (sessionId, config) => applyTabConfig(requireTab(sessionId), config, catalog),
+		configureTab: (sessionId, config) => applyTabConfig(manager, requireTab(sessionId), config, catalog),
 		clearTab: async (sessionId) => {
 			const tab = requireTab(sessionId);
+			if (!tab.runtime) await manager.materializeTab(tab.id);
+			if (!tab.runtime) throw new Error(`Error: Batch tab '${tab.title}' failed to load`);
 			await tab.runtime.session.resetLeafToRoot();
 			// `resetLeafToRoot()` empties the session in place, so a transcript mounted on
 			// this tab is now stale.
@@ -471,7 +498,7 @@ async function loadBatchInvocation(host: BatchCommandHost, file: string, args: s
 	const manager = host.tabManager;
 	if (!manager) throw new Error("Error: /batch requires multi-tab runtime support");
 	const anchor = anchorTab(manager);
-	if (!anchor) throw new Error("Error: /batch requires an active model");
+	if (!anchor?.tab.runtime) throw new Error("Error: /batch requires an active model");
 	const workdir = host.homeActive ? host.homeWorkdir : anchor.tab.runtime.cwd;
 	const catalog = anchor.tab.runtime.session.modelRuntime.getAvailableSnapshot();
 	const context = buildSnapshot({ manager, workdir, args, catalog, defaultProvider: anchor.model.provider });

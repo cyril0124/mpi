@@ -17,7 +17,8 @@ import {
 } from "../../../../core/mixcode/ctl/instance-registry.ts";
 import { HOME_TAB_ID } from "../../../../core/mixcode/home/home-state.ts";
 import { mixcodeRootStateDir } from "../../../../core/mixcode/multi-tab/mixcode-state.ts";
-import type { AgentTab } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
+import { type AgentTab, tabSessionId, tabWorkdir } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
+import { SessionManager } from "../../../../core/session-manager.ts";
 import { type CtlDumpAdapter, dumpTabSurface } from "./ctl-dump.ts";
 import { type CtlSubmitAdapter, submitCtlPrompt } from "./ctl-submit.ts";
 
@@ -47,13 +48,29 @@ function getBranchMessages(session: AgentSession): AgentMessage[] {
 	return messages;
 }
 
+function getTabBranchMessages(tab: AgentTab): AgentMessage[] {
+	if (tab.runtime) return getBranchMessages(tab.runtime.session);
+	const sessionPath = tab.deferred?.sessionPath;
+	if (!sessionPath || !fsSync.existsSync(sessionPath)) return [];
+	try {
+		const sm = SessionManager.open(sessionPath, undefined, tab.deferred?.workdir);
+		const messages: AgentMessage[] = [];
+		for (const entry of sm.getBranch()) {
+			if (entry.type === "message") messages.push(entry.message);
+		}
+		return messages;
+	} catch {
+		return [];
+	}
+}
+
 function toCtlTabHandle(tab: AgentTab): CtlTabHandle {
 	return {
 		get id() {
 			return tab.id;
 		},
 		get sessionId() {
-			return tab.runtime.session.sessionId;
+			return tabSessionId(tab);
 		},
 		get title() {
 			return tab.title;
@@ -67,7 +84,7 @@ function toCtlTabHandle(tab: AgentTab): CtlTabHandle {
 		set draftInput(value: string) {
 			tab.draftInput = value;
 		},
-		getMessages: () => getBranchMessages(tab.runtime.session),
+		getMessages: () => getTabBranchMessages(tab),
 	};
 }
 
@@ -218,9 +235,9 @@ export class InteractiveCtlHost {
 	private buildSnapshotTabs(): InstanceRegistryTabSnapshot[] {
 		return this.adapter.listTabs().map((tab, index) => ({
 			index,
-			sessionId: tab.runtime.session.sessionId,
+			sessionId: tabSessionId(tab),
 			title: tab.title,
-			workdir: tab.runtime.cwd,
+			workdir: tabWorkdir(tab),
 			status: tab.loading ? "Not Ready" : tab.status,
 			unreadDone: tab.unread,
 			waitingForInputCount: this.adapter.waitingInteractionCount(tab.id),

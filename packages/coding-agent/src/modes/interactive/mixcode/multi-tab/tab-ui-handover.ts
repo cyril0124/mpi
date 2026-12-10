@@ -143,9 +143,11 @@ export class TabUiHandover {
 			this.captureTranscript(outgoingId);
 			controller.detachTabUi(outgoingId);
 		}
+		if (!tab.runtime) return;
+		const tabRuntime = tab.runtime;
 		runtime.unsubscribe?.();
 		runtime.unsubscribe = undefined;
-		runtime.current = tab.runtime;
+		runtime.current = tabRuntime;
 		controller.activeTabIdForUi = tab.id;
 		// Plain writes avoid invalidating every thinking block on a quiet cache restore.
 		view.hiddenThinkingLabel = controller.tabUi.get(tab.id)?.hiddenThinkingLabel;
@@ -166,7 +168,7 @@ export class TabUiHandover {
 		// departure is older than the live viewport, and putting it back would move the reader.
 		if (surfaceSwapped) this.restoreScroll(tab.id);
 		// A tab's first view reports its compaction history; coming back to one does not.
-		if (!this.departedSessions.has(tab.runtime.session.sessionManager.getSessionId())) {
+		if (!this.departedSessions.has(tabRuntime.session.sessionManager.getSessionId())) {
 			transcript.showCompactionHistory();
 		}
 		turn.endInterruptArm();
@@ -174,7 +176,7 @@ export class TabUiHandover {
 		runtime.subscribe();
 		controller.attachTabUi(tab.id);
 		if (this.pendingResourceBlocks.delete(tab.id)) {
-			setRegisteredThemes(tab.runtime.session.resourceLoader.getThemes().themes);
+			setRegisteredThemes(tabRuntime.session.resourceLoader.getThemes().themes);
 			extensions.showResources();
 		}
 
@@ -256,6 +258,7 @@ export class TabUiHandover {
 
 	/** Warm a background tab while Home covers the mounted transcript. */
 	warmTabTranscript(tab: AgentTab): void {
+		if (!tab.runtime) return;
 		const { runtime, transcript, extensions, view } = this.ports;
 		if (!view.homeActive) return;
 		const controller = extensions.controller;
@@ -310,6 +313,7 @@ export class TabUiHandover {
 
 	/** Reapply shortcuts for a ready session, or queue its first background bind. */
 	ensureSessionBound(tab: AgentTab): void {
+		if (!tab.runtime) return;
 		const session = tab.runtime.session;
 		if (this.boundSessions.has(session)) {
 			this.ports.extensions.setupShortcuts(session.extensionRunner);
@@ -321,6 +325,7 @@ export class TabUiHandover {
 
 	/** Queue each session once; the serial worker skips tabs closed before their bind starts. */
 	queueTabBind(tab: AgentTab): void {
+		if (!tab.runtime) return;
 		const session = tab.runtime.session;
 		if (this.boundSessions.has(session) || this.bindingSessions.has(session)) return;
 		if (!this.pendingTabBinds.has(session)) this.pendingTabBinds.set(session, tab);
@@ -347,7 +352,9 @@ export class TabUiHandover {
 
 	/** Share an in-flight bind; paint the queued frame first and leave failures retryable. */
 	bindTabExtensions(tab: AgentTab): Promise<void> {
-		const session = tab.runtime.session;
+		if (!tab.runtime) return Promise.resolve();
+		const tabRuntime = tab.runtime;
+		const session = tabRuntime.session;
 		if (this.boundSessions.has(session)) return Promise.resolve();
 		const existing = this.bindingSessions.get(session);
 		if (existing) return existing;
@@ -355,7 +362,7 @@ export class TabUiHandover {
 			// TUI renders on nextTick; a timer registered there lets that frame precede the walk.
 			process.nextTick(() => setTimeout(resolve, 0));
 		})
-			.then(() => this.ports.extensions.bind(tab.runtime, tab.id))
+			.then(() => this.ports.extensions.bind(tabRuntime, tab.id))
 			.then(
 				() => {
 					this.bindingSessions.delete(session);
@@ -380,12 +387,13 @@ export class TabUiHandover {
 	/** Clear loading for the roster entry that holds this exact session. */
 	private markTabReady(session: AgentSession): void {
 		const manager = this.ports.tabs.manager;
-		const tab = manager?.list().find((item) => item.runtime.session === session);
+		const tab = manager?.list().find((item) => item.runtime?.session === session);
 		if (tab) manager?.markLoaded(tab.id);
 	}
 
 	/** Mount a finished bind on its mounted tab; defer background resources until its next switch. */
 	mountBoundTabChrome(tab: AgentTab): void {
+		if (!tab.runtime) return;
 		const { runtime, extensions, view } = this.ports;
 		if (view.homeActive || extensions.controller.activeTabIdForUi !== tab.id) {
 			this.pendingResourceBlocks.add(tab.id);

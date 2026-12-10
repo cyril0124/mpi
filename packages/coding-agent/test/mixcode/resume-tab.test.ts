@@ -107,14 +107,14 @@ describe("resume into a new tab", () => {
 	it("opens the picked session beside the focused tab and keeps that tab's session", async () => {
 		const focused = await client();
 		harness.setResponses([fauxAssistantMessage("focused reply")]);
-		await focused.manager.getActive().runtime.session.prompt("focused question");
-		const focusedFile = focused.manager.getActive().runtime.session.sessionFile!;
-		const focusedTexts = messageTexts(focused.manager.getActive().runtime.session.sessionManager);
+		await focused.manager.getActive().runtime!.session.prompt("focused question");
+		const focusedFile = focused.manager.getActive().runtime!.session.sessionFile!;
+		const focusedTexts = messageTexts(focused.manager.getActive().runtime!.session.sessionManager);
 
 		// A session file on disk that no tab holds, the way a closed tab leaves one.
 		const closed = await client();
 		harness.setResponses([fauxAssistantMessage("resumed reply")]);
-		const closedSession = closed.manager.getActive().runtime.session;
+		const closedSession = closed.manager.getActive().runtime!.session;
 		await closedSession.prompt("question for the closed tab");
 		closedSession.setSessionName("resumed-tab");
 		const closedFile = closedSession.sessionFile!;
@@ -132,34 +132,34 @@ describe("resume into a new tab", () => {
 		expect(trustCwds).toEqual([workdir]);
 
 		const resumed = focused.manager.list()[1]!;
-		expect(resumed.runtime.session.sessionFile).toBe(closedFile);
-		expect(messageTexts(resumed.runtime.session.sessionManager)).toEqual(closedTexts);
+		expect(resumed.runtime!.session.sessionFile).toBe(closedFile);
+		expect(messageTexts(resumed.runtime!.session.sessionManager)).toEqual(closedTexts);
 		expect(focused.displayedTabId).toBe(resumed.id);
 
 		// The tab that was in front kept its own session file and conversation.
 		const kept = focused.manager.list()[0]!;
-		expect(kept.runtime.session.sessionFile).toBe(focusedFile);
-		expect(messageTexts(kept.runtime.session.sessionManager)).toEqual(focusedTexts);
+		expect(kept.runtime!.session.sessionFile).toBe(focusedFile);
+		expect(messageTexts(kept.runtime!.session.sessionManager)).toEqual(focusedTexts);
 		expect(focused.manager.getActive().id).toBe(resumed.id);
 
 		// The resumed tab appends to the same file it was opened from; the tab in front
 		// keeps writing its own.
 		harness.setResponses([fauxAssistantMessage("more")]);
-		await resumed.runtime.session.prompt("another question");
-		expect(messageTexts(resumed.runtime.session.sessionManager)).toEqual([
+		await resumed.runtime!.session.prompt("another question");
+		expect(messageTexts(resumed.runtime!.session.sessionManager)).toEqual([
 			...closedTexts,
 			"another question",
 			"more",
 		]);
-		expect(focused.manager.getActive().runtime.session.sessionFile).not.toBe(focusedFile);
+		expect(focused.manager.getActive().runtime!.session.sessionFile).not.toBe(focusedFile);
 	});
 
 	it("focuses the tab that already holds the session instead of opening the file twice", async () => {
 		const a = await client();
 		harness.setResponses([fauxAssistantMessage("first reply")]);
 		const firstTab = a.manager.getActive();
-		await firstTab.runtime.session.prompt("first question");
-		const firstFile = firstTab.runtime.session.sessionFile!;
+		await firstTab.runtime!.session.prompt("first question");
+		const firstFile = firstTab.runtime!.session.sessionFile!;
 
 		const secondTab = await a.manager.createTab();
 		harness.setResponses([fauxAssistantMessage("second reply")]);
@@ -187,7 +187,7 @@ describe("resume into a new tab", () => {
 		expect(a.manager.getActive().id).toBe(firstTab.id);
 		// The composer text stays with the tab it was typed in.
 		expect(a.manager.get(secondTab.id)!.draftInput).toBe("draft");
-		expect(a.manager.list().filter((tab) => tab.runtime.session.sessionFile === firstFile)).toHaveLength(1);
+		expect(a.manager.list().filter((tab) => tab.runtime?.session.sessionFile === firstFile)).toHaveLength(1);
 	});
 
 	it("does not rebuild a tab that already holds the session and is the one on screen", async () => {
@@ -195,7 +195,7 @@ describe("resume into a new tab", () => {
 		// would reset the tab's live extension chrome to the empty parked record.
 		const a = await client();
 		const tab = a.manager.getActive();
-		const file = tab.runtime.session.sessionFile!;
+		const file = tab.runtime!.session.sessionFile!;
 
 		const calls: string[] = [];
 		await handleResumeIntoTab(
@@ -225,7 +225,7 @@ describe("resume into a new tab", () => {
 		// and the tab comes back with the draft in its composer.
 		const a = await client();
 		const tab = a.manager.getActive();
-		const file = tab.runtime.session.sessionFile!;
+		const file = tab.runtime!.session.sessionFile!;
 		a.manager.setDraft(tab.id, "DRAFT-KEEP-ME");
 		a.setEditorText("");
 		a.setHomeOwnsComposer(true);
@@ -245,7 +245,7 @@ describe("resume into a new tab", () => {
 		const stale = await createTabClient({ harness, workdir: goneWorkdir, sessionDir, agentDir });
 		clients.push(stale);
 		harness.setResponses([fauxAssistantMessage("stale reply")]);
-		const staleSession = stale.manager.getActive().runtime.session;
+		const staleSession = stale.manager.getActive().runtime!.session;
 		await staleSession.prompt("question from a deleted directory");
 		const staleFile = staleSession.sessionFile!;
 		await closeClient(stale);
@@ -268,15 +268,17 @@ describe("resume into a new tab", () => {
 		expect(prompts).toHaveLength(1);
 		expect(prompts[0]!.issue.sessionCwd).toBe(goneWorkdir);
 		// The fallback offered is the cwd the focused tab sits in, not the missing one.
-		expect(prompts[0]!.issue.fallbackCwd).toBe(focused.manager.getActive().runtime.cwd);
+		expect(prompts[0]!.issue.fallbackCwd).toBe(focused.manager.getActive().runtime!.cwd);
 		// The trust decision follows the cwd the session is actually opened in.
 		expect(trustCwds).toEqual([workdir]);
 		expect(focused.status).toEqual(["Resumed session in current cwd"]);
 
 		const resumed = focused.manager.list()[1]!;
-		expect(resumed.runtime.session.sessionFile).toBe(staleFile);
-		expect(resumed.runtime.cwd).toBe(workdir);
-		expect(readFileSync(resumed.runtime.session.sessionFile!, "utf8")).toContain("question from a deleted directory");
+		expect(resumed.runtime!.session.sessionFile).toBe(staleFile);
+		expect(resumed.runtime!.cwd).toBe(workdir);
+		expect(readFileSync(resumed.runtime!.session.sessionFile!, "utf8")).toContain(
+			"question from a deleted directory",
+		);
 	});
 
 	it("opens the tab through the /resume entry point, and replaces the session only without a tab manager", async () => {
@@ -288,7 +290,7 @@ describe("resume into a new tab", () => {
 		const a = await client();
 		const other = await client();
 		harness.setResponses([fauxAssistantMessage("other reply")]);
-		const otherSession = other.manager.getActive().runtime.session;
+		const otherSession = other.manager.getActive().runtime!.session;
 		await otherSession.prompt("question from the other tab");
 		const otherFile = otherSession.sessionFile!;
 		await closeClient(other);
@@ -298,11 +300,11 @@ describe("resume into a new tab", () => {
 			switched.push(path);
 			return { cancelled: false };
 		};
-		const keptFile = a.manager.getActive().runtime.session.sessionFile!;
+		const keptFile = a.manager.getActive().runtime!.session.sessionFile!;
 
 		// A host that holds tabs opens one and never replaces the session in place.
 		await entry.call({ tabManager: a.manager, handleResumeSession, resumeTabHost: () => host(a) }, otherFile);
-		expect(a.manager.list().map((tab) => tab.runtime.session.sessionFile)).toEqual([keptFile, otherFile]);
+		expect(a.manager.list().map((tab) => tab.runtime?.session.sessionFile)).toEqual([keptFile, otherFile]);
 		expect(switched).toEqual([]);
 
 		// The single-session host has no tab to open, so the session replaces the current one.

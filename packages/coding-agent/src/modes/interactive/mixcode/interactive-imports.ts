@@ -77,7 +77,16 @@ export {
 	resolveSessionPath,
 } from "../../../core/mixcode/multi-tab/mixcode-state.ts";
 export type { SharedTabLayout } from "../../../core/mixcode/multi-tab/shared-tab-layout.ts";
-export { type AgentTab, type TabManager, tabBusyReason } from "../../../core/mixcode/multi-tab/tab-manager.ts";
+export {
+	type AgentTab,
+	isTabLoaded,
+	type MaterializedAgentTab,
+	type TabManager,
+	tabBusyReason,
+	tabSessionFile,
+	tabSessionId,
+	tabWorkdir,
+} from "../../../core/mixcode/multi-tab/tab-manager.ts";
 export { waitForTabBindOrPark } from "../../../core/mixcode/multi-tab/tab-restore-park.ts";
 export {
 	defaultAgentTitle,

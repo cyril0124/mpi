@@ -16,7 +16,7 @@
 | 标签页手动排序 | 无 agent 标签页 | 将当前标签页移动一格，或直接移到首尾 | 共享布局保存调整后的顺序，见 [Agent 标签页](tabs.zh.md) |
 | 历史压缩次数提示 | 加载会话历史时显示 `Session compacted N times` | 每个会话在进程内显示一次：启动、首次进入该标签页、切换分支时显示；不参与状态行的复用，后续状态不会覆盖它；离开过的标签页再次返回时不再显示 | 切换标签页不会压缩会话 |
 | 标签页标题同步 | 无 agent 标签页 | 普通标签页跟随之后的会话改名，包括扩展发起的改名；batch 锁定的标题保留指定名字 | 已有名字的标签页也必须反映成功的会话改名；见[标题](tabs.zh.md#标题) |
-| 启动时恢复标签页 | 不适用（一个终端一个会话） | 停在扩展 `session_start` 对话框的标签页会把队列让给下一个标签页，在 Home 卡片上显示 `[input]`，答复后自行收尾 | 串行恢复不能等待人工输入；见 [Agent 标签页](tabs.zh.md#启动恢复) |
+| 启动时恢复标签页 | 不适用（一个终端一个会话） | 普通交互启动直接载入上次聚焦的持久化标签页，其余持久化标签页注册为按需加载的轻量占位标签页；停在扩展 `session_start` 对话框的标签页在 Home 卡片上显示 `[input]`，答复后自行收尾 | 保持多标签启动开销为 O(1)，且避免对话框阻塞启动；见 [Agent 标签页](tabs.zh.md#启动恢复) |
 | 输入框提交 | 输入文本走输入主循环，由该循环把队列投给当前会话 | 等待扩展之前锁定输入框所属的标签页和会话；提示与压缩队列保留该归属，本地命令执行前挂载原标签页，失败只恢复原标签页的空草稿；只有没有标签管理器时才用共享队列 | 等待期间切页不能把输入送到另一段对话，也不能覆盖另一页草稿；见 [Agent 标签页](tabs.zh.md#并发访问) |
 | `/fork` 消息选择 | 替换当前会话 | 在原标签页后创建独立标签页，标题追加 `-fork` 并自动去重，输入框填入所选消息 | 原对话与新分支可以并排保留 |
 | `/resume` | 用选中的会话替换当前会话 | 选中的会话在自己的标签页里打开；已在某标签页打开的会话则聚焦那个标签页 | 焦点标签页的对话与恢复出来的会话并存，且两个 runtime 不能同时往一个会话文件追加 |
@@ -139,12 +139,13 @@
 - `packages/coding-agent/src/modes/interactive/components/extension-selector.ts`：`keyShortcuts` 选项，以及扩展选择器上的 `y`/`n` 快捷键分支
 - `packages/coding-agent/src/core/keybindings.ts`
 - `packages/coding-agent/src/core/slash-commands.ts`
+- `packages/coding-agent/src/core/agent-session-services.ts`：支持注入可选的 `createResourceLoader` 工厂（供 `CachedResourceLoader` 复用只读资源扫描快照）及 `skipModelRuntimeRefresh` 选项（共享 `ModelRuntime` 且无扩展注册新 provider 时跳过重复离线 `refresh()`）
 - `packages/coding-agent/src/core/resource-loader.ts`：在 `ResourceLoader` / `DefaultResourceLoader`
   增加 `addExtensionPaths` 与 `removeExtensionPaths`，供标签页级临时本地扩展重载及失败回滚使用，
   不修改 `settings.json`
 - `packages/coding-agent/src/core/extensions/runner.ts` 为 MixCode 的命令面板和退出快捷键保留绑定。
 - `packages/coding-agent/src/modes/interactive/chat-viewport.ts`
-- `packages/coding-agent/src/main.ts`：在覆写 `MIXCODE_PID` 之前分发 `status`/`ctl` 子命令、`MIXCODE` 宿主标记、`MIXCODE_PID` 里的宿主进程 pid、每标签 `EventBus` 的登记，以及以 `initialBatch` 或以 dry-run 计划到达交互模式的 `--batch` 调用
+- `packages/coding-agent/src/main.ts`：在覆写 `MIXCODE_PID` 之前分发 `status`/`ctl` 子命令、`MIXCODE` 宿主标记、`MIXCODE_PID` 里的宿主进程 pid、通过 `resolveStartupRestoreSession` 直接启动上次活跃标签页、共享 `ResourceDiscoveryCache` 与 `skipModelRuntimeRefresh`、每标签 `EventBus` 的登记，以及以 `initialBatch` 或以 dry-run 计划到达交互模式的 `--batch` 调用
 - `packages/coding-agent/src/core/session-manager.ts`：导出 `getDefaultSessionDirPath`
 - `packages/coding-agent/src/index.ts`：为嵌入方再导出 `getDefaultSessionDirPath`
 - `packages/coding-agent/src/core/agent-session.ts`：手动压缩请求独立指定模型，在 abort 当前轮次前就标记压缩已激活的 claim，steering 与 follow-up 队列的摘除，`/reset` 用的 `resetLeafToRoot()`，`syncCacheWarmingMode()`（不写设置文件的 warming 重调），以及一行 `applyBashTabEnv` 调用，为最终生效的 `bash` 工具注入标签页级 `MIXCODE_TAB_TITLE` / `MIXCODE_FOCUSED_TAB_TITLE`

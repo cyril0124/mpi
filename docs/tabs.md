@@ -261,27 +261,25 @@ app.
 
 ## Startup restore
 
-On startup the previous layout is restored only when the starting session is persisted and holds
-no conversation turns — a fresh session, not `-r`/`--continue`. Every recorded tab is restored,
-skipping session files it cannot read, and the transient startup tab closes once the restored
-layout replaces it — unless its id is part of that layout, in which case it stays as that tab.
-Titles and colors are re-applied from `mixcode_state.json`; default-named tabs are renumbered so
-the dropped startup tab does not push them to the next free number.
+On plain interactive startup (no `--continue`, `-r`/`--resume`, `--session`, `--fork`,
+`--no-session`, `--batch`, or initial prompt arguments), the CLI boots directly into the previously
+active persisted tab instead of building and closing a transient startup tab. When an embedder
+constructs `InteractiveMode` directly with a fresh empty session, only the active persisted tab is
+loaded eagerly and the transient tab closes once the restored layout replaces it — unless its id is
+already part of that layout, in which case it stays as that tab.
 
-The layout appears in full before any of it is built: the tab bar gives every persisted tab a chip
-straight away, and Home (the visible surface) lists every persisted tab as a card, each carrying its
-spinner and the phase its tab is in. The tabs are then built one at a time, in the recorded order, so
-one session is in memory at a time and the session that opens is MixCode Home — with the tab that was
-focused last selected in the roster, not opened. During restore, `tab` and `shift+tab` skip tabs
-whose sessions are still being built. If you open a tab during restore, it stays focused as the
-remaining tabs finish loading.
+Every other persisted tab is registered as a lightweight deferred tab in the recorded order using its
+metadata from `open_tabs.json` and `mixcode_state.json` (title, color, workdir, and unread badge).
+Default-named tabs are renumbered so a dropped startup tab does not shift their numbers. Deferred tabs
+appear immediately in the tab bar, MixCode Home/Agents, Tab Jump, and `mpi status` without building an
+`AgentSessionRuntime` or binding extensions; each deferred tab materializes on demand when focused,
+targeted by `mpi ctl send-prompt`/`load-extension`, or acted on by `/batch`. Closing or deleting a
+deferred tab removes it (and trashes its session file on delete) without loading its runtime.
 
-A tab whose extension opens a dialog from its `session_start` handler parks there rather than
-finishing, and the queue moves on to the next tab instead of waiting for the answer. The parked tab
-reads `[input]` on its Home card while its chip keeps the loading spinner, until the dialog is
-answered on that tab. It then finishes on its own: its rename is written to the shared tab set and
-its transcript is warmed. A tab that fails to restore is marked `error` and the tabs behind it still
-load.
+If the active tab fails to restore, startup falls back to the next recorded tab; if none can load, the
+fresh startup tab stays open. A tab whose extension opens a dialog from its `session_start` handler
+parks there, reads `[input]` on its Home card while its chip keeps the loading spinner, and finishes
+on its own once the dialog is answered.
 
 ## Session deletion
 

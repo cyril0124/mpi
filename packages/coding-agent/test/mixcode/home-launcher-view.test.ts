@@ -461,7 +461,7 @@ describe("HomeController three-surface navigation and launch flow", () => {
 			mountHomeSurface: (surface) => {
 				mountedSurfaces.push(surface);
 			},
-			defaultLaunchModel: () => activeTab.runtime.session.model,
+			defaultLaunchModel: () => activeTab.runtime?.session.model,
 			defaultLaunchThinkingLevel: () => "medium",
 			setDefaultModelAndProvider: vi.fn(),
 			setDefaultThinkingLevel: vi.fn(),
@@ -550,9 +550,9 @@ describe("HomeController three-surface navigation and launch flow", () => {
 		await vi.waitFor(() => expect(harness.activatedTabs).toEqual(["t1"]));
 
 		expect(harness.createdTabWorkdirs).toEqual([]);
-		expect(tab1.runtime.session.setModel).toHaveBeenCalledWith(customModel, { persist: false });
-		expect(tab1.runtime.session.setThinkingLevel).toHaveBeenCalledWith("high", { persist: false });
-		expect(tab1.runtime.session.prompt).toHaveBeenCalledWith("Fix the home layout");
+		expect(tab1.runtime!.session.setModel).toHaveBeenCalledWith(customModel, { persist: false });
+		expect(tab1.runtime!.session.setThinkingLevel).toHaveBeenCalledWith("high", { persist: false });
+		expect(tab1.runtime!.session.prompt).toHaveBeenCalledWith("Fix the home layout");
 	});
 
 	it("spawns a new tab when Home launch workdir differs from the startup tab", async () => {
@@ -567,7 +567,7 @@ describe("HomeController three-surface navigation and launch flow", () => {
 		await vi.waitFor(() => expect(harness.activatedTabs).toEqual(["tab-2"]));
 
 		expect(harness.createdTabWorkdirs).toEqual(["/tmp/other-repo"]);
-		expect(harness.tabs[1]!.runtime.session.prompt).toHaveBeenCalledWith("Inspect other repo");
+		expect(harness.tabs[1]!.runtime!.session.prompt).toHaveBeenCalledWith("Inspect other repo");
 	});
 
 	it("attaches to the selected agent when Enter is pressed on Agents", async () => {

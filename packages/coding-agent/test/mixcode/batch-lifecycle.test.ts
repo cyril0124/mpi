@@ -9,7 +9,7 @@ import {
 	type BatchLifecycleTab,
 	createBatchTab,
 } from "../../src/core/mixcode/batch/batch-lifecycle.ts";
-import type { AgentTab } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
+import type { MaterializedAgentTab } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
 import {
 	type BatchCommandHost,
 	enqueueBatchPrompts,
@@ -57,7 +57,7 @@ function createWidgetUi(setup: Setup, tab: BatchLifecycleTab): ExtensionUIContex
 	} as unknown as ExtensionUIContext;
 }
 
-function createPort(setup: Setup, bindDelayMs = 10): BatchLifecyclePort<AgentTab> {
+function createPort(setup: Setup, bindDelayMs = 10): BatchLifecyclePort<MaterializedAgentTab> {
 	const { client, events } = setup;
 	return {
 		createRawTab: async (request) => {
@@ -197,8 +197,12 @@ function createBatchHost(setup: Setup): BatchCommandHost {
 		boundSessions: setup.bound,
 		compactionClaimed: false,
 		bindTabExtensions: async (tab) => {
+			if (!tab.runtime) return;
 			setup.bindCounts.set(tab.id, (setup.bindCounts.get(tab.id) ?? 0) + 1);
-			await tab.runtime.session.bindExtensions({ uiContext: createWidgetUi(setup, tab), mode: "tui" });
+			await tab.runtime.session.bindExtensions({
+				uiContext: createWidgetUi(setup, tab as MaterializedAgentTab),
+				mode: "tui",
+			});
 			setup.bound.add(tab.runtime.session);
 		},
 		showTab: (tab) => client.host.enqueueTabSwitch(() => client.switchActiveTab(tab)),

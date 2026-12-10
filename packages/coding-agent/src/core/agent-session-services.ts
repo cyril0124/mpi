@@ -39,8 +39,11 @@ export interface CreateAgentSessionServicesOptions {
 	agentDir?: string;
 	settingsManager?: SettingsManager;
 	modelRuntime?: ModelRuntime;
+	/** Skip the post-load `modelRuntime.refresh({ allowNetwork: false })` when no extension registers providers. */
+	skipModelRuntimeRefresh?: boolean;
 	modelRuntimeSignal?: AbortSignal;
 	extensionFlagValues?: Map<string, boolean | string>;
+	createResourceLoader?: (options: DefaultResourceLoaderOptions) => ResourceLoader;
 	resourceLoaderOptions?: Omit<DefaultResourceLoaderOptions, "cwd" | "agentDir" | "settingsManager">;
 	resourceLoaderReloadOptions?: ResourceLoaderReloadOptions;
 }
@@ -145,19 +148,24 @@ export async function createAgentSessionServices(
 			signal: options.modelRuntimeSignal,
 		}));
 	const settingsManager = options.settingsManager ?? SettingsManager.create(cwd, agentDir);
-	const resourceLoader = new DefaultResourceLoader({
+	const loaderOptions: DefaultResourceLoaderOptions = {
 		...(options.resourceLoaderOptions ?? {}),
 		cwd,
 		agentDir,
 		settingsManager,
-	});
+	};
+	const resourceLoader = options.createResourceLoader
+		? options.createResourceLoader(loaderOptions)
+		: new DefaultResourceLoader(loaderOptions);
 	await resourceLoader.reload(options.resourceLoaderReloadOptions);
 
 	const diagnostics: AgentSessionRuntimeDiagnostic[] = [];
 	const extensionsResult = resourceLoader.getExtensions();
+	let registeredRuntimeExtensions = false;
 	for (const { name, config, extensionPath } of extensionsResult.runtime.pendingProviderRegistrations) {
 		try {
 			modelRuntime.registerProvider(name, config);
+			registeredRuntimeExtensions = true;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			diagnostics.push({
@@ -170,6 +178,7 @@ export async function createAgentSessionServices(
 	for (const { provider, extensionPath } of extensionsResult.runtime.pendingNativeProviderRegistrations) {
 		try {
 			modelRuntime.registerNativeProvider(provider);
+			registeredRuntimeExtensions = true;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			diagnostics.push({
@@ -182,6 +191,7 @@ export async function createAgentSessionServices(
 	for (const { definition, extensionPath } of extensionsResult.runtime.pendingVirtualModelRegistrations) {
 		try {
 			modelRuntime.registerVirtualModel(definition);
+			registeredRuntimeExtensions = true;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			diagnostics.push({
@@ -191,7 +201,13 @@ export async function createAgentSessionServices(
 		}
 	}
 	extensionsResult.runtime.pendingVirtualModelRegistrations = [];
-	await modelRuntime.refresh({ allowNetwork: false });
+	// `ModelRuntime.create` already runs an offline refresh; skip repeating it when no extension
+	// registered providers and either we just created the runtime or the caller shared a fresh one.
+	const needsRefresh =
+		registeredRuntimeExtensions || (options.modelRuntime !== undefined && !options.skipModelRuntimeRefresh);
+	if (needsRefresh) {
+		await modelRuntime.refresh({ allowNetwork: false });
+	}
 	// A warning, like invalid settings: the runtime keeps working without the file's models, and an error would
 	// make the CLI exit.
 	const modelsJsonError = modelRuntime.getError();

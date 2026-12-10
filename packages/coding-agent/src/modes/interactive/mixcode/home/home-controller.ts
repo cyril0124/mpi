@@ -22,9 +22,10 @@ import {
 	visibleRosterIndices,
 } from "../../../../core/mixcode/home/home-state.ts";
 import type { IconMode } from "../../../../core/mixcode/mixcode-settings.ts";
-import type { AgentTab, TabManager } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
+import { type AgentTab, type TabManager, tabWorkdir } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { isWorkingStatus, type TabColorName, type TabLoadingPhase } from "../../../../core/mixcode/multi-tab/types.ts";
 import type { ToastType } from "../../../../core/mixcode/toast/toast.ts";
+import { SessionManager } from "../../../../core/session-manager.ts";
 import { resolvePath } from "../../../../utils/paths.ts";
 import type {
 	HomeLauncherAction,
@@ -640,7 +641,7 @@ export class HomeController {
 		if (!manager) return;
 		const targetWorkdir = this.resolvedLaunchWorkdir();
 		const tab = this.findReusableEmptyTab(targetWorkdir) ?? (await this.host.createLaunchTab(targetWorkdir));
-		if (!tab) {
+		if (!tab?.runtime) {
 			if (isHomeLauncherActive(this.host.homeSelection) && !this.host.editorText()) {
 				this.host.setEditorText(text);
 			}
@@ -677,7 +678,7 @@ export class HomeController {
 		const tabs = manager.list();
 		if (tabs.length !== 1) return undefined;
 		const only = tabs[0]!;
-		if (only.loading || only.status !== "idle") return undefined;
+		if (!only.runtime || only.loading || only.status !== "idle") return undefined;
 		const session = only.runtime.session;
 		if (session.isStreaming || session.messages.length > 0) return undefined;
 		if (path.resolve(only.runtime.cwd) !== path.resolve(targetWorkdir)) return undefined;
@@ -728,9 +729,8 @@ export class HomeController {
 	}
 
 	private cardFor(tab: AgentTab, snapshot: HomeSnapshot): HomeCard {
-		const session = tab.runtime.session;
 		const override = this.host.displayOverride("model");
-		const modelId = session.model?.id;
+		const modelId = tab.runtime?.session.model?.id;
 		return {
 			id: tab.id,
 			title: tab.title,
@@ -741,7 +741,7 @@ export class HomeController {
 			loadingPhase: tab.loading ? tab.loadingPhase : undefined,
 			workingStartedAt: tab.workingStartedAt,
 			lastWorkedAt: tab.lastWorkedAt,
-			workdir: this.host.displayWorkdir(tab.runtime.cwd),
+			workdir: this.host.displayWorkdir(tabWorkdir(tab)),
 			model: override || (modelId ? (modelId.split("/").pop() ?? modelId) : undefined),
 			tokens: snapshot.tokens,
 			contextWindow: snapshot.contextWindow,
@@ -755,6 +755,31 @@ export class HomeController {
 	 * and the Home page renders on every TUI frame.
 	 */
 	private snapshotFor(tab: AgentTab): HomeSnapshot {
+		if (!tab.runtime) {
+			const cached = this.messageCache.get(tab.id);
+			if (cached) return cached;
+			const sessionPath = tab.deferred?.sessionPath;
+			let messages = mapHomeMessages([]);
+			if (sessionPath && fs.existsSync(sessionPath)) {
+				try {
+					const ctx = SessionManager.open(sessionPath, undefined, tab.deferred?.workdir).buildSessionContext();
+					messages = mapHomeMessages(ctx.messages);
+				} catch {
+					// Leave preview empty if the deferred session file cannot be read.
+				}
+			}
+			const snapshot: HomeSnapshot = {
+				source: [],
+				length: 0,
+				newest: undefined,
+				newestText: "",
+				messages,
+				tokens: null,
+				contextWindow: 0,
+			};
+			this.messageCache.set(tab.id, snapshot);
+			return snapshot;
+		}
 		const session = tab.runtime.session;
 		const source = session.messages;
 		const newest = source[source.length - 1];

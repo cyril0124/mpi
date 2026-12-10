@@ -86,10 +86,11 @@ status chip aligned right). The selected row carries the selection background, a
 through the grouped visual order. When the list exceeds the row budget it windows around the
 selection and marks hidden rows with `↑ older above` / `↓ newer below`.
 
-While a startup restore is running, the roster lists the whole persisted layout from the first frame.
-A tab whose runtime is not built yet keeps its spinner, and its chip names the phase it is in:
-`session` or `resources` (the generic `loading` before a phase is known). A tab parked on an
-extension dialog reads `[input]` instead, whichever phase it is on.
+The roster lists the whole persisted layout from the first frame. Background persisted tabs sit
+idle as deferred placeholders without a spinner until opened or targeted. Any tab whose runtime is
+actively loading (during startup restore or on-demand materialization) shows its spinner and names
+its phase: `session` or `resources` (the generic `loading` before a phase is known). A tab parked
+on an extension dialog reads `[input]` instead, whichever phase it is on.
 
 When the startup check finds outdated extension packages, Home lists them below `[ Resume ]`
 aligned with the composer card (`Package Updates Available`,

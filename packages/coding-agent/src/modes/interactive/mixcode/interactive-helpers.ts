@@ -2,6 +2,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Component } from "@earendil-works/pi-tui";
 import type { CreateAgentSessionRuntimeFactory } from "../../../core/agent-session-runtime.ts";
 import { runWithConsoleTab } from "../../../core/mixcode/console-scope.ts";
+import type { StartupRestoreContext } from "../../../core/mixcode/multi-tab/startup-restore-plan.ts";
 import type { AgentTab } from "../../../core/mixcode/multi-tab/tab-manager.ts";
 import { keyDisplayText, keyText } from "../components/keybinding-hints.ts";
 import { primaryKeyGlyphText } from "../components/mixcode/key-hints.ts";
@@ -16,6 +17,8 @@ export interface MixcodeInteractiveModeOptions {
 	 * When omitted the instance stays single-session (one tab, no tab bar).
 	 */
 	createRuntime?: CreateAgentSessionRuntimeFactory;
+	/** Persisted tab context pre-loaded directly at CLI startup to skip building a throwaway tab #0. */
+	startupRestore?: StartupRestoreContext;
 }
 
 /** Fixed width of the quit dialog: one sentence and two buttons. */

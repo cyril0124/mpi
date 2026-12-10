@@ -1,21 +1,27 @@
-import * as path from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { OverlayHandle, TUI } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../../core/agent-session.ts";
+import type { AgentSessionRuntime } from "../../../../core/agent-session-runtime.ts";
+import type { ProjectTrustContext } from "../../../../core/extensions/index.ts";
 import { type HomeSelectionState, syncHomeSelectionToTab } from "../../../../core/mixcode/home/home-state.ts";
 import {
 	type MixcodeTabMeta,
 	readOpenTabs,
 	readTabMeta,
 	replaceOpenTabSessionIds,
-	resolveSessionPath,
 } from "../../../../core/mixcode/multi-tab/mixcode-state.ts";
 import type { SharedTabLayout } from "../../../../core/mixcode/multi-tab/shared-tab-layout.ts";
-import type { AgentTab, TabManager } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
+import {
+	buildTrashedDirsBySessionId,
+	isTrashedSessionInDirs,
+	SessionDirIndex,
+	type StartupRestoreContext,
+} from "../../../../core/mixcode/multi-tab/startup-restore-plan.ts";
+import { type AgentTab, type TabManager, tabSessionId } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { waitForTabBindOrPark } from "../../../../core/mixcode/multi-tab/tab-restore-park.ts";
 import { defaultAgentTitle, nextAvailableAgentTitle } from "../../../../core/mixcode/multi-tab/types.ts";
 import { sessionFileHasConversation } from "../../../../core/mixcode/session-file-conversation.ts";
-import { listTrash, moveToTrash } from "../../../../core/mixcode/session-trash.ts";
+import { moveToTrash } from "../../../../core/mixcode/session-trash.ts";
 import { getDefaultSessionDir, getDefaultSessionDirPath } from "../../../../core/session-manager.ts";
 import { TypedWordConfirmComponent } from "../../components/mixcode/typed-word-confirm/typed-word-confirm.ts";
 import type { BlockedStatus } from "../../program-status-reporter.ts";
@@ -40,6 +46,7 @@ export interface LoadRestoredTabsOptions {
 	persistedIds: readonly string[];
 	activeSessionId?: string;
 	trashedDirsBySessionId: ReadonlyMap<string, ReadonlySet<string>>;
+	startupRestore?: StartupRestoreContext;
 }
 
 export interface TabRestoreControllerHost {
@@ -48,6 +55,7 @@ export interface TabRestoreControllerHost {
 	readonly sharedTabLayout: SharedTabLayout | undefined;
 	readonly session: AgentSession;
 	readonly tabsWorkdir: string;
+	readonly startupRestore?: StartupRestoreContext;
 	readonly homeSelection: HomeSelectionState;
 	readonly activeTabIdForUi: string | undefined;
 	readonly ui: TUI;
@@ -58,6 +66,9 @@ export interface TabRestoreControllerHost {
 	setTabsRestoreAttempted(attempted: boolean): void;
 	isConversationMessage(message: AgentMessage): boolean;
 	activateHome(): Promise<void>;
+	enqueueTabSwitch(run: () => Promise<void>): Promise<void>;
+	projectTrustContext(cwd: string): ProjectTrustContext;
+	clearTabPreviewCache(tabId: string): void;
 	homeRoster(): HomeRosterEntry[];
 	bindTabExtensions(tab: AgentTab): Promise<void>;
 	warmTabTranscript(tab: AgentTab): void;
@@ -65,6 +76,7 @@ export interface TabRestoreControllerHost {
 	loadRestoredTabs(options: LoadRestoredTabsOptions): Promise<void>;
 	showStatus(message: string): void;
 	showWarning(message: string): void;
+	showError(message: string): void;
 	setExtensionDialogBlock<T>(status: BlockedStatus, promise: Promise<T>): Promise<T>;
 }
 
@@ -80,11 +92,6 @@ const CLOSE_ALL_SESSIONS_CONFIRM_WORD = "close";
 /** Status text for the sessions a restore dropped because they were deleted. */
 function deletedStatus(count: number): string {
 	return `skipped ${count} deleted session${count === 1 ? "" : "s"}`;
-}
-
-/** True when this session id was deleted from one of the directories the restore reads. */
-function isTrashedSession(trashedDirs: ReadonlySet<string> | undefined, dirs: readonly string[]): boolean {
-	return trashedDirs !== undefined && dirs.some((dir) => trashedDirs.has(dir));
 }
 
 /** Owns startup tab layout restoration, exit layout publishing, and typed-word bulk-session confirms. */
@@ -112,6 +119,64 @@ export class TabRestoreController {
 		this.host.tabs?.publishFocus();
 	}
 
+	/** Persist a canonical session-id rename once startup restore has settled. */
+	persistCanonicalSessionRename(fromId: string, toId: string): void {
+		if (toId === fromId || !this.host.getTabsRestoreAttempted()) return;
+		try {
+			replaceOpenTabSessionIds(this.host.tabsWorkdir, [{ from: fromId, to: toId }]);
+		} catch (error) {
+			this.host.showWarning(
+				`Could not update restored tab ids: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+		this.host.persistOpenTabs();
+	}
+
+	/** Bind extensions for `runtime` and publish any session-id replacement that `session_start` triggered. */
+	async bindWithCanonicalRename(
+		runtime: AgentSessionRuntime,
+		backgroundTabId: string,
+		bind: (runtime: AgentSessionRuntime, backgroundTabId: string) => Promise<void>,
+	): Promise<void> {
+		const beforeSessionId = runtime.session.sessionManager.getSessionId();
+		await bind(runtime, backgroundTabId);
+		const afterSessionId = runtime.session.sessionManager.getSessionId();
+		this.persistCanonicalSessionRename(beforeSessionId, afterSessionId);
+	}
+
+	/** Materialize a deferred tab's runtime on demand, persisting any canonical session-id rename. */
+	async ensureTabLoaded(tab: AgentTab): Promise<boolean> {
+		if (tab.runtime) return true;
+		const manager = this.host.tabManager;
+		if (!manager) return false;
+		try {
+			const { recordedSessionId, actualSessionId } = await manager.materializeTab(tab.id, {
+				projectTrustContextFactory: (cwd) => this.host.projectTrustContext(cwd),
+			});
+			this.persistCanonicalSessionRename(recordedSessionId, actualSessionId);
+			this.host.clearTabPreviewCache(tab.id);
+			return true;
+		} catch (error) {
+			this.host.showError(
+				`Failed to load tab "${tab.title}": ${error instanceof Error ? error.message : String(error)}`,
+			);
+			this.host.ui.requestRender();
+			return false;
+		}
+	}
+
+	/** Materialize a deferred tab inside the serialized switch queue so rapid switches cannot interleave. */
+	async activateDeferredTab(tab: AgentTab, mountLoadedTab: (tab: AgentTab) => Promise<void>): Promise<void> {
+		const manager = this.host.tabManager;
+		if (!manager) return;
+		await this.host.enqueueTabSwitch(async () => {
+			if (manager.get(tab.id) !== tab) return;
+			if (!(await this.ensureTabLoaded(tab))) return;
+			if (manager.get(tab.id) !== tab || !tab.runtime) return;
+			await mountLoadedTab(tab);
+		});
+	}
+
 	async restoreOpenTabsOnStartup(): Promise<boolean> {
 		const manager = this.host.tabManager;
 		if (!manager) {
@@ -122,9 +187,15 @@ export class TabRestoreController {
 		try {
 			const session = this.host.session;
 			if (!session.sessionManager.isPersisted()) return false;
+			const startupRestore = this.host.startupRestore;
 			// A fresh session may still hold a startup `custom` entry, so look for
 			// actual conversation turns to distinguish it from a resumed session.
-			if (session.sessionManager.buildSessionContext().messages.some((m) => this.host.isConversationMessage(m))) {
+			// When `main.ts` pre-loaded a persisted tab from `open_tabs.json`, that
+			// session already holds conversation turns by design.
+			if (
+				!startupRestore &&
+				session.sessionManager.buildSessionContext().messages.some((m) => this.host.isConversationMessage(m))
+			) {
 				return false;
 			}
 
@@ -136,31 +207,28 @@ export class TabRestoreController {
 			const meta = readTabMeta(this.host.tabsWorkdir);
 			const currentId = session.sessionManager.getSessionId();
 			const sessionDir = session.sessionManager.getSessionDir();
-			// The recorded startup session is already open as this instance's first tab.
-			const entries = snapshot.sessionIds.filter((id) => id !== currentId);
-			if (entries.length === 0) return false;
+			const preloadedId = startupRestore?.recordedSessionId;
+			// Entries that are not already mounted as the initial tab.
+			const entries = snapshot.sessionIds.filter((id) => id !== currentId && id !== preloadedId);
+			if (entries.length === 0 && !startupRestore) return false;
 			// Sessions sitting in the trash were deleted on purpose. A restore that rebuilt one of
 			// them leaves a placeholder file behind, so the id has to be checked against the trash
 			// rather than against the files on disk. The trash is shared across project directories
 			// and one session id can appear in several of them, so the directory the file came from
 			// is part of the match.
-			const trashedDirsBySessionId = new Map<string, Set<string>>();
-			for (const entry of await listTrash()) {
-				const dirs = trashedDirsBySessionId.get(entry.sessionId) ?? new Set<string>();
-				dirs.add(path.dirname(entry.originalPath));
-				trashedDirsBySessionId.set(entry.sessionId, dirs);
-			}
+			const trashedDirsBySessionId = await buildTrashedDirsBySessionId();
 
-			// List the whole persisted layout as loading chips and move to Home before the
-			// first tab is built, so the frame the user sees does not wait for the restore:
-			// the tabs are built one at a time behind it, each chip spinning until its tab
-			// is ready.
-			this.host.setRestoringTabs(
-				entries.map((id, index) => {
-					const tabMeta = meta.get(id);
-					return { id, title: tabMeta?.title ?? defaultAgentTitle(index + 1), color: tabMeta?.color };
-				}),
-			);
+			// List the whole persisted layout as loading chips only when startup still needs to
+			// eagerly build an active tab (when `main.ts` did not already boot into one).
+			const startupAlreadyInLayout = Boolean(startupRestore) || snapshot.sessionIds.includes(currentId);
+			if (!startupAlreadyInLayout) {
+				this.host.setRestoringTabs(
+					entries.map((id, index) => {
+						const tabMeta = meta.get(id);
+						return { id, title: tabMeta?.title ?? defaultAgentTitle(index + 1), color: tabMeta?.color };
+					}),
+				);
+			}
 			await this.host.activateHome();
 			enteredHome = true;
 			// Awaited: the loader is what settles the layout, and peer sync must not
@@ -175,6 +243,7 @@ export class TabRestoreController {
 				persistedIds: snapshot.sessionIds,
 				activeSessionId: snapshot.activeSessionId,
 				trashedDirsBySessionId,
+				startupRestore,
 			});
 			return true;
 		} catch (error) {
@@ -191,148 +260,210 @@ export class TabRestoreController {
 	}
 
 	/**
-	 * Build the restored tabs one at a time, in the order the layout recorded, and let
-	 * each one stop showing the loading spinner once its extensions are bound.
+	 * Restore the persisted tab layout in O(1) startup work: at most one active
+	 * tab is built eagerly (zero when `main.ts` already booted directly into it),
+	 * and every other persisted tab is registered as a lightweight deferred tab
+	 * that materializes on demand when visited or targeted.
 	 */
 	async loadRestoredTabs(options: LoadRestoredTabsOptions): Promise<void> {
 		const manager = this.host.tabManager;
 		if (!manager) return;
-		const { entries, meta, sessionDir, currentId, persistedIds, activeSessionId, trashedDirsBySessionId } = options;
+		const {
+			entries,
+			meta,
+			sessionDir,
+			currentId,
+			persistedIds,
+			activeSessionId,
+			trashedDirsBySessionId,
+			startupRestore,
+		} = options;
 		const initialId = manager.getActive().id;
 		const errors: string[] = [];
-		const restoredTabs: RestoredTab[] = [];
+		const failedCandidateIds = new Set<string>();
+		const restoredById = new Map<string, RestoredTab>();
 		// Recorded ids whose session opened under a different id; each one is written to
 		// the shared set once, before peer polling starts.
 		const renamedSessionIds = new Set<string>();
 		// Recorded ids whose session was deleted. The layout drops them so the next start
 		// does not read them again.
 		const deletedSessionIds: string[] = [];
+		const dirIndex = new SessionDirIndex();
+
+		const resolveEntryPath = (sessionId: string, workdir: string): string | undefined =>
+			dirIndex.resolve(sessionDir, sessionId) ?? dirIndex.resolve(getDefaultSessionDir(workdir), sessionId);
+
+		const recordRename = (fromId: string, toId: string): void => {
+			if (toId === fromId || renamedSessionIds.has(fromId)) return;
+			renamedSessionIds.add(fromId);
+			try {
+				replaceOpenTabSessionIds(this.host.tabsWorkdir, [{ from: fromId, to: toId }]);
+			} catch (error) {
+				this.host.showWarning(
+					`Could not update restored tab ids: ${error instanceof Error ? error.message : String(error)}`,
+				);
+			}
+		};
+
 		try {
+			// Filter trashed sessions up front and clean up empty shadow placeholders.
+			const nonDeletedEntries: Array<{
+				sessionId: string;
+				tabMeta: MixcodeTabMeta | undefined;
+				workdir: string;
+				sessionPath: string | undefined;
+			}> = [];
 			for (const sessionId of entries) {
-				const restoring = this.host.getRestoringTabs().find((item) => item.id === sessionId);
-				try {
-					const tabMeta = meta.get(sessionId);
-					const title = tabMeta?.title;
-					const workdir = tabMeta?.workdir ?? this.host.tabsWorkdir;
-					// A tab recorded under another workdir keeps its session in that workdir's
-					// default session dir, the same fallback the peer reconcile uses.
-					const sessionPath =
-						resolveSessionPath(sessionDir, sessionId) ??
-						resolveSessionPath(getDefaultSessionDir(workdir), sessionId);
-					// A deleted session does not come back as a tab, whether or not a restore already
-					// left a placeholder file under its id. The file is kept only when it holds turns of
-					// its own, so work done in a tab that came back this way is not thrown away with it.
-					if (
-						isTrashedSession(trashedDirsBySessionId.get(sessionId), [
-							sessionDir,
-							getDefaultSessionDirPath(workdir),
-						])
-					) {
-						deletedSessionIds.push(sessionId);
-						if (sessionPath && !sessionFileHasConversation(sessionPath)) {
-							// The placeholder shadowed the trashed original, because a session id resolves to
-							// its newest file. Moving it aside is what lets a `/resume-trash` restore land on
-							// the session the user meant.
-							try {
-								moveToTrash(sessionPath, { sessionId, title: title ?? sessionId });
-							} catch (error) {
-								// The tabs themselves restored; only this cleanup failed.
-								this.host.showWarning(
-									`Could not move a deleted session's placeholder: ${error instanceof Error ? error.message : String(error)}`,
-								);
-							}
-						}
-						continue;
-					}
-					// While the session is read, the placeholder chip names this phase.
-					if (restoring) restoring.phase = "session";
-					// The tab id is the persisted session id, so the chip already waiting for this
-					// entry becomes the tab's own chip. A missing session file is rebuilt under
-					// that same id, so the shared set keeps one id per tab rather than gaining a
-					// second one the next start would restore as another tab.
-					const tab = sessionPath
-						? await manager.openSessionTab(sessionPath, { title, workdir, id: sessionId, focus: false })
-						: await manager.createTab({ title, workdir, id: sessionId, sessionId, focus: false });
-					if (tabMeta?.color) manager.setColor(tab.id, tabMeta.color);
-					restoredTabs.push({
-						id: tab.id,
-						title,
-						titleLocked: tabMeta?.titleLocked,
-						unread: tabMeta?.unread ?? false,
-					});
-					// Bind before building the next tab: a session build at a time keeps the
-					// memory peak at one, and the bind's walk blocks the loop either way.
-					tab.loadingPhase = "resources";
-					if (restoring) restoring.phase = "resources";
-					// A bind that parks in an extension dialog waits on a human, so the queue moves
-					// on and lets the tabs behind it load; the parked bind still finishes on its own,
-					// so its bookkeeping runs whenever it lands.
-					const bind = this.host.bindTabExtensions(tab);
-					// The bind can replace the session, and a file whose header id differs from its
-					// name reveals the real id only here. A rename is written on sight rather than in a
-					// batch at the end, because a parked bind lands after this loop has finished and
-					// the shared membership must hold the real ids before peer polling starts.
-					const recordRename = (): void => {
-						const actualId = tab.runtime.session.sessionManager.getSessionId();
-						if (actualId === sessionId) return;
-						if (renamedSessionIds.has(sessionId)) return;
-						renamedSessionIds.add(sessionId);
+				const tabMeta = meta.get(sessionId);
+				const title = tabMeta?.title;
+				const workdir = tabMeta?.workdir ?? this.host.tabsWorkdir;
+				const sessionPath = resolveEntryPath(sessionId, workdir);
+				if (
+					isTrashedSessionInDirs(trashedDirsBySessionId.get(sessionId), [
+						sessionDir,
+						getDefaultSessionDirPath(workdir),
+					])
+				) {
+					deletedSessionIds.push(sessionId);
+					if (sessionPath && !sessionFileHasConversation(sessionPath)) {
+						// The placeholder shadowed the trashed original, because a session id resolves to
+						// its newest file. Moving it aside is what lets a `/resume-trash` restore land on
+						// the session the user meant.
 						try {
-							replaceOpenTabSessionIds(this.host.tabsWorkdir, [{ from: sessionId, to: actualId }]);
+							moveToTrash(sessionPath, { sessionId, title: title ?? sessionId });
 						} catch (error) {
 							this.host.showWarning(
-								`Could not update restored tab ids: ${error instanceof Error ? error.message : String(error)}`,
+								`Could not move a deleted session's placeholder: ${error instanceof Error ? error.message : String(error)}`,
 							);
 						}
-					};
-					const parked = (await waitForTabBindOrPark(tab, bind)) === "parked";
-					// A handler can replace the session before a later handler parks the bind, so
-					// the rename is recorded now as well, not only when the parked bind lands.
-					recordRename();
-					if (parked) {
-						void bind.then(() => {
-							recordRename();
-							this.host.warmTabTranscript(tab);
-						});
-					} else {
-						// Build the transcript here too, so the tab's first visit repaints parked
-						// blocks instead of building and cold-rendering them on the focus path.
-						this.host.warmTabTranscript(tab);
 					}
-				} catch (error) {
-					// Skip unreadable sessions and keep whatever restored so far.
-					errors.push(error instanceof Error ? error.message : String(error));
+					continue;
 				}
+				nonDeletedEntries.push({ sessionId, tabMeta, workdir, sessionPath });
 			}
-			// Deleted ids leave the shared set by name, before anything else publishes: the
-			// delta publish reports the local layout, and these ids were never part of a
-			// published baseline. A live tab can hold one of these ids anyway, because a bind
-			// can replace a session, and a live tab stays in the set.
-			const liveSessionIds = new Set(manager.list().map((tab) => tab.runtime.session.sessionManager.getSessionId()));
-			const forgottenSessionIds = deletedSessionIds.filter((id) => !liveSessionIds.has(id));
-			if (forgottenSessionIds.length > 0) this.host.sharedTabLayout?.forgetSessions(forgottenSessionIds);
-			// A layout that already records the startup session keeps that session's tab;
-			// closing it would leave the id in the shared set with no tab behind it.
-			const startupInLayout = persistedIds.includes(currentId);
+
+			// A layout that already records the startup session (or was pre-loaded by `main.ts`)
+			// keeps that session's tab as the single eagerly built runtime.
+			const preloadedRecordedId = startupRestore?.recordedSessionId;
+			const startupInLayout = Boolean(preloadedRecordedId) || persistedIds.includes(currentId);
+			let eagerTabId: string | undefined;
 			if (startupInLayout) {
-				const startupMeta = meta.get(currentId);
-				if (startupMeta?.title)
+				const metaKey = preloadedRecordedId ?? currentId;
+				const startupMeta = meta.get(metaKey);
+				if (preloadedRecordedId && preloadedRecordedId !== currentId) {
+					recordRename(preloadedRecordedId, currentId);
+				}
+				if (startupMeta?.title) {
 					manager.restoreTitle(initialId, startupMeta.title, { titleLocked: startupMeta.titleLocked });
+				}
 				manager.setColor(initialId, startupMeta?.color);
-				restoredTabs.push({
+				restoredById.set(metaKey, {
 					id: initialId,
 					title: startupMeta?.title,
 					titleLocked: startupMeta?.titleLocked,
 					unread: startupMeta?.unread ?? false,
 				});
+				eagerTabId = initialId;
+			} else if (nonDeletedEntries.length > 0) {
+				// No persisted tab is loaded yet (direct InteractiveMode startup with a transient tab):
+				// eagerly load only the active target tab (falling back to the next candidate on failure).
+				const activeCandidate = activeSessionId
+					? nonDeletedEntries.find((entry) => entry.sessionId === activeSessionId)
+					: undefined;
+				const eagerCandidates = activeCandidate
+					? [activeCandidate, ...nonDeletedEntries.filter((entry) => entry !== activeCandidate)]
+					: nonDeletedEntries;
+
+				for (const candidate of eagerCandidates) {
+					const { sessionId, tabMeta, workdir, sessionPath } = candidate;
+					const title = tabMeta?.title;
+					const restoring = this.host.getRestoringTabs().find((item) => item.id === sessionId);
+					try {
+						if (restoring) restoring.phase = "session";
+						const tab = sessionPath
+							? await manager.openSessionTab(sessionPath, { title, workdir, id: sessionId, focus: false })
+							: await manager.createTab({ title, workdir, id: sessionId, sessionId, focus: false });
+						if (tabMeta?.color) manager.setColor(tab.id, tabMeta.color);
+						restoredById.set(sessionId, {
+							id: tab.id,
+							title,
+							titleLocked: tabMeta?.titleLocked,
+							unread: tabMeta?.unread ?? false,
+						});
+						eagerTabId = tab.id;
+						tab.loadingPhase = "resources";
+						if (restoring) restoring.phase = "resources";
+						const bind = this.host.bindTabExtensions(tab);
+						const recordTabRename = (): void => {
+							recordRename(sessionId, tabSessionId(tab));
+						};
+						const parked = (await waitForTabBindOrPark(tab, bind)) === "parked";
+						recordTabRename();
+						if (parked) {
+							void bind.then(() => {
+								recordTabRename();
+							});
+						}
+						break;
+					} catch (error) {
+						failedCandidateIds.add(sessionId);
+						errors.push(error instanceof Error ? error.message : String(error));
+					}
+				}
 			}
+
+			// Register all remaining non-deleted persisted tabs as lightweight deferred tabs
+			// (only when at least one eager tab succeeded, so an all-failed restore retains the fresh tab).
+			if (eagerTabId) {
+				for (const entry of nonDeletedEntries) {
+					if (restoredById.has(entry.sessionId) || failedCandidateIds.has(entry.sessionId)) continue;
+					const { sessionId, tabMeta, workdir, sessionPath } = entry;
+					const tab = manager.registerDeferredTab({
+						id: sessionId,
+						sessionId,
+						workdir,
+						sessionPath,
+						title: tabMeta?.title,
+						titleLocked: tabMeta?.titleLocked,
+						color: tabMeta?.color,
+						unread: tabMeta?.unread ?? false,
+					});
+					restoredById.set(sessionId, {
+						id: tab.id,
+						title: tabMeta?.title,
+						titleLocked: tabMeta?.titleLocked,
+						unread: tabMeta?.unread ?? false,
+					});
+				}
+			}
+
+			// Build restoredTabs in the exact persisted order.
+			const restoredTabs: RestoredTab[] = [];
+			for (const persistedId of persistedIds) {
+				const item = restoredById.get(persistedId);
+				if (item) restoredTabs.push(item);
+			}
+			for (const item of restoredById.values()) {
+				if (!restoredTabs.includes(item)) restoredTabs.push(item);
+			}
+
+			// Deleted ids leave the shared set by name, before anything else publishes: the
+			// delta publish reports the local layout, and these ids were never part of a
+			// published baseline. A live tab can hold one of these ids anyway, because a bind
+			// can replace a session, and a live tab stays in the set.
+			const liveSessionIds = new Set(manager.list().map((tab) => tabSessionId(tab)));
+			const forgottenSessionIds = deletedSessionIds.filter((id) => !liveSessionIds.has(id));
+			if (forgottenSessionIds.length > 0) this.host.sharedTabLayout?.forgetSessions(forgottenSessionIds);
+
 			if (restoredTabs.length === 0) {
 				if (errors.length > 0) this.host.showWarning(`Could not restore tabs: ${errors[0]}`);
 				else if (deletedSessionIds.length > 0) this.host.showStatus(deletedStatus(deletedSessionIds.length));
 				return;
 			}
+
 			// A startup session outside the layout is the transient tab the restore replaces.
 			if (!startupInLayout && manager.size > 1) await manager.closeTab(initialId);
+			manager.reorder(restoredTabs.map((item) => item.id));
 			this.applyRestoredTabTitles(manager, restoredTabs);
 
 			const mountedId = this.host.homeSelection.active ? undefined : this.host.activeTabIdForUi;
@@ -340,7 +471,10 @@ export class TabRestoreController {
 			if (mountedTab) {
 				if (manager.getActive() !== mountedTab) manager.activate(mountedTab.id);
 			} else {
-				const target = restoredTabs.find((item) => item.id === activeSessionId)?.id ?? manager.list()[0]!.id;
+				const target =
+					(eagerTabId && manager.get(eagerTabId)?.id) ??
+					restoredTabs.find((item) => item.id === activeSessionId)?.id ??
+					manager.list()[0]!.id;
 				manager.activate(target);
 				syncHomeSelectionToTab(this.host.homeSelection, this.host.homeRoster(), target);
 			}

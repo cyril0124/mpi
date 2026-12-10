@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { type CtlLoadExtensionResult, normalizeLocalExtensionPath } from "../../../../cli/mixcode/ctl.ts";
-import type { AgentTab } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
+import { type AgentTab, tabWorkdir } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { runInTabConsole } from "../interactive-helpers.ts";
 
 export interface TabExtensionLoaderAdapter {
@@ -116,10 +116,11 @@ export class TabExtensionLoader {
 		rawPaths: readonly string[],
 		options: { baseCwd?: string; continuePrompt?: string } = {},
 	): Promise<CtlLoadExtensionResult> {
-		const resolvedPaths = await resolveLocalExtensionPaths(rawPaths, options.baseCwd ?? tab.runtime.cwd);
+		const resolvedPaths = await resolveLocalExtensionPaths(rawPaths, options.baseCwd ?? tabWorkdir(tab));
 		const continuePrompt = options.continuePrompt?.trim() || undefined;
 		await this.adapter.ensureSessionBound(tab);
 
+		if (!tab.runtime) throw new Error(`Tab is not loaded: ${tab.title}`);
 		const session = tab.runtime.session;
 		if (session.isStreaming || session.isCompacting || this.reloadingTabs.has(tab.id)) {
 			const existing = this.pendingByTab.get(tab.id);
@@ -153,7 +154,7 @@ export class TabExtensionLoader {
 		const pending = this.pendingByTab.get(tabId);
 		if (!pending || this.reloadingTabs.has(tabId)) return;
 		const tab = this.adapter.findTabById(tabId);
-		if (!tab) {
+		if (!tab?.runtime) {
 			this.pendingByTab.delete(tabId);
 			return;
 		}
@@ -199,7 +200,7 @@ export class TabExtensionLoader {
 		}
 		try {
 			const result = await this.load(tab, paths, {
-				baseCwd: tab.runtime.session.sessionManager.getCwd(),
+				baseCwd: tab.runtime?.session.sessionManager.getCwd() ?? tabWorkdir(tab),
 			});
 			const names = result.paths.map((item) => path.basename(item)).join(", ");
 			feedback.showStatus(result.queued ? `Queued extension (after turn): ${names}` : `Loaded extension: ${names}`);
@@ -214,6 +215,7 @@ export class TabExtensionLoader {
 		continuePrompt: string | undefined,
 		options: { notifyOnSuccess: boolean },
 	): Promise<void> {
+		if (!tab.runtime) throw new Error(`Tab is not loaded: ${tab.title}`);
 		this.reloadingTabs.add(tab.id);
 		const session = tab.runtime.session;
 		const resourceLoader = session.resourceLoader;

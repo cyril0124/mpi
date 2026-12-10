@@ -21,6 +21,7 @@ export interface TabControllerOptions {
 	readonly runtimeHost: AgentSessionRuntime;
 	readonly createRuntime: CreateAgentSessionRuntimeFactory | undefined;
 	readonly initialTitle: string;
+	readonly initialId?: string;
 	readonly agentDir: string;
 	readonly workdir: string;
 	readonly sessionDir: string;
@@ -55,6 +56,7 @@ export class TabController {
 		this.manager = new TabManager({
 			initialRuntime: options.runtimeHost,
 			initialTitle: options.initialTitle,
+			initialId: options.initialId,
 			createRuntime: options.createRuntime,
 			agentDir: options.agentDir,
 			onTabsChanged: options.onTabsChanged,

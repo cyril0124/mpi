@@ -821,7 +821,7 @@ describe("InteractiveCtlHost, submitCtlPrompt, and dumpTabSurface", () => {
 				workdir: "/repo/work",
 				getActiveSurfaceId: () => activeSurfaceId,
 				listTabs: () => [tabA, tabB],
-				findTabBySessionId: (id) => [tabA, tabB].find((tab) => tab.runtime.session.sessionId === id),
+				findTabBySessionId: (id) => [tabA, tabB].find((tab) => tab.runtime?.session.sessionId === id),
 				focusSurface: async (sessionId) => {
 					activeSurfaceId = sessionId;
 				},

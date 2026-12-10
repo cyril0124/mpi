@@ -12,7 +12,7 @@ import {
 	writeOpenTabs,
 } from "./mixcode-state.ts";
 import { type PeerTabSync, startPeerTabSync } from "./peer-tab-sync.ts";
-import { type AgentTab, type TabManager, tabBusyPhrase } from "./tab-manager.ts";
+import { type AgentTab, type TabManager, tabBusyPhrase, tabSessionId, tabWorkdir } from "./tab-manager.ts";
 
 interface TabSnapshot {
 	id: string;
@@ -73,7 +73,8 @@ export class SharedTabLayout {
 	/** Seed local sessions without replacing peer entries, then begin polling. */
 	start(): void {
 		if (this.started || this.disposed) return;
-		if (!this.options.manager.getActive().runtime.session.sessionManager.isPersisted()) return;
+		const persisted = this.options.manager.list().some((tab) => tab.runtime?.session.sessionManager.isPersisted());
+		if (!persisted) return;
 		// Must precede the first publish; publishing before adopting overwrites the record.
 		this.adoptStoredTabMeta();
 		this.started = true;
@@ -104,7 +105,7 @@ export class SharedTabLayout {
 				// This pass asked for the id the file name carries; the session's own id is
 				// in its header. Point the shared set at the real id, or the next pass asks
 				// for the stale one again and opens another tab.
-				const actualId = tab.runtime.session.sessionManager.getSessionId();
+				const actualId = tabSessionId(tab);
 				if (actualId !== sessionId) {
 					try {
 						replaceOpenTabSessionIds(this.options.workdir, [{ from: sessionId, to: actualId }]);
@@ -124,9 +125,7 @@ export class SharedTabLayout {
 			},
 			closeTab: async (sessionId) => {
 				const manager = this.options.manager;
-				const tab = manager
-					.list()
-					.find((entry) => entry.runtime.session.sessionManager.getSessionId() === sessionId);
+				const tab = manager.list().find((entry) => tabSessionId(entry) === sessionId);
 				if (!tab || tabBusyPhrase(tab) || manager.size <= 1) return;
 				const wasActive = manager.getActive() === tab;
 				await manager.closeTab(tab.id);
@@ -136,9 +135,7 @@ export class SharedTabLayout {
 			reorderTabs: (sessionIds) => {
 				const manager = this.options.manager;
 				const tabIds = sessionIds.flatMap((sessionId) => {
-					const tab = manager
-						.list()
-						.find((entry) => entry.runtime.session.sessionManager.getSessionId() === sessionId);
+					const tab = manager.list().find((entry) => tabSessionId(entry) === sessionId);
 					return tab ? [tab.id] : [];
 				});
 				manager.reorder(tabIds);
@@ -157,7 +154,7 @@ export class SharedTabLayout {
 		const manager = this.options.manager;
 		const meta = readTabMeta(this.options.workdir);
 		for (const tab of manager.list()) {
-			const stored = meta.get(tab.runtime.session.sessionManager.getSessionId());
+			const stored = meta.get(tabSessionId(tab));
 			if (!stored) continue;
 			if (stored.title) manager.restoreTitle(tab.id, stored.title, { titleLocked: stored.titleLocked });
 			manager.setColor(tab.id, stored.color);
@@ -185,7 +182,8 @@ export class SharedTabLayout {
 	 */
 	publishFocus(): void {
 		if (!this.started || this.disposed) return;
-		const active = this.options.manager.activeTab()?.runtime.session.sessionManager.getSessionId();
+		const activeTab = this.options.manager.activeTab();
+		const active = activeTab ? tabSessionId(activeTab) : undefined;
 		if (!active) return;
 		try {
 			// No membership change, so a peer's entries survive; the delta baseline follows the write.
@@ -248,11 +246,11 @@ export class SharedTabLayout {
 			id: tab.id,
 			tab,
 			meta: {
-				sessionId: tab.runtime.session.sessionManager.getSessionId(),
+				sessionId: tabSessionId(tab),
 				title: tab.title,
 				autoTitle: tab.autoTitle,
 				titleLocked: tab.titleLocked,
-				workdir: tab.runtime.cwd,
+				workdir: tabWorkdir(tab),
 				color: tab.color,
 				unread: tab.unread,
 			},
@@ -261,7 +259,8 @@ export class SharedTabLayout {
 
 	private remember(): void {
 		this.baseline = this.snapshot();
-		this.activeSessionId = this.options.manager.activeTab()?.runtime.session.sessionManager.getSessionId();
+		const active = this.options.manager.activeTab();
+		this.activeSessionId = active ? tabSessionId(active) : undefined;
 	}
 
 	/** Write the membership and metadata that changed since the last publish. */
@@ -277,7 +276,8 @@ export class SharedTabLayout {
 		});
 		const reordered =
 			next.length === this.baseline.length && next.some((tab, index) => tab.id !== this.baseline[index]?.id);
-		const active = this.options.manager.activeTab()?.runtime.session.sessionManager.getSessionId();
+		const activeTab = this.options.manager.activeTab();
+		const active = activeTab ? tabSessionId(activeTab) : undefined;
 		const activeChanged = active !== this.activeSessionId;
 		const changedMeta = next.filter(
 			(tab) => JSON.stringify(previousById.get(tab.id)?.meta) !== JSON.stringify(tab.meta),
@@ -302,8 +302,10 @@ export class SharedTabLayout {
 					for (const tab of removed) ordered = ordered.filter((id) => id !== tab.meta.sessionId);
 					for (const { previous, tab } of rebound) {
 						const index = ordered.indexOf(previous.meta.sessionId);
+						const existingIndex = ordered.indexOf(tab.meta.sessionId);
 						ordered = ordered.filter((id) => id !== tab.meta.sessionId);
 						if (index >= 0) ordered.splice(index, 1, tab.meta.sessionId);
+						else if (existingIndex >= 0) ordered.splice(existingIndex, 0, tab.meta.sessionId);
 						else ordered.push(tab.meta.sessionId);
 					}
 					keepLocalPlacementOfAddedTabs(ordered, added, next);
@@ -344,6 +346,7 @@ export class SharedTabLayout {
 
 	/** Make an empty persisted session resumable before peers see its id. */
 	private persistEmptySession(tab: AgentTab): void {
+		if (!tab.runtime) return;
 		const sessionManager = tab.runtime.session.sessionManager;
 		const file = sessionManager.getSessionFile();
 		if (!file || existsSync(file)) return;

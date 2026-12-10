@@ -1,8 +1,9 @@
+import * as fsSync from "node:fs";
 import type { Component } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import { HOME_TAB_ID } from "../../../../core/mixcode/home/home-state.ts";
 import type { AgentTab } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
-import type { SessionEntry } from "../../../../core/session-manager.ts";
+import { type SessionEntry, SessionManager } from "../../../../core/session-manager.ts";
 import {
 	InlineWidgetsComponent,
 	type InlineWidgetTabState,
@@ -141,20 +142,34 @@ export function dumpTabSurface(adapter: CtlDumpAdapter, sessionId: string, width
 	}
 	const tab = adapter.findTabBySessionId(sessionId);
 	if (!tab) throw new Error(`Unknown session: ${sessionId}`);
-	const session = tab.runtime.session;
-	const cached = adapter.cachedTranscriptComponents(tab.id, session);
 	let lines: string[];
-	if (cached) {
-		lines = [];
-		for (const component of cached) {
-			lines.push(...component.render(width));
+	if (!tab.runtime) {
+		const sessionPath = tab.deferred?.sessionPath;
+		let entries: SessionEntry[] = [];
+		if (sessionPath && fsSync.existsSync(sessionPath)) {
+			try {
+				const sm = SessionManager.open(sessionPath, undefined, tab.deferred?.workdir);
+				entries = chronologicalTranscriptEntries(sm.buildContextEntries(), sm.getBranch());
+			} catch {
+				entries = [];
+			}
 		}
-	} else {
-		const entries = chronologicalTranscriptEntries(
-			session.sessionManager.buildContextEntries(),
-			session.sessionManager.getBranch(),
-		);
 		lines = formatOffscreenEntries(tab, entries);
+	} else {
+		const session = tab.runtime.session;
+		const cached = adapter.cachedTranscriptComponents(tab.id, session);
+		if (cached) {
+			lines = [];
+			for (const component of cached) {
+				lines.push(...component.render(width));
+			}
+		} else {
+			const entries = chronologicalTranscriptEntries(
+				session.sessionManager.buildContextEntries(),
+				session.sessionManager.getBranch(),
+			);
+			lines = formatOffscreenEntries(tab, entries);
+		}
 	}
 	const widgets = adapter.renderTabWidgets?.(tab.id, width) ?? [];
 	if (widgets.length > 0) {

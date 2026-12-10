@@ -3,7 +3,6 @@ import { type Component, type Container, Text, type TUI } from "@earendil-works/
 import { describe, expect, test, vi } from "vitest";
 import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import { AgentSessionRuntime } from "../../src/core/agent-session-runtime.ts";
-import type { MixcodeTabMeta } from "../../src/core/mixcode/multi-tab/mixcode-state.ts";
 import type { AgentTab, TabManager } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
 import type { SessionEntry } from "../../src/core/session-manager.ts";
 import { HomeView, type HomeViewModel } from "../../src/modes/interactive/components/mixcode/home/home-view.ts";
@@ -313,7 +312,7 @@ describe("InteractiveMode tab handover integration", () => {
 			await host.bind(b);
 			host.manager.activate(a.id);
 			host.editor.setText("A parked draft");
-			await a.runtime.session.steer("CONSUMED-BACKGROUND-STEER");
+			await a.runtime!.session.steer("CONSUMED-BACKGROUND-STEER");
 			Reflect.set(host.mode, "runStartLeafId", "old-run");
 			Reflect.set(host.mode, "runVisibleOutput", true);
 			const reloadGate = deferred();
@@ -324,7 +323,7 @@ describe("InteractiveMode tab handover integration", () => {
 			await Promise.resolve();
 			expect(host.extensions.activeTabIdForUi).toBe(b.id);
 			const second = host.activate(a);
-			a.runtime.session.clearQueue();
+			a.runtime!.session.clearQueue();
 			reloadGate.resolve();
 			await Promise.all([first, second]);
 			reload.mockRestore();
@@ -340,7 +339,7 @@ describe("InteractiveMode tab handover integration", () => {
 			// A parked transcript whose branch moved rebuilds instead of restoring stale blocks.
 			const parked = host.chat.children[0];
 			await host.activate(b);
-			a.runtime.session.sessionManager.appendMessage({ role: "user", content: "A-NEW-ENTRY", timestamp: 99 });
+			a.runtime!.session.sessionManager.appendMessage({ role: "user", content: "A-NEW-ENTRY", timestamp: 99 });
 			await host.activate(a);
 			expect(host.chat.children[0]).not.toBe(parked);
 			expect(host.chat.render(100).map(stripAnsi).join("\n")).toContain("A-NEW-ENTRY");
@@ -354,7 +353,7 @@ describe("InteractiveMode tab handover integration", () => {
 		try {
 			const a = host.manager.getActive();
 			await host.rebind();
-			recordLongBashOutput(a.runtime.session, "A-BASH");
+			recordLongBashOutput(a.runtime!.session, "A-BASH");
 			host.mode.renderInitialMessages();
 			const b = await host.manager.createTab({ title: "B" });
 			await host.bind(b);
@@ -470,16 +469,18 @@ describe("InteractiveMode tab handover integration", () => {
 		}
 	});
 
-	test("startup loader warms bash with its tab's expansion and first focus reuses the prepared blocks", async () => {
+	test("warmTabTranscript warms bash with its tab's expansion and first focus reuses the prepared blocks", async () => {
 		const host = await fixture(1);
 		try {
 			await host.rebind();
 			const a = host.manager.getActive();
-			recordLongBashOutput(a.runtime.session, "A-BASH");
+			recordLongBashOutput(a.runtime!.session, "A-BASH");
 			host.mode.renderInitialMessages();
 			const originalChat = host.chat.children;
 			const originalLoaded = host.loaded.children;
 			recordLongBashOutput(host.harnesses[1].session, "B-BASH");
+			const b = await host.manager.createTab({ title: "B", focus: false });
+			await host.bind(b);
 			await host.home();
 			const warmed = new Map<string, Component>();
 			const renderEntries: (entries: SessionEntry[], options?: { updateFooter?: boolean }) => void = Reflect.get(
@@ -496,37 +497,13 @@ describe("InteractiveMode tab handover integration", () => {
 					}
 				},
 			);
-			const load: (options: {
-				entries: readonly string[];
-				meta: Map<string, MixcodeTabMeta>;
-				sessionDir: string;
-				currentId: string;
-				persistedIds: readonly string[];
-				activeSessionId?: string;
-				trashedDirsBySessionId: ReadonlyMap<string, ReadonlySet<string>>;
-			}) => Promise<void> = Reflect.get(host.mode, "loadRestoredTabs").bind(host.mode);
-			const ids = host.harnesses.slice(1).map((harness) => harness.sessionManager.getSessionId());
-			const currentId = a.runtime.session.sessionManager.getSessionId();
-			await load({
-				entries: ids,
-				meta: new Map(),
-				sessionDir: host.harnesses[0].tempDir,
-				currentId,
-				persistedIds: [currentId, ...ids],
-				activeSessionId: ids[1],
-				trashedDirsBySessionId: new Map(),
-			});
-			expect(host.trace.filter((step) => step.startsWith("bind:"))).toEqual(["bind:0", "bind:1", "bind:2"]);
-			expect(host.manager.list().every((tab) => !tab.loading)).toBe(true);
+			host.warm(b);
 			expect(Reflect.get(host.mode, "runtimeHost")).toBe(a.runtime);
 			expect(host.extensions.activeTabIdForUi).toBe(a.id);
-			expect(host.manager.getActive().id).toBe(ids[1]);
 			expect(Reflect.get(host.mode, "toolOutputExpanded")).toBe(false);
 			expect(host.chat.children).toBe(originalChat);
 			expect(host.loaded.children).toBe(originalLoaded);
 			expect(await host.capture()).toContain("MixCode / HOME");
-			const b = host.manager.get(ids[0]);
-			if (!b) throw new Error("The restored tab must exist");
 			expect(warmed.get(b.id)).toBeDefined();
 			await host.activate(b);
 			expect(host.chat.children[0]).toBe(warmed.get(b.id));
@@ -647,7 +624,7 @@ describe("InteractiveMode tab handover integration", () => {
 		const host = await fixture();
 		try {
 			const a = host.manager.getActive();
-			a.runtime.session.sessionManager.appendCompaction("HISTORICAL-SUMMARY", null, 35000);
+			a.runtime!.session.sessionManager.appendCompaction("HISTORICAL-SUMMARY", null, 35000);
 			await host.rebind();
 			host.mode.renderInitialMessages();
 			expect(await host.capture()).toContain("Session compacted 1 time");

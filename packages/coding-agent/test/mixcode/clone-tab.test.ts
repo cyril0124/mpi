@@ -76,7 +76,7 @@ describe("clone into a new tab", () => {
 	it("opens the source branch in a tab titled <source>-cloned and leaves the source file alone", async () => {
 		const a = await client();
 		harness.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
-		const sourceSession = a.manager.getActive().runtime.session;
+		const sourceSession = a.manager.getActive().runtime!.session;
 		await sourceSession.prompt("one");
 		await sourceSession.prompt("two");
 		const sourceManager = sourceSession.sessionManager;
@@ -103,7 +103,7 @@ describe("clone into a new tab", () => {
 		expect(a.manager.list().map((tab) => tab.title)).toEqual(["Agent-01", "Agent-01-cloned", "Agent-02"]);
 
 		const clone = a.manager.list()[1]!;
-		const cloneManager = clone.runtime.session.sessionManager;
+		const cloneManager = clone.runtime!.session.sessionManager;
 		expect(cloneManager.getSessionFile()).not.toBe(sourceFile);
 		expect(existsSync(cloneManager.getSessionFile()!)).toBe(true);
 		expect(cloneManager.getSessionName()).toBe("Agent-01-cloned");
@@ -120,14 +120,14 @@ describe("clone into a new tab", () => {
 
 		// The clone continues on its own; the source file stays as it was.
 		harness.setResponses([fauxAssistantMessage("third")]);
-		await clone.runtime.session.prompt("three");
+		await clone.runtime!.session.prompt("three");
 		expect(messageTexts(cloneManager)).toEqual([...sourceTexts, "three", "third"]);
 		expect(readFileSync(sourceFile, "utf8")).toBe(sourceBefore);
 	});
 
 	it("reports nothing to clone once the session has no leaf", async () => {
 		const a = await client();
-		const sourceSession = a.manager.getActive().runtime.session;
+		const sourceSession = a.manager.getActive().runtime!.session;
 		sourceSession.sessionManager.appendMessage(userMsg("only message"));
 		await sourceSession.resetLeafToRoot();
 		expect(sourceSession.sessionManager.getLeafId()).toBeNull();
@@ -196,8 +196,8 @@ describe("tab sessionDir and cwd inheritance", () => {
 			configureRuntime: () => {},
 		});
 		try {
-			expect(manager.getActive().runtime.session.sessionManager.usesDefaultSessionDir()).toBe(true);
-			expect(manager.getActive().runtime.session.sessionManager.getCustomSessionDir()).toBeUndefined();
+			expect(manager.getActive().runtime!.session.sessionManager.usesDefaultSessionDir()).toBe(true);
+			expect(manager.getActive().runtime!.session.sessionManager.getCustomSessionDir()).toBeUndefined();
 
 			// Creating a tab in another workdir must use that workdir's default session directory,
 			// not inherit the active tab's folder as a custom sessionDir.

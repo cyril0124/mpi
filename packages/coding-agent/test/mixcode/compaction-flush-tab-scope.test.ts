@@ -110,7 +110,7 @@ async function createTwoTabContext(options: {
 	});
 	const focus = (tab: Tab): void => {
 		manager.activate(tab.id);
-		context.runtimeHost = tab.runtime;
+		context.runtimeHost = tab.runtime!;
 		context.activeTabIdForUi = tab.id;
 	};
 	// `createTab` focuses the new tab; start with Agent-01 in front, which is where the

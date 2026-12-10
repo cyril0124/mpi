@@ -41,6 +41,13 @@ import {
  */
 const RECENT_TAB_MEMORY = 3;
 
+/** Backing metadata for a restored tab whose runtime is created on first access. */
+export interface DeferredTabSpec {
+	readonly sessionId: string;
+	readonly workdir: string;
+	readonly sessionPath?: string;
+}
+
 export interface AgentTab {
 	readonly id: string;
 	title: string;
@@ -82,8 +89,44 @@ export interface AgentTab {
 	/** Live `/context-limit` override, or undefined when the model's own window applies. */
 	contextLimit?: ContextLimitOverride;
 
-	readonly runtime: AgentSessionRuntime;
+	runtime: AgentSessionRuntime | undefined;
+	/** Present while the tab is a lightweight deferred placeholder awaiting first access. */
+	deferred?: DeferredTabSpec;
 	unsubscribe: () => void;
+}
+
+export type MaterializedAgentTab = AgentTab & { readonly runtime: AgentSessionRuntime };
+
+export interface MaterializeTabResult {
+	readonly tab: MaterializedAgentTab;
+	readonly recordedSessionId: string;
+	readonly actualSessionId: string;
+}
+
+/** Narrow a tab whose `AgentSessionRuntime` has been constructed. */
+export function isTabLoaded(tab: AgentTab): tab is MaterializedAgentTab {
+	return tab.runtime !== undefined;
+}
+
+/** Canonical session id of a loaded or deferred tab. */
+export function tabSessionId(tab: AgentTab): string {
+	if (tab.runtime) {
+		const session = tab.runtime.session;
+		return session.sessionManager?.getSessionId ? session.sessionManager.getSessionId() : session.sessionId;
+	}
+	return tab.deferred?.sessionId ?? tab.id;
+}
+
+/** Working directory of a loaded or deferred tab. */
+export function tabWorkdir(tab: AgentTab): string {
+	if (tab.runtime) return tab.runtime.cwd;
+	return tab.deferred?.workdir ?? process.cwd();
+}
+
+/** Session file path of a loaded or deferred tab, when known. */
+export function tabSessionFile(tab: AgentTab): string | undefined {
+	if (tab.runtime) return tab.runtime.session.sessionFile;
+	return tab.deferred?.sessionPath;
 }
 
 /**
@@ -91,6 +134,7 @@ export interface AgentTab {
  * is still being written and its runtime would be torn down mid-turn.
  */
 export function tabBusyPhrase(tab: AgentTab): string | undefined {
+	if (!tab.runtime) return undefined;
 	const session = tab.runtime.session;
 	if (session.isStreaming) return "the agent is streaming";
 	if (session.isCompacting) return "compaction is running";
@@ -113,7 +157,7 @@ export function tabBusyReason(tab: AgentTab): string | undefined {
 export function tabDeletionPhrase(tab: AgentTab): string | undefined {
 	const busy = tabBusyPhrase(tab);
 	if (busy) return busy;
-	if (tab.runtime.session.isBashRunning) return "a bash command is still running";
+	if (tab.runtime?.session.isBashRunning) return "a bash command is still running";
 	return undefined;
 }
 
@@ -132,6 +176,8 @@ function assertTabIdle(tab: AgentTab, action: "close" | "delete"): void {
 export interface TabManagerOptions {
 	initialRuntime: AgentSessionRuntime;
 	initialTitle: string;
+	/** Optional tab id for the initial runtime (used when booting directly into a persisted tab). */
+	initialId?: string;
 	createRuntime: CreateAgentSessionRuntimeFactory;
 	agentDir: string;
 	/** Called after any tab/status mutation so the UI can re-render the bar. */
@@ -155,6 +201,7 @@ export interface TabManagerOptions {
 export class TabManager {
 	private readonly createRuntime: CreateAgentSessionRuntimeFactory;
 	private readonly agentDir: string;
+	private readonly customSessionDir: string | undefined;
 	private readonly onTabsChanged: () => void;
 	private readonly onLayoutChanged: (() => void) | undefined;
 	private readonly configureRuntime: (runtime: AgentSessionRuntime) => void;
@@ -164,6 +211,7 @@ export class TabManager {
 	private readonly onCompactionEnd: ((tabId: string, willRetry: boolean) => void) | undefined;
 	private readonly onTabClosed: ((tabId: string, removedIndex: number) => void) | undefined;
 	private readonly tabs: AgentTab[] = [];
+	private readonly materializing = new Map<string, Promise<MaterializeTabResult>>();
 	private activeId: string;
 	/**
 	 * Set while MixCode Home is the surface in front. Home covers every tab, so the focused tab is
@@ -178,6 +226,7 @@ export class TabManager {
 	constructor(options: TabManagerOptions) {
 		this.createRuntime = options.createRuntime;
 		this.agentDir = options.agentDir;
+		this.customSessionDir = options.initialRuntime.session.sessionManager.getCustomSessionDir();
 		this.onTabsChanged = options.onTabsChanged;
 		this.onLayoutChanged = options.onLayoutChanged;
 		this.configureRuntime = options.configureRuntime;
@@ -186,7 +235,7 @@ export class TabManager {
 		this.onBackgroundRunFailed = options.onBackgroundRunFailed;
 		this.onCompactionEnd = options.onCompactionEnd;
 		this.onTabClosed = options.onTabClosed;
-		const tab = this.attachTab(options.initialTitle, options.initialRuntime);
+		const tab = this.attachTab(options.initialTitle, options.initialRuntime, options.initialId);
 		this.activeId = tab.id;
 		tab.activatedAt = Date.now();
 	}
@@ -278,9 +327,10 @@ export class TabManager {
 	async forkTab(
 		sourceId: string,
 		entryId: string,
-	): Promise<{ cancelled: boolean; tab?: AgentTab; selectedText?: string }> {
+	): Promise<{ cancelled: boolean; tab?: MaterializedAgentTab; selectedText?: string }> {
 		const sourceTab = this.get(sourceId);
 		if (!sourceTab) throw new Error(`Unknown tab: ${sourceId}`);
+		if (!sourceTab.runtime) throw new Error(`Tab is not loaded yet: ${sourceTab.title}`);
 		const sourceSession = sourceTab.runtime.session;
 		if (await this.branchVetoed(sourceSession, entryId, "before")) return { cancelled: true };
 
@@ -341,9 +391,10 @@ export class TabManager {
 	 * `forkTab` rewinds to a user message instead. A branch that holds no assistant
 	 * message yet gets its file on the clone's first assistant response.
 	 */
-	async cloneTab(sourceId: string): Promise<{ cancelled: boolean; tab?: AgentTab }> {
+	async cloneTab(sourceId: string): Promise<{ cancelled: boolean; tab?: MaterializedAgentTab }> {
 		const sourceTab = this.get(sourceId);
 		if (!sourceTab) throw new Error(`Unknown tab: ${sourceId}`);
+		if (!sourceTab.runtime) throw new Error(`Tab is not loaded yet: ${sourceTab.title}`);
 		const sourceSession = sourceTab.runtime.session;
 		const sourceManager = sourceSession.sessionManager;
 		const leafId = sourceManager.getLeafId();
@@ -429,10 +480,10 @@ export class TabManager {
 	 */
 	async createTab(
 		options: { title?: string; workdir?: string; id?: string; sessionId?: string; focus?: boolean } = {},
-	): Promise<AgentTab> {
+	): Promise<MaterializedAgentTab> {
 		const active = this.getActive();
-		const cwd = options.workdir ?? active.runtime.cwd;
-		const sessionDir = active.runtime.session.sessionManager.getCustomSessionDir();
+		const cwd = options.workdir ?? tabWorkdir(active);
+		const sessionDir = this.customSessionDir;
 		const sessionManager = SessionManager.create(cwd, sessionDir, { id: options.sessionId });
 		const runtime = await createAgentSessionRuntime(this.createRuntime, {
 			cwd,
@@ -453,6 +504,125 @@ export class TabManager {
 	}
 
 	/**
+	 * Register a persisted tab without building its `AgentSessionRuntime` yet.
+	 *
+	 * The tab appears immediately in the tab bar, Home roster, and shared layout
+	 * using its persisted metadata, and materializes on demand when focused or
+	 * targeted by an action that requires a live session.
+	 */
+	registerDeferredTab(options: {
+		id: string;
+		sessionId: string;
+		workdir: string;
+		sessionPath?: string;
+		title?: string;
+		titleLocked?: boolean;
+		color?: TabColorName;
+		unread?: boolean;
+	}): AgentTab {
+		const wanted = options.title?.trim();
+		const title = this.resolveTabTitle(wanted);
+		const tab: AgentTab = {
+			id: options.id,
+			title,
+			autoTitle: !wanted,
+			titleLocked: options.titleLocked,
+			color: options.color,
+			status: "idle",
+			unread: options.unread ?? false,
+			loading: false,
+			draftInput: "",
+			vim: createVimTabState(),
+			zenMode: false,
+			toast: undefined,
+			runtime: undefined,
+			deferred: {
+				sessionId: options.sessionId,
+				workdir: options.workdir,
+				sessionPath: options.sessionPath,
+			},
+			unsubscribe: () => {},
+		};
+		this.tabs.push(tab);
+		this.notifyLayoutChanged();
+		this.onTabsChanged();
+		return tab;
+	}
+
+	/**
+	 * Build and attach the `AgentSessionRuntime` for a deferred tab. Concurrent
+	 * callers share one in-flight creation; already-loaded tabs resolve immediately.
+	 */
+	materializeTab(
+		id: string,
+		options: { projectTrustContextFactory?: (cwd: string) => ProjectTrustContext } = {},
+	): Promise<MaterializeTabResult> {
+		const tab = this.get(id);
+		if (!tab) return Promise.reject(new Error(`Unknown tab: ${id}`));
+		if (tab.runtime) {
+			const actualSessionId = tab.runtime.session.sessionManager.getSessionId();
+			return Promise.resolve({
+				tab: tab as MaterializedAgentTab,
+				recordedSessionId: actualSessionId,
+				actualSessionId,
+			});
+		}
+		const pending = this.materializing.get(id);
+		if (pending) return pending;
+
+		const spec = tab.deferred;
+		if (!spec) return Promise.reject(new Error(`Deferred tab is missing session metadata: ${id}`));
+		const task = (async (): Promise<MaterializeTabResult> => {
+			tab.loading = true;
+			tab.loadingPhase = "session";
+			if (tab.status === "error") tab.status = "idle";
+			this.onTabsChanged();
+			try {
+				const sessionPath = spec.sessionPath && existsSync(spec.sessionPath) ? spec.sessionPath : undefined;
+				const sessionManager = sessionPath
+					? SessionManager.open(sessionPath, this.customSessionDir, spec.workdir)
+					: SessionManager.create(spec.workdir, this.customSessionDir, { id: spec.sessionId });
+				assertSessionCwdExists(sessionManager, spec.workdir);
+				const runtime = await createAgentSessionRuntime(this.createRuntime, {
+					cwd: sessionManager.getCwd(),
+					agentDir: this.agentDir,
+					sessionManager,
+					sessionStartEvent: { type: "session_start", reason: sessionPath ? "resume" : "new" },
+					projectTrustContext: options.projectTrustContextFactory?.(sessionManager.getCwd()),
+				});
+				if (this.get(id) !== tab) {
+					unregisterExtensionEventBus(runtime.services);
+					await runtime.dispose();
+					throw new Error(`Tab closed while loading: ${tab.title}`);
+				}
+				tab.runtime = runtime;
+				tab.deferred = undefined;
+				tab.unsubscribe = runtime.session.subscribe((event) => this.handleTabEvent(tab, event));
+				this.configureRuntime(runtime);
+				tab.loadingPhase = "resources";
+				this.onTabsChanged();
+				return {
+					tab: tab as MaterializedAgentTab,
+					recordedSessionId: spec.sessionId,
+					actualSessionId: runtime.session.sessionManager.getSessionId(),
+				};
+			} catch (error) {
+				if (this.get(id) === tab && !tab.runtime) {
+					tab.loading = false;
+					tab.loadingPhase = undefined;
+					tab.status = "error";
+					this.onTabsChanged();
+				}
+				throw error;
+			} finally {
+				this.materializing.delete(id);
+			}
+		})();
+		this.materializing.set(id, task);
+		return task;
+	}
+
+	/**
 	 * Open an existing session file in a new tab.
 	 * `id` as in `createTab`; `projectTrustContextFactory` resolves the trust
 	 * decision for the opened session's cwd, the way `switchSession` does.
@@ -466,14 +636,14 @@ export class TabManager {
 			focus?: boolean;
 			projectTrustContextFactory?: (cwd: string) => ProjectTrustContext;
 		} = {},
-	): Promise<AgentTab> {
+	): Promise<MaterializedAgentTab> {
 		const active = this.getActive();
-		const sessionDir = active.runtime.session.sessionManager.getCustomSessionDir();
+		const sessionDir = this.customSessionDir;
 		const sessionManager = SessionManager.open(sessionPath, sessionDir, options.workdir);
 		// The runtime asserts this again with the session's own cwd as fallback, which is
 		// the directory that is missing. Assert first so a caller that catches the error
 		// can offer the cwd this tab sits in, the way `switchSession` does.
-		assertSessionCwdExists(sessionManager, active.runtime.cwd);
+		assertSessionCwdExists(sessionManager, tabWorkdir(active));
 		const runtime = await createAgentSessionRuntime(this.createRuntime, {
 			cwd: sessionManager.getCwd(),
 			agentDir: this.agentDir,
@@ -494,7 +664,11 @@ export class TabManager {
 	}
 
 	/** Attach a new runtime, optionally placing it after an existing tab. */
-	private addRuntime(runtime: AgentSessionRuntime, title: string | undefined, afterTabId?: string): AgentTab {
+	private addRuntime(
+		runtime: AgentSessionRuntime,
+		title: string | undefined,
+		afterTabId?: string,
+	): MaterializedAgentTab {
 		const previous = this.getActive();
 		const resolved = this.resolveTabTitle(title);
 		const tab = this.attachTab(resolved, runtime);
@@ -543,8 +717,10 @@ export class TabManager {
 		this.onTabsChanged();
 		// Drop the bus before the runtime goes: a dispose that throws must not leave
 		// a closed tab's `pi.events` subscribed to the process-wide broadcasts.
-		unregisterExtensionEventBus(tab!.runtime.services);
-		await tab!.runtime.dispose();
+		if (tab!.runtime) {
+			unregisterExtensionEventBus(tab!.runtime.services);
+			await tab!.runtime.dispose();
+		}
 		return true;
 	}
 
@@ -555,7 +731,7 @@ export class TabManager {
 		const tab = this.get(id);
 		if (!tab) throw new Error(`Unknown tab: ${id}`);
 		assertTabIdle(tab, "delete");
-		const sessionPath = tab.runtime.session.sessionFile;
+		const sessionPath = tabSessionFile(tab);
 		const closed = await this.closeTab(id);
 		if (!closed) return { ok: false, removed: false, error: "Cannot delete the last tab." };
 		if (!sessionPath) return { ok: true, removed: false };
@@ -728,8 +904,10 @@ export class TabManager {
 		this.tabs.length = 0;
 		for (const tab of tabs) {
 			tab.unsubscribe();
-			unregisterExtensionEventBus(tab.runtime.services);
-			await tab.runtime.dispose();
+			if (tab.runtime) {
+				unregisterExtensionEventBus(tab.runtime.services);
+				await tab.runtime.dispose();
+			}
 		}
 	}
 
@@ -767,7 +945,7 @@ export class TabManager {
 		return this.recentIds.filter((id) => this.tabs.some((tab) => tab.id === id));
 	}
 
-	private attachTab(title: string, runtime: AgentSessionRuntime, id?: string): AgentTab {
+	private attachTab(title: string, runtime: AgentSessionRuntime, id?: string): MaterializedAgentTab {
 		// A session that already carries a name (resume, `/name`, auto-rename) owns
 		// the tab title; otherwise fall back to the caller-provided default.
 		const sessionName = runtime.session.sessionManager.getSessionName()?.trim();
@@ -775,7 +953,7 @@ export class TabManager {
 			sessionName || title,
 			this.tabs.map((tab) => tab.title),
 		);
-		const tab: AgentTab = {
+		const tab: MaterializedAgentTab = {
 			id: id ?? crypto.randomUUID(),
 			title: resolved,
 			autoTitle: !sessionName,
@@ -843,6 +1021,7 @@ export class TabManager {
 	}
 
 	private handleTabEvent(tab: AgentTab, event: AgentSessionEvent): void {
+		if (!tab.runtime) return;
 		switch (event.type) {
 			case "agent_start":
 				// The marker describes the run that is running, not the one before it.

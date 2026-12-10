@@ -45,6 +45,7 @@ async function runBackgroundSlashCommand(adapter: CtlSubmitAdapter, tab: AgentTa
 	const spaceIndex = text.indexOf(" ");
 	const cmdName = (spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex)).trim();
 	const rawArgs = spaceIndex === -1 ? "" : text.slice(spaceIndex + 1).trim();
+	if (!tab.runtime) throw new Error(`Tab is not loaded: ${tab.title}`);
 	const session = tab.runtime.session;
 
 	if (session.extensionRunner?.getCommand(cmdName)) {
@@ -145,6 +146,7 @@ export async function submitCtlPrompt(
 		return;
 	}
 
+	if (!tab.runtime) throw new Error(`Tab is not loaded: ${tab.title}`);
 	const session = tab.runtime.session;
 	if (trimmed.startsWith("!")) {
 		const excludeFromContext = trimmed.startsWith("!!");

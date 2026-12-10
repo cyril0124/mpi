@@ -54,8 +54,10 @@ import { applyHttpProxySettings, configureHttpDispatcher } from "./core/http-dis
 import { loadBatchDryRunPlan } from "./core/mixcode/batch/batch-cli.ts";
 import { installConsoleTuiBridge } from "./core/mixcode/console/console-tui-bridge.ts";
 import { registerExtensionEventBus } from "./core/mixcode/extension-event-bus.ts";
+import { resolveStartupRestoreSession } from "./core/mixcode/multi-tab/startup-restore-plan.ts";
 import { projectSkillsOnlyOverride } from "./core/mixcode/project-skills-only.ts";
 import { configureProviderErrorDiagnostics } from "./core/mixcode/provider-error-diagnostics.ts";
+import { CachedResourceLoader, ResourceDiscoveryCache } from "./core/mixcode/resource-discovery-cache.ts";
 import { resolveCliModel, resolveModelScopeWithDiagnostics, type ScopedModel } from "./core/model-resolver.ts";
 import { ModelRuntime } from "./core/model-runtime.ts";
 import { restoreStdout, takeOverStdout } from "./core/output-guard.ts";
@@ -784,7 +786,12 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		(parsed.sessionDir ? normalizePath(parsed.sessionDir) : undefined) ??
 		(envSessionDir ? expandTildePath(envSessionDir) : undefined) ??
 		startupSettingsManager.getSessionDir();
-	let sessionManager = await createSessionManager(parsed, cwd, sessionDir, startupSettingsManager);
+	// Boot directly into the active persisted tab on plain interactive startup so
+	// MixCode does not construct and discard a transient tab #0.
+	const preloadedRestore = await resolveStartupRestoreSession({ cwd, sessionDir, parsed, appMode });
+	const startupRestore = preloadedRestore?.startupRestore;
+	let sessionManager =
+		preloadedRestore?.sessionManager ?? (await createSessionManager(parsed, cwd, sessionDir, startupSettingsManager));
 	const missingSessionCwdIssue = getMissingSessionCwdIssue(sessionManager, cwd);
 	if (missingSessionCwdIssue) {
 		if (appMode === "interactive") {
@@ -853,6 +860,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		return runtime;
 	};
 
+	const resourceDiscoveryCache = new ResourceDiscoveryCache();
 	const resolvedExtensionPaths = resolveCliPaths(cwd, parsed.extensions);
 	const resolvedSkillPaths = resolveCliPaths(cwd, parsed.skills);
 	const resolvedPromptTemplatePaths = resolveCliPaths(cwd, parsed.promptTemplates);
@@ -892,6 +900,9 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			agentDir,
 			settingsManager: runtimeSettingsManager,
 			modelRuntime: await sharedModelRuntime(cwd, agentDir),
+			skipModelRuntimeRefresh: true,
+			createResourceLoader: (loaderOptions) =>
+				new CachedResourceLoader({ ...loaderOptions, discoveryCache: resourceDiscoveryCache }),
 			extensionFlagValues: parsed.unknownFlags,
 			resourceLoaderReloadOptions: shouldResolveProjectTrust
 				? {
@@ -1151,6 +1162,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			tuiMode: parsed.tuiMode,
 			initialThemeSetting: parsed.useTheme,
 			createRuntime,
+			startupRestore,
 			programResumeToken,
 			programResumeFlags: parsed.resumeFlags,
 		});

@@ -343,6 +343,8 @@ import {
 	type TranscriptBlocksCache,
 	TurnController,
 	tabBusyReason,
+	tabSessionFile,
+	tabSessionId,
 	trashDir,
 	unwireConsoleSink,
 	userMessagePreviewLabel,
@@ -960,7 +962,7 @@ export class InteractiveMode {
 		}
 		// Key the persisted tab layout on the startup workdir, so the same value
 		// is used for both writing and restoring regardless of the active tab.
-		this.tabsWorkdir = runtimeHost.cwd;
+		this.tabsWorkdir = options.startupRestore?.workdir ?? runtimeHost.cwd;
 		this.tabs = this.createMixcodeTabController(runtimeHost, options);
 		this.tabManager = this.tabs.manager;
 		this.sharedTabLayout = this.tabs.sharedLayout;
@@ -4832,7 +4834,7 @@ export class InteractiveMode {
 		// from `this`, which is the shape a harness driving this one method on a hand-built `this`
 		// uses.
 		const ownerTab = ownerTabId === undefined ? this.tabManager?.getActive() : this.tabManager?.get(ownerTabId);
-		const ownerSession = ownerTabId === undefined ? this.session : (ownerTab?.runtime.session ?? this.session);
+		const ownerSession = ownerTabId === undefined ? this.session : (ownerTab?.runtime?.session ?? this.session);
 		const ownerState = ownerTabId === undefined ? this.followUpState : this.followUpStateFor(ownerTabId);
 		const parkedQueue =
 			ownerTabId === undefined ? this.compactionQueuedMessages : this.compactionQueueFor(ownerTabId);
@@ -7623,7 +7625,10 @@ export class InteractiveMode {
 				get controller() {
 					return InteractiveMode.extensionUiFor(mode);
 				},
-				bind: (runtime, backgroundTabId) => mode.bindCurrentSessionExtensions({ runtime, backgroundTabId }),
+				bind: (runtime, backgroundTabId) =>
+					InteractiveMode.restoreFor(mode).bindWithCanonicalRename(runtime, backgroundTabId, (r, id) =>
+						mode.bindCurrentSessionExtensions({ runtime: r, backgroundTabId: id }),
+					),
 				setupShortcuts: (runner) => mode.setupExtensionShortcuts(runner),
 				showResources: () => mode.showLoadedResources({ force: false, showDiagnosticsWhenQuiet: true }),
 			},
@@ -8004,6 +8009,9 @@ export class InteractiveMode {
 			get tabsWorkdir() {
 				return mode.tabsWorkdir;
 			},
+			get startupRestore() {
+				return mode.options.startupRestore;
+			},
 			get homeSelection() {
 				return mode.homeSelection;
 			},
@@ -8024,6 +8032,12 @@ export class InteractiveMode {
 			},
 			isConversationMessage,
 			activateHome: () => mode.activateHome(),
+			enqueueTabSwitch: (run) => mode.enqueueTabSwitch(run),
+			projectTrustContext: (cwd) => mode.createProjectTrustContext(cwd),
+			clearTabPreviewCache: (tabId) => {
+				mode.homeController?.deleteTabCache(tabId);
+				clearHomeTabCache(tabId);
+			},
 			homeRoster: () => mode.homeRoster(),
 			bindTabExtensions: (tab) => mode.bindTabExtensions(tab),
 			warmTabTranscript: (tab) => mode.warmTabTranscript(tab),
@@ -8031,6 +8045,7 @@ export class InteractiveMode {
 			loadRestoredTabs: (options) => mode.loadRestoredTabs(options),
 			showStatus: (message) => mode.showStatus(message),
 			showWarning: (message) => mode.showWarning(message),
+			showError: (message) => mode.showError(message),
 			setExtensionDialogBlock: (status, promise) => mode.setExtensionDialogBlock(status, promise),
 		});
 		mode.tabRestoreController = restore;
@@ -8171,7 +8186,7 @@ export class InteractiveMode {
 			this.restoreQueuedMessagesToEditor({ abort: true });
 			return;
 		}
-		const ownerTab = this.tabManager?.list().find((tab) => tab.runtime.session === session);
+		const ownerTab = this.tabManager?.list().find((tab) => tab.runtime?.session === session);
 		const state = ownerTab ? this.followUpStates.get(ownerTab.id) : undefined;
 		if (state) pauseFollowUps(state);
 		// Without a composer of its own, the tab's queue would be dispatched as a fresh run, so its
@@ -8492,10 +8507,24 @@ export class InteractiveMode {
 		return InteractiveMode.homeFor(this).rosterEntry(tab, phase);
 	}
 
+	/** Materialize a deferred tab's runtime on demand. */
+	private ensureTabLoaded(tab: AgentTab): Promise<boolean> {
+		return InteractiveMode.restoreFor(this).ensureTabLoaded(tab);
+	}
+
 	/** Focus an existing agent tab, restoring its draft and transcript. */
 	private async activateTab(tab: AgentTab): Promise<void> {
 		const manager = this.tabManager;
 		if (!manager) return;
+		if (!tab.runtime) {
+			await InteractiveMode.restoreFor(this).activateDeferredTab(tab, async (loaded) => {
+				const leavingHome = this.homeSelection.active;
+				this.leaveHome();
+				const active = this.prepareTabSwitchFocus(manager, loaded, leavingHome);
+				await this.switchActiveTab(active, leavingHome);
+			});
+			return;
+		}
 		const leavingHome = this.homeSelection.active;
 		this.leaveHome();
 		const current = manager.getActive();
@@ -8503,7 +8532,9 @@ export class InteractiveMode {
 		// startup restore moves the focus without switching the UI, so the two can
 		// disagree and skipping the switch would leave the previous transcript up.
 		if (tab.id === this.activeTabIdForUi) {
-			if (current.id !== tab.id) manager.activate(tab.id);
+			if (current.id !== tab.id || (leavingHome && (tab.unread || tab.status === "done"))) {
+				manager.activate(tab.id);
+			}
 			// Home cleared the composer and parked the tab's input listeners. The mounted
 			// tab skips the full switch that would restore both.
 			if (leavingHome) {
@@ -8526,6 +8557,12 @@ export class InteractiveMode {
 			this.ui.requestRender();
 			return;
 		}
+		const active = this.prepareTabSwitchFocus(manager, tab, leavingHome);
+		await this.enqueueTabSwitch(() => this.switchActiveTab(active, leavingHome));
+	}
+
+	private prepareTabSwitchFocus(manager: TabManager, tab: AgentTab, leavingHome: boolean): AgentTab {
+		const current = manager.getActive();
 		// Home's composer is ephemeral: never store its text as a tab draft, and a command Home
 		// dispatched keeps its own text there until it returns. The manager's focus can already
 		// be `tab` while another tab's UI is mounted, so only save when the tab being left is a
@@ -8538,8 +8575,7 @@ export class InteractiveMode {
 		) {
 			manager.setDraft(current.id, this.editorText());
 		}
-		const active = manager.activate(tab.id);
-		await this.enqueueTabSwitch(() => this.switchActiveTab(active, leavingHome));
+		return manager.activate(tab.id);
 	}
 
 	private async activateHome(): Promise<void> {
@@ -8776,7 +8812,7 @@ export class InteractiveMode {
 	 */
 	private hasContextLimitOverride(): boolean {
 		const tab = this.tabManager?.activeTab();
-		return tab !== undefined && isContextLimitActive(tab, tab.runtime.session);
+		return tab?.runtime !== undefined && isContextLimitActive(tab, tab.runtime.session);
 	}
 
 	/**
@@ -8960,6 +8996,11 @@ export class InteractiveMode {
 
 	/** Swap the mounted session through the handover's serialized surface lifecycle. */
 	private async switchActiveTab(tab: AgentTab, homeBehind = false): Promise<void> {
+		if (!tab.runtime) {
+			const loaded = await this.ensureTabLoaded(tab);
+			if (!loaded) return;
+		}
+		if (!tab.runtime) return;
 		await InteractiveMode.handoverFor(this).switchActiveTab(tab, homeBehind);
 		if (this.runtimeHost === tab.runtime) {
 			this.programResumeTabId = tab.id;
@@ -9021,6 +9062,11 @@ export class InteractiveMode {
 	/** Bind the submitting tab before its commands or input hooks run. */
 	private async ensureSessionBoundForSubmit(tab: AgentTab | undefined = this.tabManager?.activeTab()): Promise<void> {
 		if (!tab) return;
+		if (!tab.runtime) {
+			const loaded = await this.ensureTabLoaded(tab);
+			if (!loaded) throw new Error(`Failed to load tab: ${tab.title}`);
+		}
+		if (!tab.runtime) return;
 		if (InteractiveMode.handoverFor(this).isSessionBound(tab.runtime.session)) return;
 		await this.bindTabExtensions(tab);
 	}
@@ -9172,7 +9218,7 @@ export class InteractiveMode {
 
 	/** Recover a failed input on its original session without replacing a later draft. */
 	private restoreFailedPrompt(text: string, tab: AgentTab | undefined, session: AgentSession, error: unknown): void {
-		if (tab && (this.tabManager?.get(tab.id) !== tab || tab.runtime.session !== session)) return;
+		if (tab && (this.tabManager?.get(tab.id) !== tab || tab.runtime?.session !== session)) return;
 		const ownsComposer =
 			!tab || (!this.homeSelection.active && this.activeTabIdForUi === tab.id && this.session === session);
 		if (ownsComposer) {
@@ -10301,7 +10347,7 @@ export class InteractiveMode {
 		// dispatch into that tab's runtime, not whichever tab is focused.
 		const tabId = this.followUpStateKey();
 		const owningTab = () => this.tabManager?.get(tabId);
-		const owningSession = () => owningTab()?.runtime.session ?? this.session;
+		const owningSession = () => owningTab()?.runtime?.session ?? this.session;
 		return {
 			get session() {
 				return owningSession();
@@ -10546,7 +10592,7 @@ export class InteractiveMode {
 	 * which recreates it without the session header.
 	 */
 	private sessionOpenInTabGuard(sessionPath: string): string | undefined {
-		const tab = this.tabManager?.list().find((item) => item.runtime.session.sessionFile === sessionPath);
+		const tab = this.tabManager?.list().find((item) => tabSessionFile(item) === sessionPath);
 		if (!tab) return undefined;
 		const reason = tabBusyReason(tab);
 		return reason ? `Cannot delete a session while ${reason}` : `Cannot delete a session open in tab: ${tab.title}`;
@@ -10688,7 +10734,7 @@ export class InteractiveMode {
 	 * here.
 	 */
 	private resyncTabTranscript(tab: AgentTab): void {
-		if (this.activeTabIdForUi !== tab.id || this.session !== tab.runtime.session) return;
+		if (this.activeTabIdForUi !== tab.id || this.session !== tab.runtime?.session) return;
 		this.chatContainer.clear();
 		this.renderInitialMessages();
 		this.ui.requestRender();
@@ -10701,7 +10747,8 @@ export class InteractiveMode {
 		return new TabController({
 			runtimeHost,
 			createRuntime: options.createRuntime,
-			initialTitle: this.session.sessionManager.getSessionName() ?? "Agent-01",
+			initialTitle: options.startupRestore?.title ?? this.session.sessionManager.getSessionName() ?? "Agent-01",
+			initialId: options.startupRestore?.recordedSessionId,
 			agentDir: runtimeHost.services.agentDir,
 			workdir: this.tabsWorkdir,
 			sessionDir: this.runtimeHost.session.sessionManager.getSessionDir(),
@@ -10742,7 +10789,7 @@ export class InteractiveMode {
 			onCompactionEnd: (tabId, willRetry) => {
 				// The tab's compaction ended while another tab held the focus, so its `compaction_end`
 				// reaches this callback instead of the focused session's event handler.
-				InteractiveMode.releaseCompactionClaim(this, this.tabManager?.get(tabId)?.runtime.session);
+				InteractiveMode.releaseCompactionClaim(this, this.tabManager?.get(tabId)?.runtime?.session);
 				this.flushParkedCompactionQueue(tabId, willRetry);
 			},
 			configureRuntime: (runtime) => this.bindRuntimeCallbacks(runtime),
@@ -10872,7 +10919,8 @@ export class InteractiveMode {
 			return false;
 		}
 		// Keep explicit `--continue` / `--resume` invocations inside the restored conversation.
-		if (this.session.messages.length > 0) return false;
+		// A session pre-loaded from `open_tabs.json` still lands on Home like any normal startup.
+		if (!this.options.startupRestore && this.session.messages.length > 0) return false;
 		return true;
 	}
 
@@ -10992,14 +11040,18 @@ export class InteractiveMode {
 			submitTab = mode.tabManager?.get(mode.activeTabIdForUi ?? "") ?? mode.tabManager?.activeTab();
 		}
 		if (fromHome && !submitTab) return undefined;
-		const submitSession = submitTab?.runtime.session ?? mode.session;
+		if (submitTab && !submitTab.runtime) {
+			const loaded = await mode.ensureTabLoaded(submitTab);
+			if (!loaded) return undefined;
+		}
+		const submitSession = submitTab?.runtime?.session ?? mode.session;
 
 		if (fromHome && !(await mode.attachHomeSelectionForSubmit(submitTab))) return undefined;
 		await mode.ensureSessionBoundForSubmit(submitTab);
 		// Closing the owner or replacing its session while binding must not redirect the input.
 		if (
 			submitTab &&
-			(mode.tabManager?.get(submitTab.id) !== submitTab || submitTab.runtime.session !== submitSession)
+			(mode.tabManager?.get(submitTab.id) !== submitTab || submitTab.runtime?.session !== submitSession)
 		) {
 			return undefined;
 		}
@@ -11045,6 +11097,7 @@ export class InteractiveMode {
 			setMountedEditorText: (text) => mode.setEditorText(text),
 			resetTabExtensionUi: (tabId) => mode.resetExtensionUI(tabId),
 			onMountedTabReloaded: (tab) => {
+				if (!tab.runtime) return;
 				setRegisteredThemes(tab.runtime.session.resourceLoader.getThemes().themes);
 				mode.applyRuntimeSettings();
 				mode.setupAutocompleteProvider();
@@ -11082,17 +11135,17 @@ export class InteractiveMode {
 			getActiveSurfaceId: () => {
 				if (this.homeSelection.active) return HOME_TAB_ID;
 				const active = this.tabManager?.get(this.activeTabIdForUi ?? "") ?? this.tabManager?.activeTab();
-				return active ? active.runtime.session.sessionId : this.session.sessionId;
+				return active ? tabSessionId(active) : this.session.sessionId;
 			},
 			listTabs: () => this.tabManager?.list() ?? [],
 			findTabBySessionId: (sessionId) =>
-				this.tabManager?.list().find((candidate) => candidate.runtime.session.sessionId === sessionId),
+				this.tabManager?.list().find((candidate) => tabSessionId(candidate) === sessionId),
 			focusSurface: async (sessionId) => {
 				if (sessionId === HOME_TAB_ID) {
 					await this.activateHome();
 					return;
 				}
-				const tab = this.tabManager?.list().find((candidate) => candidate.runtime.session.sessionId === sessionId);
+				const tab = this.tabManager?.list().find((candidate) => tabSessionId(candidate) === sessionId);
 				if (!tab) throw new Error(`Unknown session: ${sessionId}`);
 				await this.activateTab(tab);
 			},

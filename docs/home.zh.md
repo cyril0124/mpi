@@ -72,7 +72,7 @@ Agents 在左上角同一位置显示 `[ ← Home ]` 与 ` AGENTS (N) `，下方
 
 每个 agent 在对应状态分组标题下占一行（`▸ <图标> <标题>`，右侧对齐状态标签）。选中行带选中背景，`↑`/`↓` 按屏幕分组顺序移动。超出可视行数时，列表围绕选中项开窗，并在隐藏侧标出 `↑ older above` / `↓ newer below`。
 
-启动恢复期间，列表从第一帧就列出整个持久化布局。运行时尚不存在的标签页保留 spinner，状态标签改报所处阶段：`session`、`resources`（阶段未知时显示通用的 `loading`）。停在扩展对话框上的标签页改报 `[input]`，不显示阶段。
+列表从第一帧就列出整个持久化布局。后台持久化标签页作为延迟占位项默认显示为空闲，不挂 spinner，直到被切入或操作时才按需加载。正在构建或绑定运行时的标签页（无论处于启动恢复还是按需加载阶段）会显示 spinner，并把状态标签改为 `session` 或 `resources`（阶段未知时显示通用的 `loading`）。停在扩展对话框上的标签页改报 `[input]`，不显示阶段。
 
 启动检查发现扩展包有更新时，Home 会在 `[ Resume ]` 下方、与输入卡片左对齐的位置列出
 `Package Updates Available`、说明行 `Package updates are available. Run pi update --extensions`、
