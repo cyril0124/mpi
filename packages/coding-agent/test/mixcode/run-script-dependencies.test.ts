@@ -25,6 +25,7 @@ interface LauncherProbe {
 }
 
 interface LauncherCall {
+	bin: "bun" | "npm";
 	args: string[];
 	cwd: string;
 }
@@ -72,20 +73,24 @@ function createLauncherFixture(options: { callerName: string; withLockfile?: boo
 		chmodSync(probe.path, probe.mode);
 	}
 
-	const bun = join(bin, "bun");
-	writeFileSync(
-		bun,
-		String.raw`#!/usr/bin/env node
+	const writeStub = (name: "bun" | "npm") => {
+		const target = join(bin, name);
+		writeFileSync(
+			target,
+			String.raw`#!/usr/bin/env node
 const fs = require("node:fs");
 const probes = ${JSON.stringify(probes)};
 const args = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(records)}, JSON.stringify({ args, cwd: process.cwd() }) + "\n");
-if (args[0] === "install") {
+fs.appendFileSync(${JSON.stringify(records)}, JSON.stringify({ bin: ${JSON.stringify(name)}, args, cwd: process.cwd() }) + "\n");
+if (${JSON.stringify(name)} === "npm" && args[0] === "install") {
   for (const probe of probes) { fs.writeFileSync(probe.path, probe.content); fs.chmodSync(probe.path, probe.mode); }
 }
 `,
-	);
-	chmodSync(bun, 0o755);
+		);
+		chmodSync(target, 0o755);
+	};
+	writeStub("bun");
+	writeStub("npm");
 
 	const run = (args: string[]) => {
 		const result = spawnSync("bash", [script, ...args], {
@@ -137,8 +142,12 @@ it.skipIf(process.platform === "win32")(
 				fixture.run(args);
 			}
 
-			const launch = { args: [fixture.entry, ...args], cwd: fixture.caller };
-			const install = { args: ["install", "--force", "--ignore-scripts", "--no-save"], cwd: fixture.workspace };
+			const launch = { bin: "bun", args: [fixture.entry, ...args], cwd: fixture.caller };
+			const install = {
+				bin: "npm",
+				args: ["install", "--ignore-scripts", "--no-audit", "--no-fund"],
+				cwd: fixture.workspace,
+			};
 			expect(fixture.readCalls()).toEqual([launch, launch, install, launch, launch, install, launch, launch]);
 			expect(existsSync(join(fixture.workspace, "node_modules/.bin/shx"))).toBe(false);
 		} finally {
@@ -162,8 +171,12 @@ it.skipIf(process.platform === "win32")(
 			fixture.run(["--version"]);
 			fixture.run(["--version"]);
 
-			const launch = { args: [fixture.entry, "--version"], cwd: fixture.caller };
-			const install = { args: ["install", "--force", "--ignore-scripts", "--no-save"], cwd: fixture.workspace };
+			const launch = { bin: "bun", args: [fixture.entry, "--version"], cwd: fixture.caller };
+			const install = {
+				bin: "npm",
+				args: ["install", "--ignore-scripts", "--no-audit", "--no-fund"],
+				cwd: fixture.workspace,
+			};
 			expect(fixture.readCalls()).toEqual([install, launch, launch, install, launch, launch]);
 		} finally {
 			fixture.cleanup();

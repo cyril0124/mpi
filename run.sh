@@ -13,7 +13,8 @@ if [ ! -x node_modules/.bin/tsc ] ||
   [ ! -f node_modules/typebox/build/index.mjs ] ||
   [ ! -f node_modules/typebox/build/index.d.mts ] ||
   { [ -f package-lock.json ] && [ package-lock.json -nt "$install_stamp" ]; }; then
-  bun install --force --ignore-scripts --no-save
+  # Follow package-lock.json hoisting: bun install hoists apps/p4's newer marked over packages/tui's pin.
+  npm install --ignore-scripts --no-audit --no-fund
   mkdir -p node_modules
   touch "$install_stamp"
 fi

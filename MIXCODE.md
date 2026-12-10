@@ -43,8 +43,8 @@ and changes in `MIXCODE_CHANGELOG.md`, grouped by upstream base tag.
 ## Tooling
 
 Use `bun` to run things: `bun run <script>`, `bun scripts/foo.ts`, and `run.sh` for the dev loop.
-`run.sh` installs with `bun install --force --ignore-scripts --no-save`, so a local install writes
-no `bun.lock`; keep it that way.
+`run.sh` and `install.sh` install dependencies with `npm install --ignore-scripts --no-audit --no-fund`
+so `node_modules` hoisting matches `package-lock.json` and writes no `bun.lock`; keep it that way.
 
 After dependency changes, run `npm install --package-lock-only --ignore-scripts` and
 `npm run install-lock:coding-agent` to update the npm locks. Run `npm run check` from a clean

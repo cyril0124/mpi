@@ -133,8 +133,8 @@ esac
 cd "$REPO_DIR"
 
 info "Installing dependencies..."
-# Same incantation as run.sh: --no-save keeps bun.lock untouched (npm owns the lockfiles).
-bun install --force --ignore-scripts --no-save || error "bun install failed"
+# Match run.sh and package-lock.json hoisting (npm owns the lockfiles; bun ignores package-lock.json).
+npm install --ignore-scripts --no-audit --no-fund || error "npm install failed"
 
 # --- Build ---
 
