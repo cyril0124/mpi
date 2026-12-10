@@ -18,8 +18,14 @@ const TABS: TabArgumentOption[] = [
 	{ index: 2, title: "Fix tab", description: "running" },
 ];
 
-function makeSource(tabs: TabArgumentOption[] = TABS, widgets: string[] = []): CommandSource {
+function makeSource(
+	tabs: TabArgumentOption[] = TABS,
+	widgets: string[] = [],
+	models: Array<{ id: string; provider: string; name?: string; label?: string; rank?: number }> = [],
+): CommandSource {
 	const session = {
+		scopedModels: [],
+		modelRuntime: { getAvailableSnapshot: () => models },
 		promptTemplates: [],
 		extensionRunner: { getRegisteredCommands: () => [] },
 		resourceLoader: { getSkills: () => ({ skills: [] }) },
@@ -38,7 +44,10 @@ function makeSource(tabs: TabArgumentOption[] = TABS, widgets: string[] = []): C
 	};
 }
 
-function complete(text: string, source: CommandSource = makeSource()): Promise<{ items: { value: string }[] } | null> {
+function complete(
+	text: string,
+	source: CommandSource = makeSource(),
+): Promise<{ items: { value: string; label: string; description?: string }[] } | null> {
 	const provider = new CombinedAutocompleteProvider(collectSlashCommands(source), process.cwd(), null);
 	return provider.getSuggestions([text], 0, text.length, { signal: new AbortController().signal });
 }
@@ -80,5 +89,35 @@ describe("builtin argument completions", () => {
 
 	it("drops tab completions when multi-tab is unavailable", async () => {
 		expect(await values("/tab ", makeSource([]))).toBeNull();
+	});
+
+	it("ranks and labels /model and /compact completions using model rank and label", async () => {
+		const source = makeSource(
+			TABS,
+			[],
+			[
+				{ id: "qwen3-8b-draft", provider: "llama.cpp", name: "Qwen3 8B Draft", label: "draft for qwen3", rank: 4 },
+				{ id: "qwen3-8b", provider: "llama.cpp", name: "Qwen3 8B", label: "models-dir", rank: 1 },
+				{ id: "claude-sonnet", provider: "anthropic", name: "Claude Sonnet" },
+			],
+		);
+
+		const modelResult = await complete("/model qwen3", source);
+		expect(modelResult?.items).toEqual([
+			{ value: "llama.cpp/qwen3-8b", label: "qwen3-8b", description: "llama.cpp · models-dir" },
+			{ value: "llama.cpp/qwen3-8b-draft", label: "qwen3-8b-draft", description: "llama.cpp · draft for qwen3" },
+		]);
+
+		const labelSearch = await complete("/model models-dir", source);
+		expect(labelSearch?.items.map((item) => item.value)).toEqual(["llama.cpp/qwen3-8b"]);
+
+		const compactResult = await complete("/compact qwen3", source);
+		expect(compactResult?.items.map((item) => item.value)).toEqual([
+			"llama.cpp/qwen3-8b",
+			"llama.cpp/qwen3-8b-draft",
+		]);
+		expect(await complete("/model claude", source)).toMatchObject({
+			items: [{ value: "anthropic/claude-sonnet", label: "claude-sonnet", description: "anthropic" }],
+		});
 	});
 });

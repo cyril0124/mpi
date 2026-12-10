@@ -1,6 +1,7 @@
 import { BedrockRuntimeServiceException } from "@aws-sdk/client-bedrock-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { streamSimple as streamSimpleBedrock } from "../../src/api/bedrock-converse-stream.ts";
+import { stream as streamGoogleInteractions } from "../../src/api/google-interactions.ts";
 import { stream as streamOpenAICompletions } from "../../src/api/openai-completions.ts";
 import { stream as streamOpenAIResponses } from "../../src/api/openai-responses.ts";
 import type { Model } from "../../src/types.ts";
@@ -186,6 +187,37 @@ describe("provider error observer", () => {
 		expect(output.errorMessage).toContain("403");
 		expect(output.errorMessage).toContain("blocked by gateway WAF");
 		expect(output.errorMessage).not.toContain("Unknown: UnknownError");
+	});
+
+	it("google-interactions forwards terminal errors to the observer", async () => {
+		const googleInteractionsModel: Model<"google-interactions"> = {
+			id: "gemini-4-neon",
+			name: "Gemini 4 Neon",
+			api: "google-interactions",
+			provider: "google-ai-ultra",
+			baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+			reasoning: true,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 1000,
+			maxTokens: 100,
+		};
+		const fetchError = new Error("google interactions gateway refused");
+		const onProviderError = vi.fn();
+		const output = await drainResult(
+			streamGoogleInteractions(googleInteractionsModel, context, {
+				headers: { Authorization: "Bearer test-token" },
+				maxRetries: 0,
+				fetch: async () => {
+					throw fetchError;
+				},
+				onProviderError,
+			}),
+		);
+
+		expect(onProviderError).toHaveBeenCalledExactlyOnceWith(fetchError, googleInteractionsModel);
+		expect(output.stopReason).toBe("error");
+		expect(output.errorMessage).toContain(fetchError.message);
 	});
 
 	it.each(["success", "failure"] as const)(

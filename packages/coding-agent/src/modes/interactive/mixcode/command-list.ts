@@ -15,7 +15,7 @@ import { BUILTIN_SLASH_COMMANDS } from "../../../core/slash-commands.ts";
 import type { SourceInfo } from "../../../core/source-info.ts";
 import type { AuthSelectorProvider } from "../components/oauth-selector.ts";
 import { formatAuthSelectorProviderType } from "../components/oauth-selector.ts";
-import { getModelSearchText } from "../model-search.ts";
+import { getModelSearchPenalty, getModelSearchText } from "../model-search.ts";
 
 export type CommandSource = {
 	session: AgentSession;
@@ -56,8 +56,9 @@ function createFuzzyAutocompleteItems<T>(
 	prefix: string,
 	getSearchText: (item: T) => string,
 	toAutocompleteItem: (item: T) => AutocompleteItem,
+	getPenalty?: (item: T) => number,
 ): AutocompleteItem[] | null {
-	const filtered = fuzzyFilter(items, prefix, getSearchText);
+	const filtered = fuzzyFilter(items, prefix, getSearchText, getPenalty);
 	if (filtered.length === 0) return null;
 	return filtered.map(toAutocompleteItem);
 }
@@ -176,20 +177,17 @@ export function collectSlashCommands(source: CommandSource): SlashCommand[] {
 					? source.session.scopedModels.map((s) => s.model)
 					: source.session.modelRuntime.getAvailableSnapshot();
 
-			if (models.length === 0) return null;
-
-			const items = models.map((m) => ({
-				id: m.id,
-				provider: m.provider,
-				name: m.name,
-				label: `${m.provider}/${m.id}`,
-			}));
-
-			return createFuzzyAutocompleteItems(items, prefix, getModelSearchText, (item) => ({
-				value: item.label,
-				label: item.id,
-				description: item.provider,
-			}));
+			return createFuzzyAutocompleteItems(
+				[...models],
+				prefix,
+				getModelSearchText,
+				(model) => ({
+					value: `${model.provider}/${model.id}`,
+					label: model.id,
+					description: model.label ? `${model.provider} · ${model.label}` : model.provider,
+				}),
+				getModelSearchPenalty,
+			);
 		};
 	}
 
