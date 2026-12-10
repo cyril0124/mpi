@@ -49,6 +49,8 @@ export interface InputMetaRender {
 export interface InputMetaData {
 	/** Working directory; home-collapsed here. */
 	workdir: string;
+	/** True while `/workdir` is reopening the active tab's runtime into `workdir`. */
+	workdirSwitching?: boolean;
 	model: string;
 	/** Thinking level label, already capitalized. */
 	thinking: string;
@@ -70,7 +72,9 @@ export interface InputMetaData {
  */
 export function renderInputMeta(data: InputMetaData, width: number): InputMetaRender {
 	if (width <= 0) return { lines: [], regions: [] };
-	const workdir = formatCwdForFooter(data.workdir, homeDir());
+	const rawWorkdir = formatCwdForFooter(data.workdir, homeDir());
+	const workdir = data.workdirSwitching ? `${rawWorkdir} (switching...)` : rawWorkdir;
+	const workdirColor: ThemeColor = data.workdirSwitching ? "warning" : "muted";
 	const glyphs = resolveGlyphs(data.iconMode);
 
 	// Absolute xxk/xxk lives on the card's top edge; this row keeps the meter only.
@@ -85,7 +89,7 @@ export function renderInputMeta(data: InputMetaData, width: number): InputMetaRe
 	for (const candidate of rightOptions) {
 		const rightWidth = visibleWidth(candidate);
 		const leftBudget = candidate ? Math.max(0, width - rightWidth - 1) : width;
-		const attempt = renderInputMetaLeft(workdir, data.model, data.thinking, leftBudget, glyphs);
+		const attempt = renderInputMetaLeft(workdir, workdirColor, data.model, data.thinking, leftBudget, glyphs);
 		if (!attempt.text) continue;
 		if (candidate && visibleWidth(attempt.text) + 1 + rightWidth > width) continue;
 		// A right block that squeezed the workdir off is worse than dropping it.
@@ -198,6 +202,7 @@ function paintThinking(label: string, rawThinking: string): string {
  */
 function renderInputMetaLeft(
 	workdirPath: string,
+	workdirColor: ThemeColor,
 	model: string,
 	thinking: string,
 	width: number,
@@ -212,16 +217,17 @@ function renderInputMetaLeft(
 	];
 	// Strict modes need model, thinking and workdir all visible at natural width.
 	for (let index = 0; index < modes.length - 1; index++) {
-		const candidate = layoutInputMetaLeft(modes[index]!, thinking, workdirPath, width, true);
+		const candidate = layoutInputMetaLeft(modes[index]!, thinking, workdirPath, workdirColor, width, true);
 		if (candidate.fits) return candidate;
 	}
-	return layoutInputMetaLeft(modes[modes.length - 1]!, thinking, workdirPath, width, false);
+	return layoutInputMetaLeft(modes[modes.length - 1]!, thinking, workdirPath, workdirColor, width, false);
 }
 
 function layoutInputMetaLeft(
 	mode: MetaMode,
 	rawThinking: string,
 	workdirPath: string,
+	workdirColor: ThemeColor,
 	width: number,
 	strict: boolean,
 ): LeftBlock {
@@ -254,12 +260,12 @@ function layoutInputMetaLeft(
 			return { text: "", regions: [], fits: false, workdirIntact: false };
 		}
 		pieces.push({ text: mode.gap });
-		pieces.push({ action: "workdir", text: theme.fg("muted", workdirPath) });
+		pieces.push({ action: "workdir", text: theme.fg(workdirColor, workdirPath) });
 		workdirIntact = true;
 	} else if (workdirBudget >= 4) {
 		pieces.push({ text: mode.gap });
 		const workdir = compactWorkdir(workdirPath, workdirBudget);
-		pieces.push({ action: "workdir", text: theme.fg("muted", workdir) });
+		pieces.push({ action: "workdir", text: theme.fg(workdirColor, workdir) });
 		// Segment-compressed paths are fine; `...` truncation counts as obscured.
 		workdirIntact = !workdir.includes("...");
 	}

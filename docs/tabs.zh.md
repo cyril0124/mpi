@@ -78,23 +78,25 @@
 `Error: workdir not found or not a directory: <path>`。扩展通过 `session_before_switch` 拒绝这次
 切换时提示 `Workdir change cancelled`，并且不做任何改动：会话和会话头都保持原来的目录。
 
-不带路径的 `/workdir` 打开选择器，也就是 meta 行上的工作目录徽标所打开的那个界面。它只浏览
-目录，不列文件：
+不带路径的 `/workdir` 打开选择器，也就是 meta 行上的工作目录徽标所打开的那个界面。当前标签页正
+在输出或压缩时会在打开前直接拦截。选择器只浏览目录、不列文件，同时支持键盘与鼠标（悬停、滚轮、
+点击）：
 
 | 按键 | 行为 |
 | --- | --- |
-| `up` / `down` | 在列出的目录间移动高亮。 |
-| `left`（`app.workdir.parent`） | 回到上级目录，并高亮刚离开的那个。位于 `/` 时无效。 |
-| `tab`（`app.workdir.enterDir`） | 进入高亮的目录。 |
-| `enter`（`tui.select.confirm`） | 应用当前正在浏览的目录 —— 而不是高亮的那一行。 |
-| `ctrl+h`（`app.workdir.toggleHidden`） | 显示或隐藏点开头的目录。 |
-| `ctrl+u`（`app.workdir.clearQuery`） | 清空过滤词。 |
+| `up` / `down` | 在列出的行之间移动高亮。 |
+| `enter`（`tui.select.confirm`） | 直接应用当前高亮行；未过滤时第 1 行固定为 `. (Use current directory)`。 |
+| `tab` / `right`（`app.workdir.enterDir`） | 进入高亮的子目录，或在输入路径时触发补全；输入非空时 `right` 用于移动光标。 |
+| `left`（`app.workdir.parent`） / `backspace` | 输入为空时回到上级目录并高亮刚离开的目录；输入非空时 `left` 用于移动光标。 |
+| `ctrl+h`（`app.workdir.toggleHidden`） | 显示或隐藏点开头的目录（输入以 `.` 开头时也会临时显示）。 |
+| `ctrl+u`（`app.workdir.clearQuery`） | 清空过滤词或路径输入。 |
 | `esc`（`tui.select.cancel`） | 关闭选择器，不做任何切换。 |
-| 任意可打印字符 | 按目录名做大小写不敏感的子串过滤。含 `/` 或以 `~` 开头的过滤词会变成单独的 `custom path` 行，回车即应用该路径。 |
+| 任意可打印字符 | 按目录名模糊过滤；输入含 `/` 或以 `~` 开头时，动态列出对应父目录的匹配子目录，实时标注 `[ok]` / `[not found]`，并支持 `tab` 补全。 |
 
-面板第一行把正在浏览的目录显示为家目录折叠的面包屑，最后一行给出目录数量与按键说明，超过窗口
-的列表用 `... (N more above)` / `... (N more below)` 标出。切换只作用于发起它的那个标签页，
-其他标签页保持各自的工作目录。
+面板顶部显示紧凑路径、目录数与隐藏目录状态，下方为路径与过滤输入框、目录列表（超过窗口时用
+`... (N more above)` / `... (N more below)` 标出）以及按键提示。切换期间输入栏底部的 meta 行会
+立即显示目标路径与 `(switching...)`，重建完成后弹出 `Workdir: ...` 提示。切换只作用于发起它的那
+个标签页，其他标签页保持各自的工作目录。
 
 ## 标签栏
 

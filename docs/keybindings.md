@@ -63,7 +63,7 @@ Context-scoped, so a key may appear once per surface.
 | `app.home.toggleNonIdle` | `ctrl+f` | Agents: non-idle filter |
 | `app.widgets.panel` | `right` | toggle the widget side panel when the composer is empty — see [Widget Layout](widget-layout.md) |
 | `app.workdir.parent` | `left` | workdir picker: go to the parent directory |
-| `app.workdir.enterDir` | `tab` | workdir picker: enter the highlighted directory |
+| `app.workdir.enterDir` | `tab`, `right` | workdir picker: enter the highlighted directory or complete a typed path |
 | `app.workdir.toggleHidden` | `ctrl+h` | workdir picker: show or hide dot-directories |
 | `app.workdir.clearQuery` | `ctrl+u` | workdir picker: clear the filter |
 | `app.queueEdit.steer` | `s`, `shift+s` | armed queue choice: steer the queued message |

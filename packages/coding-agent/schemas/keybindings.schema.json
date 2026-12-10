@@ -341,7 +341,7 @@
     },
     "app.workdir.enterDir": {
       "$ref": "#/$defs/KeybindingValue",
-      "description": "Workdir picker: enter the highlighted directory"
+      "description": "Workdir picker: enter the highlighted directory or complete a typed path"
     },
     "app.workdir.toggleHidden": {
       "$ref": "#/$defs/KeybindingValue",

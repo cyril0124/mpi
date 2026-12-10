@@ -61,7 +61,7 @@ id。本页说明 fork 重新绑定了什么、新增了哪些 id、composer 按
 | `app.home.toggleNonIdle` | `ctrl+f` | Agents：非空闲过滤 |
 | `app.widgets.panel` | `right` | 输入框为空时切换挂件侧栏 —— 见 [组件布局](widget-layout.zh.md) |
 | `app.workdir.parent` | `left` | 工作目录选择器：回到上级目录 |
-| `app.workdir.enterDir` | `tab` | 工作目录选择器：进入高亮目录 |
+| `app.workdir.enterDir` | `tab`、`right` | 工作目录选择器：进入高亮目录或补全已输入路径 |
 | `app.workdir.toggleHidden` | `ctrl+h` | 工作目录选择器：显示或隐藏点目录 |
 | `app.workdir.clearQuery` | `ctrl+u` | 工作目录选择器：清空过滤词 |
 | `app.queueEdit.steer` | `s`、`shift+s` | 已武装的队列选择：把排队的消息改为 steer |

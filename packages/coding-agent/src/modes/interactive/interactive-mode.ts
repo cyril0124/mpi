@@ -8758,8 +8758,10 @@ export class InteractiveMode {
 		const model = state.model;
 		const usage = this.contextUsage();
 		const thinking = state.thinkingLevel || "off";
+		const switchingWorkdir = this.workdirController?.switchingWorkdir(this.runtimeHost);
 		return {
-			workdir: this.displayWorkdir(this.sessionManager.getCwd()),
+			workdir: this.displayWorkdir(switchingWorkdir ?? this.sessionManager.getCwd()),
+			workdirSwitching: switchingWorkdir !== undefined,
 			model: this.displayOverride("model") ?? (model ? `${model.provider}/${model.id}` : "-"),
 			thinking: this.displayOverride("thinking") ?? thinking.charAt(0).toUpperCase() + thinking.slice(1),
 			gitBranch: this.footerDataProvider.getGitBranch() ?? undefined,

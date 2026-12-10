@@ -121,4 +121,23 @@ describe("meta row icons", () => {
 
 		expect(off).toContain(theme.fg("dim", " ~ Off "));
 	});
+
+	it("paints workdir in warning color with a switching suffix while a workdir change is in flight", () => {
+		const rendered = renderInputMeta(
+			{
+				workdir: "/tmp/next",
+				workdirSwitching: true,
+				model: "anthropic/claude-sonnet-4-5",
+				thinking: "High",
+				gitBranch: "main",
+				contextTokens: 48_200,
+				contextWindow: 200_000,
+				extensionStatuses: new Map(),
+				iconMode: "ascii",
+			},
+			120,
+		);
+
+		expect(rendered.lines[0]).toContain(theme.fg("warning", "/tmp/next (switching...)"));
+	});
 });

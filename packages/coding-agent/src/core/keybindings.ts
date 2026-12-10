@@ -137,8 +137,8 @@ const APP_KEYBINDINGS = {
 		description: "Workdir picker: go to the parent directory",
 	},
 	"app.workdir.enterDir": {
-		defaultKeys: "tab",
-		description: "Workdir picker: enter the highlighted directory",
+		defaultKeys: ["tab", "right"],
+		description: "Workdir picker: enter the highlighted directory or complete a typed path",
 	},
 	"app.workdir.toggleHidden": {
 		defaultKeys: "ctrl+h",

@@ -107,23 +107,26 @@ expands to the home directory. Moving onto the directory the tab is already in r
 its header keep the directory they had.
 
 `/workdir` without a path opens the picker, which is the same surface the workdir badge in the meta
-row opens. It browses directories, never files:
+row opens. Opening it on the active tab is refused up front while a turn or compaction is running.
+It browses directories, never files, and responds to both keyboard and pointer (hover, wheel, click):
 
 | Key | Behavior |
 | --- | --- |
-| `up` / `down` | Move the highlight through the listed directories. |
-| `left` (`app.workdir.parent`) | Go to the parent directory, highlighting the one just left. Nothing happens at `/`. |
-| `tab` (`app.workdir.enterDir`) | Walk into the highlighted directory. |
-| `enter` (`tui.select.confirm`) | Apply the directory being browsed — not the highlighted row. |
-| `ctrl+h` (`app.workdir.toggleHidden`) | Show or hide dot-directories. |
-| `ctrl+u` (`app.workdir.clearQuery`) | Clear the filter. |
+| `up` / `down` | Move the highlight through the listed rows. |
+| `enter` (`tui.select.confirm`) | Apply the highlighted row. The first row is `. (Use current directory)` when unfiltered. |
+| `tab` / `right` (`app.workdir.enterDir`) | Walk into the highlighted directory, or Tab-complete a typed path. While editing text, `right` moves the cursor. |
+| `left` (`app.workdir.parent`) / `backspace` | When the input is empty, go to the parent directory and highlight the one just left. While editing text, `left` moves the cursor. |
+| `ctrl+h` (`app.workdir.toggleHidden`) | Show or hide dot-directories (typing a leading `.` also reveals them for that query). |
+| `ctrl+u` (`app.workdir.clearQuery`) | Clear the filter or path input. |
 | `esc` (`tui.select.cancel`) | Close the picker without moving. |
-| any printable key | Filter the rows by a case-insensitive substring of the directory name. A query holding `/` or starting with `~` becomes a single `custom path` row instead, and Enter applies the typed path. |
+| any printable key | Fuzzy-filter subdirectories. A query holding `/` or starting with `~` dynamically lists matching subdirectories under that parent, validates the target live (`[ok]` / `[not found]`), and supports `tab` completion. |
 
-The panel opens with the browsing directory as a home-collapsed breadcrumb, its last row counts the
-listed directories and names the keys, and a listing longer than the window is marked with
-`... (N more above)` / `... (N more below)`. A move applies to the tab it was made in; the other tabs
-keep theirs.
+The panel shows a compacted current path with directory count and hidden-directory state at the top,
+a path/filter input with live validation, the directory list (with `... (N more above)` /
+`... (N more below)` when truncated), and a key-hint footer. While a switch rebuilds the tab's
+runtime, the dock meta row shows the target workdir with `(switching...)` and posts a
+`Workdir: ...` toast once applied. A move applies to the tab it was made in; the other tabs keep
+theirs.
 
 ## Tab bar
 

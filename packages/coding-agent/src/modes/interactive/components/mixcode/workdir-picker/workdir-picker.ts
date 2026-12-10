@@ -1,34 +1,41 @@
 /**
- * Workdir picker: a centered overlay that browses directories and hands back the
- * one to move the active tab into.
+ * Workdir picker: a centered overlay that browses directories, filters with
+ * fuzzy matching, and accepts direct paths with live Tab completion and
+ * existence checks.
  *
- * The browsing directory is what Enter applies; Tab walks into the highlighted
- * row. Those are two different answers, which is why the picker keeps its own row
- * model instead of reusing a select list: Tab is navigation here, not selection.
- * Rows answer the keyboard only, like this fork's other pickers; the workdir
- * badge in the dock is what answers the pointer.
+ * Enter always applies the highlighted row (row 0 is `. (Use current directory)`
+ * when unfiltered); Tab and Right walk into a subdirectory or complete a typed
+ * path; Left and Backspace walk to the parent when the input is empty.
  */
-import { basename, sep } from "node:path";
+import { basename } from "node:path";
 import {
 	type Component,
-	decodePrintableKey,
+	type Focusable,
 	getKeybindings,
+	Input,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
 import { theme } from "../../../theme/theme.ts";
-import { primaryKeyGlyphText } from "../key-hints.ts";
-import { padLine, windowStart } from "../layout-text.ts";
-import { panel, panelContentWidth } from "../panel.ts";
+import { formatCwdForFooter } from "../../footer.ts";
+import { homeDir } from "../home-dir.ts";
+import { type HoverTarget, PointerHover } from "../hover/pointer-hover.ts";
+import { keyGlyphText, primaryKeyGlyphText } from "../key-hints.ts";
+import { compactWorkdir, padLine, windowStart } from "../layout-text.ts";
+import { paintBackground, panel, panelContentWidth } from "../panel.ts";
+import { highlightMatches } from "../search-highlight.ts";
 import {
+	buildWorkdirView,
+	completeDirectPathQuery,
+	type DirectPathStatus,
 	parentWorkdir,
 	readWorkdirListing,
 	rowIndexOfLabel,
-	substringMatchPositions,
 	type WorkdirListing,
 	type WorkdirRow,
-	workdirBreadcrumb,
-	workdirRows,
+	type WorkdirViewModel,
 } from "./workdir-picker-model.ts";
 
 /** Picker width as a share of the terminal. */
@@ -40,8 +47,21 @@ export const WORKDIR_PICKER_HEIGHT_PERCENT = 80;
 /** Columns a hint row spends on the separator between two actions. */
 const HINT_SEPARATOR = " \u00b7 ";
 
-/** Hint rows the height budget already accounts for: one for the actions, one for the state. */
-const RESERVED_HINT_ROWS = 2;
+/** Hint rows the layout reserves before borrowing from the list window. */
+const RESERVED_HINT_ROWS = 1;
+
+/** Overlay row index of the input bar inside the framed panel (border=0, header=1, input=2). */
+const INPUT_BAR_ROW = 2;
+
+/** Left border (1) plus horizontal panel padding (1), where body content columns start. */
+const PANEL_CONTENT_LEFT = 2;
+
+/** Minimum columns reserved for the input field before dropping the status badge on narrow panels. */
+const MIN_INPUT_WIDTH = 10;
+
+/** Minimum columns kept for the compacted path in the header and current-directory detail column. */
+const MIN_HEADER_PATH_WIDTH = 4;
+const MIN_DETAIL_PATH_WIDTH = 8;
 
 /**
  * Listing rows one window holds: at most half the terminal, never fewer than 5. The
@@ -51,10 +71,6 @@ const RESERVED_HINT_ROWS = 2;
 export function workdirWindowRows(terminalRows: number): number {
 	return Math.max(5, Math.floor(terminalRows / 2));
 }
-
-/** Row glyphs: the folder marks a directory, the page a typed path or a read error. */
-const DIRECTORY_ICON = "\u{1F4C1}";
-const ENTRY_ICON = "\u{1F4C4}";
 
 export interface WorkdirPickerOptions {
 	/** Directory the picker opens on, normally the active tab's workdir. */
@@ -66,59 +82,143 @@ export interface WorkdirPickerOptions {
 	onCancel: () => void;
 }
 
-export class WorkdirPickerComponent implements Component {
+interface RenderedRowHit {
+	/** 0-based row in overlay coordinates, including the top border. */
+	y: number;
+	rowIndex: number;
+	clickable: boolean;
+}
+
+export class WorkdirPickerComponent implements Component, Focusable {
 	private readonly terminalRows: () => number;
 	private readonly onChoose: (dir: string) => void;
 	private readonly onCancel: () => void;
+	private readonly searchInput: Input;
+	private readonly hover = new PointerHover();
 	private browsingDir: string;
 	private query = "";
 	private showHidden = false;
 	private selectedIndex = 0;
-	/** Listing of the current browsing directory, reused across filter keystrokes. */
-	private listingCache?: { browsingDir: string; showHidden: boolean; listing: WorkdirListing };
-	/** Rows of the last (browsing directory, hidden flag, query), so a repaint of the same
-	 * frame does not rebuild them. */
-	private rowsCache?: { browsingDir: string; showHidden: boolean; query: string; rows: WorkdirRow[] };
+	private _focused = false;
+	private lastWidth = 0;
+	private hoverRevision = 0;
+	private renderedRows: RenderedRowHit[] = [];
+	/** Listing of the last directory read, reused across filter keystrokes. */
+	private listingCache?: { dir: string; includeHidden: boolean; listing: WorkdirListing };
+	/** Derived view for the last `(browsingDir, showHidden, query)`. */
+	private viewCache?: { browsingDir: string; showHidden: boolean; query: string; view: WorkdirViewModel };
+
+	get focused(): boolean {
+		return this._focused;
+	}
+
+	set focused(value: boolean) {
+		this._focused = value;
+		this.searchInput.focused = value;
+	}
 
 	constructor(options: WorkdirPickerOptions) {
 		this.browsingDir = options.startDir;
 		this.terminalRows = options.terminalRows;
 		this.onChoose = options.onChoose;
 		this.onCancel = options.onCancel;
+		this.searchInput = new Input({
+			prompt: "> ",
+			placeholder: "filter or path (~/, /...)",
+			placeholderStyle: (text) => theme.fg("dim", text),
+		});
+		this.searchInput.onSubmit = () => this.choose();
+		this.searchInput.onEscape = () => this.onCancel();
 	}
 
-	/** Drop both caches: a repaint after a resize reads the directory and rebuilds the rows again. */
+	/** Drop caches and hover targets on resize or redraw invalidation. */
 	invalidate(): void {
 		this.listingCache = undefined;
-		this.rowsCache = undefined;
+		this.viewCache = undefined;
+		this.hover.reset();
+		this.searchInput.invalidate?.();
 	}
 
 	render(width: number): string[] {
+		this.lastWidth = width;
 		const contentWidth = panelContentWidth(width);
-		const rows = this.rows();
-		const hints = this.renderHints(rows.filter((row) => row.kind === "dir").length, contentWidth);
-		// The hints are chrome, so a row they take beyond the 2 this layout reserves comes out of the
-		// list window: the overlay clips a panel that grows past its height budget, and the hints sit
-		// on the last rows it would lose.
+		const view = this.view();
+		const rows = view.rows;
+		if (rows.length > 0 && this.selectedIndex >= rows.length) {
+			this.selectedIndex = rows.length - 1;
+		}
+		const hints = this.renderHints(contentWidth);
 		const extraHintRows = Math.max(0, hints.length - RESERVED_HINT_ROWS);
 		// Read per render, so a resize while the picker is open re-windows it.
 		const listRowBudget = Math.max(1, workdirWindowRows(this.terminalRows()) - extraHintRows);
 		const start = windowStart(this.selectedIndex, rows.length, listRowBudget);
 		const end = Math.min(start + listRowBudget, rows.length);
+		const divider = theme.fg("borderMuted", "─".repeat(contentWidth));
 
-		const body: string[] = [this.renderBreadcrumb(), this.renderFilterLine(), ""];
+		const body: string[] = [
+			this.renderHeaderRow(view.headerDir, view.dirCount, contentWidth),
+			this.renderInputRow(view.pathStatus, contentWidth),
+			divider,
+		];
+		const hits: RenderedRowHit[] = [];
+
 		if (rows.length === 0) {
-			// An empty row list means either an empty directory or a filter that matched nothing.
 			body.push(theme.fg("dim", this.query.trim() ? "  (nothing matches)" : "  (no subdirectories)"));
 		} else {
 			if (start > 0) body.push(theme.fg("dim", `  ... (${start} more above)`));
 			for (let index = start; index < end; index++) {
-				body.push(this.renderRow(rows[index]!, index === this.selectedIndex, contentWidth));
+				const row = rows[index]!;
+				// Overlay y = body index + 1 because the panel's top border occupies line 0.
+				const clickable = row.kind === "current" || row.kind === "dir" || (row.kind === "custom" && row.exists);
+				hits.push({ y: body.length + 1, rowIndex: index, clickable });
+				body.push(this.renderRow(row, index === this.selectedIndex, contentWidth));
 			}
 			if (end < rows.length) body.push(theme.fg("dim", `  ... (${rows.length - end} more below)`));
 		}
-		body.push("", ...hints);
-		return panel("Change Workdir", body, width);
+
+		body.push(divider, ...hints);
+		this.renderedRows = hits;
+
+		const lines = panel("Change Workdir", body, width);
+		const rowWidth = Math.max(1, width - 2);
+		const hoverTargets: HoverTarget[] = hits
+			.filter((hit) => hit.clickable)
+			.map((hit) => ({ id: String(hit.rowIndex), x: 1, y: hit.y, width: rowWidth }));
+		this.hover.layout(hoverTargets, String(this.hoverRevision));
+		return this.hover.paint(lines, width);
+	}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		// Passive motion only moves the hover highlight; it never changes selection.
+		if (event.type === "move" && event.button === "none") {
+			return { handled: true, render: this.hover.move(event.x, event.y) };
+		}
+		const cleared = this.hover.clear();
+		const repaintIfCleared = (): TuiMouseEventResult | undefined =>
+			cleared ? { handled: true, render: true } : undefined;
+		if (event.type === "wheel" && event.wheelDelta) {
+			this.move(event.wheelDelta < 0 ? -1 : 1);
+			return { handled: true, render: true };
+		}
+		// Forward left presses on the input row so clicking places the text cursor.
+		if (event.y === INPUT_BAR_ROW && event.type === "press" && event.button === "left") {
+			const inputResult = this.searchInput.handleMouse({
+				...event,
+				x: Math.max(0, event.x - PANEL_CONTENT_LEFT),
+				y: 0,
+			});
+			return inputResult ?? repaintIfCleared();
+		}
+		// Claim press so the compositor synthesizes a click on release inside the same row.
+		if (event.type === "press") return { handled: true };
+		if (event.type !== "click" || event.button !== "left") return repaintIfCleared();
+		if (event.x < 1 || event.x > this.lastWidth - 2) return repaintIfCleared();
+
+		const hit = this.renderedRows.find((candidate) => candidate.y === event.y && candidate.clickable);
+		if (!hit) return repaintIfCleared();
+		this.selectedIndex = hit.rowIndex;
+		this.choose();
+		return { handled: true };
 	}
 
 	handleInput(data: string): void {
@@ -135,17 +235,10 @@ export class WorkdirPickerComponent implements Component {
 			this.move(1);
 			return;
 		}
-		if (keybindings.matches(data, "app.workdir.parent")) {
-			this.goToParent();
-			return;
-		}
-		if (keybindings.matches(data, "app.workdir.enterDir")) {
-			this.enterHighlighted();
-			return;
-		}
 		if (keybindings.matches(data, "app.workdir.toggleHidden")) {
 			this.showHidden = !this.showHidden;
 			this.selectedIndex = 0;
+			this.hoverRevision++;
 			return;
 		}
 		if (keybindings.matches(data, "app.workdir.clearQuery")) {
@@ -156,64 +249,85 @@ export class WorkdirPickerComponent implements Component {
 			this.choose();
 			return;
 		}
-		if (keybindings.matches(data, "tui.editor.deleteCharBackward")) {
-			this.setQuery(this.query.slice(0, -1));
+		// When the input is empty, parent/enter keys and Backspace navigate directories.
+		// While typing, arrow keys stay with the text cursor unless bound to another key.
+		const inputEmpty = this.query.length === 0;
+		if (
+			keybindings.matches(data, "app.workdir.parent") &&
+			(inputEmpty || !keybindings.matches(data, "tui.editor.cursorLeft"))
+		) {
+			this.goToParent();
 			return;
 		}
-		// A printable keystroke filters. Control characters are swallowed here, so the
-		// picker cannot fall through to the composer with them.
-		const printable = decodePrintableKey(data);
-		if (printable !== undefined) {
-			this.setQuery(this.query + printable);
+		if (inputEmpty && keybindings.matches(data, "tui.editor.deleteCharBackward")) {
+			this.goToParent();
 			return;
 		}
-		if (data.length > 0 && !/[\x00-\x1f\x7f\u0080-\u009f]/.test(data)) this.setQuery(this.query + data);
+		if (
+			keybindings.matches(data, "app.workdir.enterDir") &&
+			(inputEmpty || !keybindings.matches(data, "tui.editor.cursorRight"))
+		) {
+			this.enterOrComplete();
+			return;
+		}
+
+		this.searchInput.handleInput(data);
+		const nextQuery = this.searchInput.getValue();
+		if (nextQuery !== this.query) {
+			this.query = nextQuery;
+			this.selectedIndex = 0;
+			this.hoverRevision++;
+		}
 	}
 
-	/** The browsing directory's listing, read once per directory/visibility change. */
-	private listing(): WorkdirListing {
+	private listing(dir: string, includeHidden: boolean): WorkdirListing {
 		const cache = this.listingCache;
-		if (cache && cache.browsingDir === this.browsingDir && cache.showHidden === this.showHidden) {
+		if (cache && cache.dir === dir && cache.includeHidden === includeHidden) {
 			return cache.listing;
 		}
-		const listing = readWorkdirListing(this.browsingDir, this.showHidden);
-		this.listingCache = { browsingDir: this.browsingDir, showHidden: this.showHidden, listing };
+		const listing = readWorkdirListing(dir, includeHidden);
+		this.listingCache = { dir, includeHidden, listing };
 		return listing;
 	}
 
-	private rows(): WorkdirRow[] {
-		const cache = this.rowsCache;
+	private view(): WorkdirViewModel {
+		const cache = this.viewCache;
 		if (
 			cache &&
 			cache.browsingDir === this.browsingDir &&
 			cache.showHidden === this.showHidden &&
 			cache.query === this.query
 		) {
-			return cache.rows;
+			return cache.view;
 		}
-		const rows = workdirRows(this.browsingDir, this.query, () => this.listing());
-		this.rowsCache = {
+		const view = buildWorkdirView(this.browsingDir, this.query, this.showHidden, (dir, includeHidden) =>
+			this.listing(dir, includeHidden),
+		);
+		this.viewCache = {
 			browsingDir: this.browsingDir,
 			showHidden: this.showHidden,
 			query: this.query,
-			rows,
+			view,
 		};
-		return rows;
+		return view;
 	}
 
 	private setQuery(query: string): void {
-		this.query = query;
+		this.searchInput.setValue(query);
+		this.query = this.searchInput.getValue();
 		this.selectedIndex = 0;
+		this.hoverRevision++;
 	}
 
 	/** Move the highlight by `delta` rows, wrapping around the list. */
 	private move(delta: number): void {
-		const count = this.rows().length;
+		const count = this.view().rows.length;
 		if (count === 0) {
 			this.selectedIndex = 0;
 			return;
 		}
 		this.selectedIndex = (this.selectedIndex + delta + count) % count;
+		this.hoverRevision++;
 	}
 
 	/** Walk up one directory, keeping the directory just left under the highlight. */
@@ -222,103 +336,143 @@ export class WorkdirPickerComponent implements Component {
 		if (parent === undefined) return;
 		const leaving = basename(this.browsingDir);
 		this.browsingDir = parent;
+		this.searchInput.setValue("");
 		this.query = "";
-		this.selectedIndex = rowIndexOfLabel(this.rows(), `${leaving}/`);
+		this.selectedIndex = rowIndexOfLabel(this.view().rows, `${leaving}/`);
+		this.hoverRevision++;
 	}
 
-	/** Tab: walk into the highlighted directory. A custom-path row has none to enter. */
-	private enterHighlighted(): void {
-		const row = this.rows()[this.selectedIndex];
+	/** Complete a direct path or enter the highlighted directory. */
+	private enterOrComplete(): void {
+		const view = this.view();
+		if (view.directPath) {
+			const completed = completeDirectPathQuery(this.browsingDir, this.query, view.rows, this.selectedIndex);
+			if (completed !== undefined && completed !== this.query) {
+				this.setQuery(completed);
+				return;
+			}
+		}
+		const row = view.rows[this.selectedIndex];
 		if (!row || row.kind !== "dir") return;
 		this.browsingDir = row.value;
+		this.searchInput.setValue("");
 		this.query = "";
 		this.selectedIndex = 0;
+		this.hoverRevision++;
 	}
 
-	/** Enter: the browsing directory, or the typed path when the row offers one. */
+	/** Apply the highlighted row; invalid and error rows stay open for editing. */
 	private choose(): void {
-		const row = this.rows()[this.selectedIndex];
-		if (row?.kind === "custom") {
-			this.onChoose(row.value);
-			return;
+		const row = this.view().rows[this.selectedIndex];
+		if (!row) return;
+		switch (row.kind) {
+			case "current":
+			case "dir":
+				this.onChoose(row.value);
+				return;
+			case "custom":
+				if (row.exists) this.onChoose(row.value);
+				return;
+			case "error":
+				return;
 		}
-		this.onChoose(this.browsingDir);
 	}
 
-	private renderBreadcrumb(): string {
-		const segments = workdirBreadcrumb(this.browsingDir);
-		return segments
-			.map((segment, index) =>
-				index === segments.length - 1 ? theme.fg("warning", segment) : theme.fg("accent", segment),
-			)
-			.join(theme.fg("dim", ` ${sep} `));
+	private renderHeaderRow(headerDir: string, dirCount: number, contentWidth: number): string {
+		const countLabel = `${dirCount} ${dirCount === 1 ? "dir" : "dirs"}`;
+		const hiddenLabel = this.showHidden ? theme.fg("accent", "[hidden:on]") : theme.fg("dim", "[hidden:off]");
+		const right = `${theme.fg("dim", countLabel)}  ${hiddenLabel}`;
+		const rightWidth = visibleWidth(right);
+		const prefix = theme.fg("dim", "Path: ");
+		const prefixWidth = visibleWidth(prefix);
+		const pathBudget = Math.max(MIN_HEADER_PATH_WIDTH, contentWidth - prefixWidth - rightWidth - 2);
+		const displayPath = compactWorkdir(formatCwdForFooter(headerDir, homeDir()), pathBudget);
+		const left = `${prefix}${theme.fg("accent", displayPath)}`;
+		const gap = Math.max(1, contentWidth - visibleWidth(left) - rightWidth);
+		if (visibleWidth(left) + gap + rightWidth <= contentWidth) {
+			return `${left}${" ".repeat(gap)}${right}`;
+		}
+		return truncateToWidth(left, contentWidth, "");
 	}
 
-	private renderFilterLine(): string {
-		return this.query ? `${theme.fg("dim", "filter:")} ${this.query}` : theme.fg("dim", "type to filter");
+	private renderInputRow(pathStatus: DirectPathStatus, contentWidth: number): string {
+		let badge = "";
+		switch (pathStatus.kind) {
+			case "none":
+				break;
+			case "ok":
+				badge = theme.fg("success", "[ok]");
+				break;
+			case "partial":
+				badge = theme.fg("dim", `[${pathStatus.matchCount} match]`);
+				break;
+			case "missing":
+				badge = theme.fg("error", "[not found]");
+				break;
+		}
+		const badgeWidth = visibleWidth(badge);
+		if (!badge || contentWidth < badgeWidth + MIN_INPUT_WIDTH) {
+			return this.searchInput.render(contentWidth)[0] ?? "";
+		}
+		const inputWidth = contentWidth - badgeWidth - 1;
+		const renderedInput = this.searchInput.render(inputWidth)[0] ?? "";
+		const gap = Math.max(1, contentWidth - visibleWidth(renderedInput) - badgeWidth);
+		return `${renderedInput}${" ".repeat(gap)}${badge}`;
 	}
 
-	/** The row markup: the selection marker, the glyph, the highlighted label and the description. */
 	private renderRow(row: WorkdirRow, selected: boolean, contentWidth: number): string {
-		const icon = row.kind === "dir" ? DIRECTORY_ICON : ENTRY_ICON;
-		const line = `${selected ? ">" : " "} ${icon} ${this.highlightMatch(row.label)}  ${theme.fg("dim", row.description)}`;
+		const marker = selected ? ">" : " ";
+		let line: string;
+		switch (row.kind) {
+			case "current": {
+				const left = `${marker} ${row.label}`;
+				const detail = theme.fg(
+					"dim",
+					compactWorkdir(row.detail, Math.max(MIN_DETAIL_PATH_WIDTH, contentWidth - visibleWidth(left) - 2)),
+				);
+				const gap = contentWidth - visibleWidth(left) - visibleWidth(detail);
+				line = gap >= 2 ? `${left}${" ".repeat(gap)}${detail}` : left;
+				break;
+			}
+			case "dir": {
+				const label = row.matchQuery ? highlightMatches(row.label, row.matchQuery) : row.label;
+				line = `${marker} ${label}`;
+				break;
+			}
+			case "custom": {
+				const status = row.exists ? theme.fg("success", "ok") : theme.fg("error", "not found");
+				const left = `${marker} ${row.label}`;
+				const gap = contentWidth - visibleWidth(left) - visibleWidth(status);
+				line = gap >= 2 ? `${left}${" ".repeat(gap)}${status}` : `${left}  ${status}`;
+				break;
+			}
+			case "error": {
+				line = `${marker} ${row.label}  ${theme.fg("error", row.error)}`;
+				break;
+			}
+		}
 		const clipped = truncateToWidth(line, contentWidth, "");
 		if (!selected) return clipped;
-		// Fill the row before painting it, so the highlight covers the row and not just its text.
-		return theme.bg("selectedBg", padLine(clipped, contentWidth));
+		// Re-open the selected background after inner resets so fuzzy-match highlights
+		// cannot punch holes in the selected row bar.
+		return paintBackground("selectedBg", padLine(clipped, contentWidth));
 	}
 
-	/** Paint the run of a label the filter matched, in one piece per contiguous run. */
-	private highlightMatch(label: string): string {
-		const positions = new Set(substringMatchPositions(this.query.trim(), label));
-		if (positions.size === 0) return label;
-		let painted = "";
-		let cursor = 0;
-		let index = 0;
-		while (index < label.length) {
-			if (!positions.has(index)) {
-				index++;
-				continue;
-			}
-			let end = index;
-			while (end + 1 < label.length && positions.has(end + 1)) end++;
-			painted += label.slice(cursor, index) + theme.bold(theme.fg("accent", label.slice(index, end + 1)));
-			cursor = end + 1;
-			index = end + 1;
-		}
-		return painted + label.slice(cursor);
-	}
-
-	/**
-	 * The key hints, split into an actions row and a state row: the panel is too narrow for one row
-	 * naming all six actions, and a clipped hint silently drops one. Keys are read from the bindings,
-	 * so a rebound key keeps the rows accurate, and one key per action keeps them short.
-	 *
-	 * `panel` truncates its body at the content width without an ellipsis, so a row that still
-	 * outgrows the panel is packed onto another line rather than losing its tail mid-word.
-	 */
-	private renderHints(dirCount: number, contentWidth: number): string[] {
-		const hidden = this.showHidden ? "on" : "off";
-		const actions = [
-			`${dirCount} ${dirCount === 1 ? "dir" : "dirs"}`,
-			`${primaryKeyGlyphText("app.workdir.parent")} parent`,
-			`${primaryKeyGlyphText("app.workdir.enterDir")} enter`,
+	private renderHints(contentWidth: number): string[] {
+		const groups = [
 			`${primaryKeyGlyphText("tui.select.confirm")} set`,
+			`${keyGlyphText("app.workdir.enterDir")} open`,
+			`${primaryKeyGlyphText("app.workdir.parent")} up`,
+			`${primaryKeyGlyphText("app.workdir.toggleHidden")} hidden`,
+			`${primaryKeyGlyphText("tui.select.cancel")} close`,
 		];
-		const state = [
-			`${primaryKeyGlyphText("app.workdir.toggleHidden")} hidden(${hidden})`,
-			`${primaryKeyGlyphText("app.workdir.clearQuery")} clear`,
-			`${primaryKeyGlyphText("tui.select.cancel")} cancel`,
-		];
-		const rows = [...packHintGroups(actions, contentWidth), ...packHintGroups(state, contentWidth)];
-		return rows.map((row) => theme.fg("dim", row));
+		return packHintGroups(groups, contentWidth).map((row) => theme.fg("dim", row));
 	}
 }
 
 /**
- * Pack whole action hints into rows of at most `contentWidth` columns. A group that does not fit the
- * current row opens the next one, so no row ends inside an action's label; a single group wider than
- * the panel keeps its own row and is the only thing the box can still cut.
+ * Pack whole action hints into rows of at most `contentWidth` columns so no row
+ * breaks mid-label on narrow terminals.
  */
 function packHintGroups(groups: readonly string[], contentWidth: number): string[] {
 	const rows: string[] = [];
