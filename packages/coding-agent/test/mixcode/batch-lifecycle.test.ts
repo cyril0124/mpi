@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -10,11 +10,14 @@ import {
 	createBatchTab,
 } from "../../src/core/mixcode/batch/batch-lifecycle.ts";
 import type { MaterializedAgentTab } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
+import { SessionManager } from "../../src/core/session-manager.ts";
 import {
 	type BatchCommandHost,
 	enqueueBatchPrompts,
 	followUpStateFor,
+	handleBatchCommand,
 	runOwnerLocalCommand,
+	runStartupBatch,
 } from "../../src/modes/interactive/mixcode/batch/batch-command.ts";
 import { createHarness, type Harness } from "../suite/harness.ts";
 import { createTabClient } from "./helpers/tab-runtime.ts";
@@ -196,6 +199,12 @@ function createBatchHost(setup: Setup): BatchCommandHost {
 		followUpStates: new Map(),
 		boundSessions: setup.bound,
 		compactionClaimed: false,
+		ensureTabLoaded: async (tab) => {
+			if (tab.runtime) return true;
+			setup.events.push(`ensureTabLoaded:${tab.title}`);
+			await client.manager.materializeTab(tab.id);
+			return Boolean(tab.runtime);
+		},
 		bindTabExtensions: async (tab) => {
 			if (!tab.runtime) return;
 			setup.bindCounts.set(tab.id, (setup.bindCounts.get(tab.id) ?? 0) + 1);
@@ -204,6 +213,7 @@ function createBatchHost(setup: Setup): BatchCommandHost {
 				mode: "tui",
 			});
 			setup.bound.add(tab.runtime.session);
+			client.manager.markLoaded(tab.id);
 		},
 		showTab: (tab) => client.host.enqueueTabSwitch(() => client.switchActiveTab(tab)),
 		// The harness has no mounted transcript, so there is nothing to rebuild.
@@ -250,5 +260,198 @@ describe("batch commands on a live tab fleet", () => {
 		await expect(runOwnerLocalCommand(host, tab, "/settings")).rejects.toThrow(
 			/not supported on a background batch tab/,
 		);
+	});
+});
+
+function writePersistedSession(options: {
+	sessionId: string;
+	provider: string;
+	modelId: string;
+	thinking?: string;
+	messageText?: string;
+}): string {
+	mkdirSync(sessionDir, { recursive: true });
+	const saved = SessionManager.inMemory(workdir, { id: options.sessionId });
+	saved.appendModelChange(options.provider, options.modelId);
+	if (options.thinking) saved.appendThinkingLevelChange(options.thinking);
+	if (options.messageText) {
+		saved.appendMessage({ role: "user", content: options.messageText, timestamp: 1 });
+	}
+	const file = join(sessionDir, `2026-01-01T00-00-00-000Z_${options.sessionId}.jsonl`);
+	const entries = [saved.getHeader(), ...saved.getEntries()];
+	writeFileSync(file, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+	return file;
+}
+
+describe("batch commands on deferred tabs", () => {
+	it("exposes persisted model and thinking in listTabs and validates implicit thinking without materializing", async () => {
+		const multiHarness = await createHarness({
+			models: [
+				{ id: "reasoning-model", reasoning: true },
+				{ id: "plain-model", reasoning: false },
+			],
+		});
+		try {
+			const tabClient = await createTabClient({
+				harness: multiHarness,
+				workdir,
+				sessionDir,
+				agentDir: join(root, "agent-multi"),
+			});
+			clients.push(tabClient);
+			const setup = createSetup(tabClient);
+			const host = createBatchHost(setup);
+			const provider = multiHarness.session.model!.provider;
+
+			const reasoningPath = writePersistedSession({
+				sessionId: "deferred-reasoning",
+				provider,
+				modelId: "reasoning-model",
+				thinking: "high",
+			});
+			const plainPath = writePersistedSession({
+				sessionId: "deferred-plain",
+				provider,
+				modelId: "plain-model",
+				thinking: "off",
+			});
+
+			const reasoningTab = tabClient.manager.registerDeferredTab({
+				id: "deferred-reasoning",
+				sessionId: "deferred-reasoning",
+				workdir,
+				sessionPath: reasoningPath,
+				title: "ReasoningTab",
+			});
+			const plainTab = tabClient.manager.registerDeferredTab({
+				id: "deferred-plain",
+				sessionId: "deferred-plain",
+				workdir,
+				sessionPath: plainPath,
+				title: "PlainTab",
+			});
+
+			const snapshotFile = join(root, "snapshot.json");
+			const inspectScript = join(workdir, "inspect.ts");
+			writeFileSync(
+				inspectScript,
+				`import { writeFileSync } from "node:fs";
+export default function (mixcode: { listTabs(): unknown[] }) {
+	writeFileSync(${JSON.stringify(snapshotFile)}, JSON.stringify(mixcode.listTabs()));
+	return [];
+}
+`,
+			);
+			await handleBatchCommand(host, "inspect.ts");
+			expect(setup.events.filter((event) => event.startsWith("error:"))).toEqual([]);
+
+			const snapshot = JSON.parse(readFileSync(snapshotFile, "utf-8")) as Array<{
+				name: string;
+				model: string;
+				thinking: string;
+			}>;
+			expect(snapshot.find((item) => item.name === "ReasoningTab")).toMatchObject({
+				model: `${provider}/reasoning-model`,
+				thinking: "high",
+			});
+			expect(snapshot.find((item) => item.name === "PlainTab")).toMatchObject({
+				model: `${provider}/plain-model`,
+				thinking: "off",
+			});
+			// Inspecting listTabs must not materialize either deferred tab.
+			expect(reasoningTab.runtime).toBeUndefined();
+			expect(plainTab.runtime).toBeUndefined();
+
+			// Setting an unsupported thinking level on a deferred non-reasoning tab (without an explicit
+			// model) must fail validation before touching or materializing the tab.
+			const invalidScript = join(workdir, "invalid-thinking.ts");
+			writeFileSync(
+				invalidScript,
+				`export default function (mixcode: { openTab(opts: Record<string, unknown>): void }) {
+	mixcode.openTab({ name: "PlainTab", thinking: "high" });
+}
+`,
+			);
+			await expect(runStartupBatch(host, "invalid-thinking.ts", [])).rejects.toThrow(
+				/Invalid thinking level 'high' for tab 'PlainTab'/,
+			);
+			expect(plainTab.runtime).toBeUndefined();
+			expect(setup.events).not.toContain("ensureTabLoaded:PlainTab");
+		} finally {
+			multiHarness.cleanup();
+		}
+	});
+
+	it("loads deferred tabs through ensureTabLoaded and clears loading for config-only, clear, and local commands", async () => {
+		const setup = createSetup(await client());
+		const manager = setup.client.manager;
+		const host = createBatchHost(setup);
+		const model = manager.getActive().runtime!.session.model!;
+
+		const configPath = writePersistedSession({
+			sessionId: "deferred-config",
+			provider: model.provider,
+			modelId: model.id,
+		});
+		const clearPath = writePersistedSession({
+			sessionId: "deferred-clear",
+			provider: model.provider,
+			modelId: model.id,
+			messageText: "old message to clear",
+		});
+		const localCmdPath = writePersistedSession({
+			sessionId: "deferred-local",
+			provider: model.provider,
+			modelId: model.id,
+		});
+
+		const configTab = manager.registerDeferredTab({
+			id: "deferred-config",
+			sessionId: "deferred-config",
+			workdir,
+			sessionPath: configPath,
+			title: "ConfigOnly",
+		});
+		const clearTab = manager.registerDeferredTab({
+			id: "deferred-clear",
+			sessionId: "deferred-clear",
+			workdir,
+			sessionPath: clearPath,
+			title: "ClearOnly",
+		});
+		const localCmdTab = manager.registerDeferredTab({
+			id: "deferred-local",
+			sessionId: "deferred-local",
+			workdir,
+			sessionPath: localCmdPath,
+			title: "LocalCmd",
+		});
+
+		const script = join(workdir, "deferred-ops.ts");
+		writeFileSync(
+			script,
+			`export default function (mixcode: { openTab(opts: Record<string, unknown>): void }) {
+	mixcode.openTab({ name: "ConfigOnly", contextLimit: 32000 });
+	mixcode.openTab({ name: "ClearOnly", mode: "clear" });
+	mixcode.openTab({ name: "LocalCmd", prompt: "/color red" });
+}
+`,
+		);
+		await handleBatchCommand(host, "deferred-ops.ts");
+
+		expect(setup.events.filter((event) => event.startsWith("error:"))).toEqual([]);
+		expect(setup.events).toContain("ensureTabLoaded:ConfigOnly");
+		expect(setup.events).toContain("ensureTabLoaded:ClearOnly");
+		expect(setup.events).toContain("ensureTabLoaded:LocalCmd");
+
+		for (const tab of [configTab, clearTab, localCmdTab]) {
+			expect(tab.runtime).toBeDefined();
+			expect(tab.loading).toBe(false);
+			expect(tab.loadingPhase).toBeUndefined();
+			expect(setup.bound.has(tab.runtime!.session)).toBe(true);
+		}
+		expect(configTab.contextLimit?.window).toBe(32000);
+		expect(clearTab.runtime!.session.messages).toEqual([]);
+		expect(localCmdTab.color).toBe("red");
 	});
 });

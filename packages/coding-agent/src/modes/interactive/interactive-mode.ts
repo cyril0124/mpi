@@ -9976,6 +9976,7 @@ export class InteractiveMode {
 			followUpStates: this.followUpStates,
 			boundSessions: InteractiveMode.handoverFor(this).boundSessions,
 			compactionClaimed: this.compactionClaimed,
+			ensureTabLoaded: (tab) => this.ensureTabLoaded(tab),
 			bindTabExtensions: (tab) => this.bindTabExtensions(tab),
 			showTab: (tab) => this.enqueueTabSwitch(() => this.switchActiveTab(tab)),
 			resyncTabTranscript: (tab) => this.resyncTabTranscript(tab),
