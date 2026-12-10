@@ -66,6 +66,12 @@ export class CustomEditor extends Editor {
 	 * Returns true when the key was consumed by the arm or its resolution.
 	 */
 	public onQueueEditArmKey?: (data: string) => boolean;
+	/**
+	 * True while a focus-retaining surface (such as MixCode Agents) hides the
+	 * composer: app-level shortcuts still dispatch, while raw typing, history,
+	 * and paste are dropped instead of mutating an invisible draft.
+	 */
+	public shouldBlockEditorInput?: () => boolean;
 
 	constructor(tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager, options?: CustomEditorOptions) {
 		super(tui, theme, options);
@@ -180,7 +186,7 @@ export class CustomEditor extends Editor {
 		}
 
 		// Check for clipboard paste keybinding
-		if (this.keybindings.matches(data, "app.clipboard.pasteImage")) {
+		if (!this.shouldBlockEditorInput?.() && this.keybindings.matches(data, "app.clipboard.pasteImage")) {
 			this.onPasteImage?.();
 			return;
 		}
@@ -224,8 +230,9 @@ export class CustomEditor extends Editor {
 		// Explicit history bindings take precedence over app actions while the editor is focused.
 		// This lets users bind Ctrl+P even though it cycles models by default.
 		if (
-			this.keybindings.matches(data, "tui.editor.historyPrevious") ||
-			this.keybindings.matches(data, "tui.editor.historyNext")
+			!this.shouldBlockEditorInput?.() &&
+			(this.keybindings.matches(data, "tui.editor.historyPrevious") ||
+				this.keybindings.matches(data, "tui.editor.historyNext"))
 		) {
 			super.handleInput(data);
 			return;
@@ -241,6 +248,8 @@ export class CustomEditor extends Editor {
 				return;
 			}
 		}
+
+		if (this.shouldBlockEditorInput?.()) return;
 
 		// Pass to parent for editor handling
 		super.handleInput(data);

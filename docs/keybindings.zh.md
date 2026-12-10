@@ -57,7 +57,7 @@ id。本页说明 fork 重新绑定了什么、新增了哪些 id、composer 按
 | `app.home.selectPrevious` | `up` | Agents：上一个 agent |
 | `app.home.selectNext` | `down` | Agents：下一个 agent |
 | `app.home.attach` | `right` | Agents：接入高亮的 agent |
-| `app.home.send` | `enter` | Home：启动 agent；Agents：把输入框内容发给高亮的 agent |
+| `app.home.send` | `enter` | Home：启动 agent；Agents：接入高亮的 agent |
 | `app.home.toggleNonIdle` | `ctrl+f` | Agents：非空闲过滤 |
 | `app.widgets.panel` | `right` | 输入框为空时切换挂件侧栏 —— 见 [组件布局](widget-layout.zh.md) |
 | `app.workdir.parent` | `left` | 工作目录选择器：回到上级目录 |

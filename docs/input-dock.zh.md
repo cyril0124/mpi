@@ -85,5 +85,5 @@ agent 的上下文用量。页脚本来会按条件显示的 `(provider)` 前缀
 ## Home 与 Agents
 
 Home 与 Agents 都不显示坞区 meta 行。Home 将输入框居中显示，标题为 `New agent`，边框使用启动前
-thinking 等级的颜色，下方是自己的可点击工作目录、模型与 thinking 配置行。Agents 将输入框保留在底部，
-指向名册选中的 agent，边框为中性色，不显示上下文用量。
+thinking 等级的颜色，下方是自己的可点击工作目录、模型与 thinking 配置行。Agents 不显示底部输入框，
+让分组列表与预览占满整个视口。

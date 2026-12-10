@@ -101,5 +101,4 @@ unconditionally.
 
 Neither Home nor Agents shows the dock meta row. Home renders its composer centered with the title
 `New agent`, framed in the pre-launch thinking colour, above its own clickable workdir, model, and
-thinking bar. Agents keeps the composer at the bottom targeting the selected roster tab, framed in
-the neutral thinking colour with no context reading of its own.
+thinking bar. Agents hides the bottom composer so the roster and preview fill the viewport.

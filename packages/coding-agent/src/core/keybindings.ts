@@ -156,7 +156,7 @@ const APP_KEYBINDINGS = {
 	},
 	"app.home.send": {
 		defaultKeys: "enter",
-		description: "Launch an agent from Home or send to the selected agent on Agents",
+		description: "Launch an agent from Home or attach to the selected agent on Agents",
 	},
 	"app.home.toggleNonIdle": { defaultKeys: "ctrl+f", description: "Toggle the MixCode Agents non-idle filter" },
 	"app.session.tree": { defaultKeys: [], description: "Open session tree" },

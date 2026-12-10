@@ -59,7 +59,7 @@ Context-scoped, so a key may appear once per surface.
 | `app.home.selectPrevious` | `up` | Agents: previous agent |
 | `app.home.selectNext` | `down` | Agents: next agent |
 | `app.home.attach` | `right` | Agents: attach to the highlighted agent |
-| `app.home.send` | `enter` | Home: launch an agent; Agents: send the composer to the highlighted agent |
+| `app.home.send` | `enter` | Home: launch an agent; Agents: attach to the highlighted agent |
 | `app.home.toggleNonIdle` | `ctrl+f` | Agents: non-idle filter |
 | `app.widgets.panel` | `right` | toggle the widget side panel when the composer is empty — see [Widget Layout](widget-layout.md) |
 | `app.workdir.parent` | `left` | workdir picker: go to the parent directory |

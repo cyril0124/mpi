@@ -306,6 +306,7 @@ export class HomeController {
 			id: tab.id,
 			status: tab.loading ? "loading" : tab.status,
 			unread: tab.unread,
+			waiting: this.host.tabWaitingForInput(tab.id),
 			tab,
 			loadingPhase: tab.loading ? (tab.loadingPhase ?? phase) : undefined,
 		};
@@ -474,9 +475,8 @@ export class HomeController {
 	heightFallback(): number {
 		const width = this.host.ui.terminal.columns;
 		const barRows = this.host.tabBarContainer?.render(width).length ?? 0;
-		// Under-estimate on purpose: the editor (at least 3 rows), footer, status
-		// line, and widgets take the rest.
-		return Math.max(4, this.host.ui.terminal.rows - barRows - 6);
+		// Agents hides the bottom editor, footer, and status line; reserve 1 row for the dock spacer in main-screen mode.
+		return Math.max(4, this.host.ui.terminal.rows - barRows - 1);
 	}
 
 	/** Run a masthead or heading button action on the Agents view. */
@@ -589,10 +589,10 @@ export class HomeController {
 	/**
 	 * `enter` on Home or Agents.
 	 * - On Home: launch a new agent (or reuse a clean startup tab) with the pre-launch config and attach.
-	 * - On Agents: send plain text to the selected tab while keeping focus, or attach for `/command` / `!shell`.
+	 * - On Agents: attach to the selected agent (Agents has no bottom composer).
 	 *
 	 * `data` is the raw key: the `enter` binding also matches a bare newline
-	 * (`ctrl+j`), which must keep inserting a newline in the composer.
+	 * (`ctrl+j`), which must keep inserting a newline in the Home composer.
 	 */
 	handleSend(data: string): boolean {
 		const manager = this.host.tabManager;
@@ -602,38 +602,7 @@ export class HomeController {
 		if (isHomeLauncherActive(this.host.homeSelection)) {
 			return this.handleLaunchSend();
 		}
-		const roster = this.host.homeRoster();
-		if (roster.length === 0) return false;
-		const text = (this.host.editor.getExpandedText?.() ?? this.host.editorText()).trim();
-		if (!text) return true;
-		if (this.selectionIsHidden(roster)) return true;
-		const selected = homeSelectedTab(this.host.homeSelection, roster);
-		if (!selected) return false;
-		// A persisted tab still loading has no session to receive the message yet.
-		const tab = selected.tab;
-		if (!tab) return true;
-		this.host.setEditorText("");
-		this.host.recordPromptHistory(text, tab);
-		if (isHomeCommandInput(text)) {
-			void (async () => {
-				// The attach restores the tab's own parked draft into the composer; `submitHomeCommand`
-				// takes it out before the command and puts it back after.
-				await this.host.activateTab(tab);
-				await this.host.submitHomeCommand(text);
-			})();
-			return true;
-		}
-		const session = tab.runtime.session;
-		// A streaming agent takes the message as steering. A compacting one errors instead:
-		// the composer's queue belongs to the bound session, not to an arbitrary roster tab.
-		const options = session.isStreaming ? { streamingBehavior: "steer" as const } : undefined;
-		this.host
-			.runInTabConsole(tab, () => session.prompt(text, options))
-			.then(
-				() => this.host.ui.requestRender(),
-				(error: unknown) => this.host.restoreFailedPrompt(text, tab, session, error),
-			);
-		return true;
+		return this.handleAttach();
 	}
 
 	private handleLaunchSend(): boolean {

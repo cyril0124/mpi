@@ -3077,6 +3077,7 @@ export class InteractiveMode {
 		this.defaultEditor.onAction("app.home.send", (data) => this.handleHomeSend(data));
 		this.defaultEditor.onAction("app.home.returnHome", () => this.handleHomeReturn());
 		this.defaultEditor.onAction("app.home.toggleNonIdle", () => this.handleHomeToggleNonIdle());
+		this.defaultEditor.shouldBlockEditorInput = () => isAgentsSurfaceActive(this.homeSelection);
 		this.defaultEditor.onAction("app.tab.new", () => void this.handleNewTab());
 		this.defaultEditor.onAction("app.tab.close", () => void this.handleCloseTab());
 		this.defaultEditor.onAction("app.session.tree", () => this.showTreeSelector());
@@ -3103,6 +3104,13 @@ export class InteractiveMode {
 	}
 
 	private async handleRightClickPaste(): Promise<void> {
+		if (
+			isAgentsSurfaceActive(this.homeSelection) &&
+			!this.ui.hasOverlay() &&
+			this.activeSelectorToken === undefined
+		) {
+			return;
+		}
 		const target = this.renderer.getFocusedComponent();
 		const handleInput = target?.handleInput;
 		if (!target || !handleInput) return;
@@ -4968,6 +4976,9 @@ export class InteractiveMode {
 			this.activeSelectorDispose = undefined;
 			this.editorContainer.clear();
 			this.editorContainer.addChild(this.editor);
+			if (isAgentsSurfaceActive(this.homeSelection)) {
+				this.chatEditorSlot.clear();
+			}
 			this.ui.setFocus(this.editor);
 		};
 		const created = create(done);
@@ -4977,6 +4988,9 @@ export class InteractiveMode {
 		this.activeSelectorDispose = dispose;
 		this.editorContainer.clear();
 		this.editorContainer.addChild(created.component);
+		if (isAgentsSurfaceActive(this.homeSelection) && !this.chatEditorSlot.children.includes(this.editorContainer)) {
+			this.chatEditorSlot.addChild(this.editorContainer);
+		}
 		this.ui.setFocus(created.focus);
 		this.ui.requestRender();
 	}
@@ -8533,7 +8547,7 @@ export class InteractiveMode {
 	 * Mount the requested Home surface without duplicating `editorContainer`:
 	 * - `"home"` moves `editorContainer` into `HomeLauncherView` (fullscreen switches via `VStack` `visible`,
 	 *   and regular mode renders `HomeLauncherView` in `documentContainer`).
-	 * - `"agents"` restores `editorContainer` to the bottom dock and mounts `HomeView` in `documentContainer`.
+	 * - `"agents"` keeps `chatEditorSlot` empty so the Agents board fills the viewport without a bottom composer.
 	 * - `"none"` restores the chat viewport and bottom dock for the attached agent tab.
 	 */
 	private mountHomeSurface(surface: HomeSurface): void {
@@ -8545,16 +8559,20 @@ export class InteractiveMode {
 			this.setupAutocompleteProvider();
 			return;
 		}
-		this.chatEditorSlot.clear();
-		this.chatEditorSlot.addChild(this.editorContainer);
 		if (surface === "agents") {
+			this.chatEditorSlot.clear();
 			this.documentContainer.clear();
 			if (this.homeView) this.documentContainer.addChild(this.homeView);
+			this.setupAutocompleteProvider();
+			return;
 		}
+		this.chatEditorSlot.clear();
+		this.chatEditorSlot.addChild(this.editorContainer);
 		this.setupAutocompleteProvider();
 	}
 
 	private buildMixcodeFullscreenRoot(viewportRoot: Component): Component {
+		const agentsDirect = () => isAgentsSurfaceActive(this.homeSelection) && this.activeSelectorToken === undefined;
 		return new TuiLayouts.VStack([
 			{ component: this.tabBarContainer!, basis: "auto", grow: 0, shrink: 1, minSize: 0 },
 			{
@@ -8566,12 +8584,20 @@ export class InteractiveMode {
 				visible: () => isHomeLauncherActive(this.homeSelection),
 			},
 			{
+				component: this.homeView!,
+				basis: 0,
+				grow: 1,
+				shrink: 1,
+				minSize: 1,
+				visible: agentsDirect,
+			},
+			{
 				component: viewportRoot,
 				basis: 0,
 				grow: 1,
 				shrink: 1,
 				minSize: 1,
-				visible: () => !isHomeLauncherActive(this.homeSelection),
+				visible: () => !isHomeLauncherActive(this.homeSelection) && !agentsDirect(),
 			},
 		]);
 	}
@@ -8868,6 +8894,15 @@ export class InteractiveMode {
 		const width = this.ui.terminal.columns;
 		const barRows = this.tabBarContainer?.render(width).length ?? 0;
 		return Math.max(4, this.ui.terminal.rows - barRows);
+	}
+
+	private homeAgentsHeight(): number {
+		// Fullscreen without an active selector mounts HomeView directly under the tab bar,
+		// bypassing the chat dock and its reserved editor minSize rows.
+		if (TuiLayouts.isViewportTUI(this.renderer) && this.activeSelectorToken === undefined) {
+			return this.homeLauncherHeight();
+		}
+		return this.transcriptScrollView?.viewportHeight || this.homeHeightFallback();
 	}
 
 	private async submitHomeCommand(text: string): Promise<void> {
@@ -10719,9 +10754,7 @@ export class InteractiveMode {
 	private initMixcodeTabChrome(): void {
 		this.homeView = new HomeView({
 			getModel: () => this.getHomeViewModel(),
-			// The scroll view's viewport is the row budget; before the first layout
-			// a conservative estimate keeps the page from ever overflowing it.
-			getHeight: () => this.transcriptScrollView?.viewportHeight || this.homeHeightFallback(),
+			getHeight: () => this.homeAgentsHeight(),
 			onAction: (action) => void this.runHomeAction(action),
 		});
 		this.ensureHomeLauncherView();

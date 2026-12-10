@@ -661,12 +661,12 @@ describe("InteractiveMode startup restore contract", () => {
 		}
 	});
 
-	test("fullscreen layout centers editor on Home and pins editor at the bottom on Agents and Agent tabs", async () => {
+	test("fullscreen layout centers editor on Home, hides editor on Agents, and pins editor at the bottom on Agent tabs", async () => {
 		const host = await createStartupHost("fullscreen");
 		try {
 			await host.mode.init();
 
-			const editorTopRow = (frame: string): number => frame.split("\n").findIndex((line) => line.includes("╭"));
+			const editorTopRow = (frame: string): number => frame.split("\n").findLastIndex((line) => line.includes("╭"));
 
 			const homeFrame = await host.capture();
 			const homeEditorRow = editorTopRow(homeFrame);
@@ -676,8 +676,17 @@ describe("InteractiveMode startup restore contract", () => {
 			const activateAgents = Reflect.get(host.mode, "activateAgents").bind(host.mode) as () => Promise<void>;
 			await activateAgents();
 			const agentsFrame = await host.capture();
-			const agentsEditorRow = editorTopRow(agentsFrame);
-			expect(agentsEditorRow).toBeGreaterThanOrEqual(45);
+			const agentsLines = agentsFrame.split("\n");
+			const agentsRoundedBorders = agentsLines.filter((line) => line.includes("╭"));
+			expect(agentsRoundedBorders).toHaveLength(1);
+			expect(agentsRoundedBorders[0]).toContain("╭─ Agents");
+			expect(agentsFrame).not.toContain("Send to ");
+			expect(agentsFrame).not.toContain("Describe your next change");
+			// Without the bottom composer, the Agents frame stretches all the way to the bottom row (row 49 of 50).
+			const agentsBottomRow = agentsLines.findLastIndex((line) => line.includes("╰"));
+			expect(agentsBottomRow).toBeGreaterThanOrEqual(48);
+			// The split divider stays intact down to the footer rule above the bottom border (left + center + right bars).
+			expect(agentsLines[agentsBottomRow - 3]!.match(/│/g)).toHaveLength(3);
 
 			await host.activate(host.manager.getActive());
 			const tabFrame = await host.capture();

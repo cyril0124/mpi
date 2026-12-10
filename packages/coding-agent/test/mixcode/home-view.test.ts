@@ -1,6 +1,11 @@
-import { stripTerminalSequences, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { HomeCard } from "../../src/modes/interactive/components/mixcode/home/home-model.ts";
+import {
+	createHomeSelection,
+	moveHomeSelection,
+	visibleRosterIndices,
+} from "../../src/core/mixcode/home/home-state.ts";
+import { type HomeCard, renderSegmentedMeter } from "../../src/modes/interactive/components/mixcode/home/home-model.ts";
 import {
 	type HomeAction,
 	HomeView,
@@ -136,5 +141,251 @@ describe("Home loading cards", () => {
 			.map((line) => stripTerminalSequences(line))
 			.join("\n");
 		expect(narrow).toContain("←: Home");
+	});
+});
+
+describe("Agents overview styling and grouped navigation", () => {
+	function boardAgents(): HomeViewModel["agents"] {
+		return [
+			{
+				card: {
+					id: "idle-1",
+					title: "Idle Session",
+					status: "idle",
+					unread: false,
+					model: "deepseek-v4",
+					workdir: "/tmp/repo",
+					tokens: 18_400,
+					contextWindow: 200_000,
+				},
+				messages: [{ role: "assistant", text: "Standing by" }],
+			},
+			{
+				card: {
+					id: "failed-1",
+					title: "Broken Build",
+					status: "error",
+					unread: false,
+					model: "deepseek-v4",
+					workdir: "/tmp/repo",
+					tokens: 9_000,
+					contextWindow: 200_000,
+				},
+				messages: [{ role: "assistant", text: "Compile failed" }],
+			},
+			{
+				card: {
+					id: "done-1",
+					title: "Research Note",
+					status: "done",
+					unread: true,
+					model: "grok-4.6",
+					workdir: "/tmp/repo",
+					tokens: 42_000,
+					contextWindow: 200_000,
+				},
+				messages: [{ role: "assistant", text: "Found the root cause" }],
+			},
+			{
+				card: {
+					id: "work-1",
+					title: "Audit Worker",
+					status: "running",
+					unread: false,
+					model: "deepseek-v4",
+					workdir: "/tmp/repo",
+					tokens: 52_000,
+					contextWindow: 200_000,
+				},
+				messages: [
+					{ role: "user", text: "Check parser edge cases" },
+					{ role: "assistant", text: "Scanning lexer invariants" },
+				],
+			},
+			{
+				card: {
+					id: "wait-1",
+					title: "Deploy Approval",
+					status: "idle",
+					unread: false,
+					waiting: true,
+					model: "deepseek-v4",
+					workdir: "/tmp/repo",
+					tokens: 12_000,
+					contextWindow: 200_000,
+				},
+				messages: [{ role: "assistant", text: "Confirm release?" }],
+			},
+		];
+	}
+
+	it("orders visible roster indices and keyboard selection by the 5 board groups", () => {
+		const tabs = boardAgents().map((entry) => entry.card);
+		const orderedIds = visibleRosterIndices(false, tabs).map((index) => tabs[index]!.id);
+		expect(orderedIds).toEqual(["wait-1", "work-1", "done-1", "failed-1", "idle-1"]);
+
+		const nonIdleIds = visibleRosterIndices(true, tabs).map((index) => tabs[index]!.id);
+		expect(nonIdleIds).toEqual(["wait-1", "work-1", "done-1", "failed-1"]);
+
+		const state = createHomeSelection();
+		state.selectedIndex = 4; // wait-1 (first visual row)
+		moveHomeSelection(state, tabs, 1);
+		expect(tabs[state.selectedIndex]!.id).toBe("work-1");
+		moveHomeSelection(state, tabs, 1);
+		expect(tabs[state.selectedIndex]!.id).toBe("done-1");
+		moveHomeSelection(state, tabs, 1);
+		expect(tabs[state.selectedIndex]!.id).toBe("failed-1");
+		moveHomeSelection(state, tabs, 1);
+		expect(tabs[state.selectedIndex]!.id).toBe("idle-1");
+	});
+
+	it("renders rounded Agents frame, 5 state groups, segmented meters, and exact line widths in split and stacked layouts", () => {
+		const agents = boardAgents();
+		const makeView = (height: number) =>
+			new HomeView({
+				getModel: () => ({
+					version: "1.8.0",
+					workdir: "/tmp/repo",
+					workingCount: 1,
+					waitingCount: 1,
+					agents,
+					selectedIndex: 3, // Audit Worker
+					nonIdleOnly: false,
+					overlayOpen: false,
+				}),
+				getHeight: () => height,
+				onAction: () => {},
+			});
+
+		for (const width of [44, 80, 100, 120]) {
+			const lines = makeView(28).render(width);
+			expect(lines.length).toBe(28);
+			for (const line of lines) {
+				expect(visibleWidth(line)).toBe(width);
+			}
+		}
+
+		const wide = stripTerminalSequences(makeView(28).render(120).join("\n"));
+		expect(wide).toContain("╭─ Agents");
+		expect(wide).toContain("1 working · 1 input");
+		expect(wide).toContain("Needs you (1)");
+		expect(wide).toContain("Working (1)");
+		expect(wide).toContain("Completed (1)");
+		expect(wide).toContain("Failed (1)");
+		expect(wide).toContain("Idle (1)");
+		expect(wide).toContain("Board ");
+		expect(wide).toContain("5 total");
+		expect(wide).toContain("Usage ");
+		expect(wide).toContain("Model: deepseek-v4");
+		expect(wide).toContain("Scanning lexer invariants");
+		expect(wide).toContain("→/Enter: attach");
+		expect(wide).not.toContain("Enter: send");
+
+		// Verify group headers appear in urgency order.
+		const needsPos = wide.indexOf("Needs you (1)");
+		const workingPos = wide.indexOf("Working (1)");
+		const completedPos = wide.indexOf("Completed (1)");
+		const failedPos = wide.indexOf("Failed (1)");
+		const idlePos = wide.indexOf("Idle (1)");
+		expect(needsPos).toBeLessThan(workingPos);
+		expect(workingPos).toBeLessThan(completedPos);
+		expect(completedPos).toBeLessThan(failedPos);
+		expect(failedPos).toBeLessThan(idlePos);
+
+		// Stacked layout (< 96 cols) still frames the board and shows the Board meter.
+		const stacked = stripTerminalSequences(makeView(28).render(80).join("\n"));
+		expect(stacked).toContain("╭─ Agents");
+		expect(stacked).toContain("Board ");
+		expect(stacked).toContain("5 total");
+	});
+
+	it("keeps framed heading buttons (+ New session, [ Resume ]) aligned with mouse hit-testing", () => {
+		const actions: HomeAction[] = [];
+		const view = new HomeView({
+			getModel: () => ({
+				version: "1.8.0",
+				workdir: "/tmp/repo",
+				workingCount: 0,
+				waitingCount: 0,
+				agents: boardAgents(),
+				selectedIndex: 0,
+				nonIdleOnly: false,
+				overlayOpen: false,
+			}),
+			getHeight: () => 28,
+			onAction: (action) => actions.push(action),
+		});
+
+		const lines = view.render(120).map((line) => stripTerminalSequences(line));
+		const resumeRow = lines.findIndex((line) => line.includes("[ Resume ]"));
+		expect(resumeRow).toBeGreaterThan(0);
+		const resumeX = lines[resumeRow]!.indexOf("[ Resume ]");
+		const click = (x: number, y: number, type: TuiMouseEvent["type"]): TuiMouseEvent => ({
+			type,
+			button: "left",
+			x,
+			y,
+			screenX: x,
+			screenY: y,
+			width: 120,
+			height: 28,
+			shift: false,
+			alt: false,
+			ctrl: false,
+		});
+		view.handleMouse(click(resumeX + 2, resumeRow, "press"));
+		view.handleMouse(click(resumeX + 2, resumeRow, "release"));
+		expect(actions).toEqual(["resume"]);
+	});
+
+	it("fits renderSegmentedMeter strictly within narrow and wide budgets without NaN", () => {
+		for (const width of [12, 24, 50]) {
+			const line = renderSegmentedMeter({
+				label: "Board",
+				segments: [
+					{ value: 1, paint: (s) => s },
+					{ value: 2, paint: (s) => s },
+				],
+				total: 5,
+				summary: "5 total",
+				width,
+			});
+			expect(visibleWidth(line)).toBe(width);
+			expect(line).not.toContain("NaN");
+		}
+		const empty = renderSegmentedMeter({
+			label: "Usage",
+			segments: [],
+			total: 0,
+			summary: "?/?",
+			width: 30,
+		});
+		expect(visibleWidth(empty)).toBe(30);
+	});
+
+	it("keeps repeated frame rendering cheap on an unchanged snapshot", () => {
+		const agents = boardAgents();
+		const view = new HomeView({
+			getModel: () => ({
+				version: "1.8.0",
+				workdir: "/tmp/repo",
+				workingCount: 1,
+				waitingCount: 1,
+				agents,
+				selectedIndex: 3,
+				nonIdleOnly: false,
+				overlayOpen: false,
+			}),
+			getHeight: () => 28,
+			onAction: () => {},
+		});
+		// Warm preview cache on first frame, then measure 100 cached renders.
+		view.render(120);
+		const start = performance.now();
+		for (let i = 0; i < 100; i++) {
+			view.render(120);
+		}
+		const elapsedMs = performance.now() - start;
+		expect(elapsedMs).toBeLessThan(500);
 	});
 });

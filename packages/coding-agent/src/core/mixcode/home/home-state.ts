@@ -55,11 +55,19 @@ export function isAllowedHomeLauncherCommand(text: string): boolean {
 /** Which Home surface is in front: an agent tab (`none`), the launcher (`home`), or the Agents roster (`agents`). */
 export type HomeSurface = "none" | "home" | "agents";
 
+/** Visual group order for the MixCode Agents board. */
+export type HomeBoardGroup = "needs-you" | "working" | "completed" | "failed" | "idle";
+
+/** Groups in display order, matching highest urgency first. */
+export const HOME_BOARD_GROUPS: readonly HomeBoardGroup[] = ["needs-you", "working", "completed", "failed", "idle"];
+
 /** Minimal tab shape the roster logic needs. */
 export interface HomeRosterTab {
 	id: string;
 	status: TabStatus;
 	unread: boolean;
+	/** True while an extension dialog on the tab waits on a human. */
+	waiting?: boolean;
 }
 
 /** Mutable Home surface state, owned by the interactive mode. */
@@ -95,18 +103,38 @@ export function isAgentsSurfaceActive(state: HomeSelectionState): boolean {
 	return state.active && state.surface !== "home";
 }
 
-/**
- * A tab the roster keeps visible under the non-idle filter: working, failed,
- * finished, or holding output the user has not viewed.
- */
-export function isTabNonIdle(tab: HomeRosterTab): boolean {
-	return tab.status !== "idle" || tab.unread;
+/** Map one roster tab to its live board group. */
+export function homeBoardGroup(tab: HomeRosterTab): HomeBoardGroup {
+	if (tab.waiting) return "needs-you";
+	if (tab.status === "error") return "failed";
+	if (tab.status === "loading" || tab.status === "running" || tab.status === "thinking") return "working";
+	if (tab.status === "done" || tab.unread) return "completed";
+	return "idle";
 }
 
-/** Roster indices to render: every tab, or only non-idle ones with the filter on. */
+/**
+ * A tab the roster keeps visible under the non-idle filter: waiting on input,
+ * working, failed, finished, or holding output the user has not viewed.
+ */
+export function isTabNonIdle(tab: HomeRosterTab): boolean {
+	return tab.waiting === true || tab.status !== "idle" || tab.unread;
+}
+
+/** Roster indices to render in grouped display order, keeping tab order within each group. */
 export function visibleRosterIndices(nonIdleOnly: boolean, tabs: readonly HomeRosterTab[]): number[] {
-	if (!nonIdleOnly) return tabs.map((_, index) => index);
-	return tabs.flatMap((tab, index) => (isTabNonIdle(tab) ? [index] : []));
+	const buckets: Record<HomeBoardGroup, number[]> = {
+		"needs-you": [],
+		working: [],
+		completed: [],
+		failed: [],
+		idle: [],
+	};
+	for (let index = 0; index < tabs.length; index++) {
+		const tab = tabs[index]!;
+		if (nonIdleOnly && !isTabNonIdle(tab)) continue;
+		buckets[homeBoardGroup(tab)].push(index);
+	}
+	return HOME_BOARD_GROUPS.flatMap((group) => buckets[group]);
 }
 
 /**

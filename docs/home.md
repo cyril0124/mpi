@@ -56,29 +56,35 @@ The animation pauses when leaving Home, opening an overlay or selector, or shrin
 and can be toggled via `ui.homeAnimation` in `mixcode_settings.json` or `/settings`
 (`MixCode` → `Home launch animation`).
 
-Agents keeps the same top-left badge position with `[ ← Home ]` and ` AGENTS (N) `, and shows the
-roster plus conversation preview above the bottom composer:
+Agents keeps the same top-left badge position with `[ ← Home ]` and ` AGENTS (N) `, and renders a
+rounded `Agents` frame filling the viewport (with no bottom composer). The top border carries a
+live activity pill (or the compact workdir when quiet), the left pane groups compact single-line
+rows across five live states (`Needs you`, `Working`, `Completed`, `Failed`, `Idle`), and the right
+pane shows the global `Board` segmented meter, the selected agent's status, context `Usage` meter,
+`Model`/`Workdir` metadata, and live conversation tail:
 
 ```text
-   [ ← Home ]  AGENTS (3)                                            MixCode v1.8.0
-   ~/project                                                             1 working
-   ──────────────────────────────────────────────────────────────────────────────
-   Agents 3                                                     + New session  [ Resume ]
-   ──────────────────────────────────────────────────────────────────────────────
-   › ● Worker-01                                                        ⠹ [running]
-     faux-1 · 21k/200k · running 1m 05s
-     ⎿ Running the test suite
-     ✓ Research                                                        [done]
-     grok-4.6 · 8k/500k · 3m ago
-     ⎿ Found the parser bug
-
-   ←: Home  ↑/↓: select  →: attach  Enter: send  Tab: cycle tabs  Ctrl+F: non-idle
+   [ ← Home ]  AGENTS (3)                                          MixCode v1.8.0
+   ╭─ Agents ──────────────────────────────────────────────── 1 working · 1 input ─╮
+   │ Agents 3              + New session [ Resume ] │ Board ████████████ 3 total   │
+   │ ────────────────────────────────────────────── │                              │
+   │ ! Needs you (1)                                │ Worker-01                    │
+   │   ! Deploy check                       [input] │ ● Working · 1m 05s           │
+   │ ● Working (1)                                  │ Usage ██░░░░░░░░░░ 21k/200k  │
+   │ ▸ ● Worker-01                      ⠹ [running] │                              │
+   │ ✓ Completed (1)                                │ Model: faux-1                │
+   │   ✓ Research                            [done] │ Workdir: ~/project           │
+   │                                                │ ──────────────────────────── │
+   │                                                │ assistant: Running tests...  │
+   │ ───────────────────────────────────────────────────────────────────────────── │
+   │ ←: Home  ↑/↓: select  →/Enter: attach  Tab: cycle tabs  Ctrl+F: non-idle      │
+   ╰───────────────────────────────────────────────────────────────────────────────╯
 ```
 
-Each card is three rows plus a blank: title with status chip, `model · context · recency`, and
-the newest assistant (or system, or user) text. The selected card carries the selection
-background. The roster windows around the selection and marks the hidden sides with
-`↑ older above` / `↓ newer below`.
+Each agent occupies one compact row under its state group header (`▸ <glyph> <title>` with its
+status chip aligned right). The selected row carries the selection background, and `↑`/`↓` moves
+through the grouped visual order. When the list exceeds the row budget it windows around the
+selection and marks hidden rows with `↑ older above` / `↓ newer below`.
 
 While a startup restore is running, the roster lists the whole persisted layout from the first frame.
 A tab whose runtime is not built yet keeps its spinner, and its chip names the phase it is in:
@@ -97,19 +103,19 @@ Neither Home nor Agents paints the dock footer: per-agent usage, extension statu
 widgets stay hidden until an agent is attached (Home draws its own clickable workdir, model, and
 thinking bar beneath the centered composer). Everything comes back when an agent is attached.
 
-When the table body has at least 114 columns and 18 rows to work with (roughly a 120-column
-terminal, with the masthead and tab bar already taken out of the height) the page splits: roster
-on the left, the selected agent's conversation on the right. Below that the conversation
-collapses into a short preview panel under the roster, and very short viewports give every row
-to the roster.
+When the terminal is at least 96 columns wide and the framed interior has at least 12 rows (with
+the masthead, frame borders, and tab bar already taken out of the height), the board splits: the
+grouped roster on the left, the `Board` meter, metadata, and conversation preview on the right.
+Below 96 columns the preview collapses beneath the roster inside the frame, and very short or
+narrow viewports drop the outer frame and give rows back to the roster.
 
 ## Keys
 
 | Key | Action id | Behavior |
 | --- | --- | --- |
 | `up` / `down` | `app.home.selectPrevious` / `app.home.selectNext` | Agents: move the selection through the visible roster |
-| `right` | `app.home.attach` | Agents: attach to the selected agent (requires an empty composer; declined on Home) |
-| `enter` | `app.home.send` | Home: launch an agent or run an allowlisted `/command`; Agents: send to the selected agent while staying on Agents |
+| `right` | `app.home.attach` | Agents: attach to the selected agent (declined on Home) |
+| `enter` | `app.home.send` | Home: launch an agent or run an allowlisted `/command`; Agents: attach to the selected agent |
 | `ctrl+f` | `app.home.toggleNonIdle` | Agents: show only agents that are working, failed, finished, or unread |
 | `left` | `app.home.returnHome` | Empty composer: agent tab → Agents, Agents → Home |
 
@@ -121,8 +127,8 @@ composer instead of sending.
 
 ## Sending from Home
 
-The composer is ephemeral on both views: entering Home or Agents clears it, and the text never
-becomes a tab draft.
+The Home composer is ephemeral: entering Home clears it, and the text never becomes a tab draft.
+Agents does not show a bottom composer; pressing `enter` or `right` attaches to the selected tab.
 
 - **On Home**: the empty composer hints `Ask MixCode to build, fix, or explain...  @ files  / commands`
   and frames the card in the pre-launch thinking colour. Clicking the workdir, model, or thinking
@@ -134,12 +140,6 @@ becomes a tab draft.
   `/resume`, `/resume-trash`, `/new-session`, `/batch`, `/jump`, `/tab`, `/settings`, `/login`,
   `/logout`, `/editor`, `/console-history`, `/palette`, `/quit`); other slash commands and `!shell`
   are rejected with a warning toast.
-- **On Agents**: the empty composer names the agent the next message goes to
-  (`Send to <agent>...  @ files  / commands`, or `Select an agent...` with an empty roster) and uses
-  the neutral thinking colour. `enter` with plain text submits to the selected tab's session while
-  Agents stays focused (steering if already working); `/command` and `!shell` attach to the selected
-  tab first and run through the normal dispatcher. Sending does not clear the target tab's unread
-  badge; only attaching does.
 
 `MPI_DISPLAY_WORKDIR` replaces the workdir shown in the masthead and on each card, and
 `MPI_DISPLAY_MODEL` / `MPI_DISPLAY_THINKING` replace the model and thinking labels, so a recording
@@ -158,10 +158,10 @@ Where mixcode-pi's Home page relies on machinery this fork does not have, the fo
 
 - no zen mode; vim mode is a per-tab transcript surface, and Home/Agents neither enter it nor hand
   it on;
-- the empty composer's hint names its own surface: Home prompts to start an agent, Agents names the
-  target agent, an agent tab reads `Describe your next change...  @ files  / commands`, and vim
-  mode lists its navigation keys;
+- the empty composer's hint names its own surface: Home prompts to start an agent, an agent tab
+  reads `Describe your next change...  @ files  / commands`, and vim mode lists its navigation keys
+  (Agents renders no bottom composer);
 - startup with persisted tabs opens Home while restoring the layout in the background; a cold start
   without persisted tabs, initial messages, or `--continue`/`--resume` also lands on Home;
-- an extension's terminal-input handler runs before Home/Agents keys; `@` file completion resolves
-  against the pre-launch workdir on Home and against the bound tab's workdir on Agents.
+- an extension's terminal-input handler runs before Home/Agents keys; `@` file completion on Home
+  resolves against the pre-launch workdir.

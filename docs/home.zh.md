@@ -50,25 +50,27 @@ Home 在左上角显示 ` HOME ` 与 `[ Agents (N) ]`，正中依次放置 3 行
 外围留白区也会显示稀疏的呼吸星点。切离 Home、打开弹窗或缩小终端后动画自动暂停，也可通过
 `mixcode_settings.json` 中的 `ui.homeAnimation` 或 `/settings`（`MixCode` → `Home launch animation`）开关。
 
-Agents 在左上角同一位置显示 `[ ← Home ]` 与 ` AGENTS (N) `，下方是名册与对话预览，底部为输入框：
+Agents 在左上角同一位置显示 `[ ← Home ]` 与 ` AGENTS (N) `，下方是占满视口的圆角 `Agents` 面板（不显示底部输入框）。顶边右侧显示实时活动摘要（空闲时显示紧凑工作目录）；左侧按 5 种实时状态分组（`Needs you`、`Working`、`Completed`、`Failed`、`Idle`），右侧展示全局 `Board` 分段状态条、选中项标题与状态、上下文 `Usage` 分段条、`Model` / `Workdir` 信息及实时对话尾：
 
 ```text
-   [ ← Home ]  AGENTS (3)                                            MixCode v1.8.0
-   ~/project                                                             1 working
-   ──────────────────────────────────────────────────────────────────────────────
-   Agents 3                                                     + New session  [ Resume ]
-   ──────────────────────────────────────────────────────────────────────────────
-   › ● Worker-01                                                        ⠹ [running]
-     faux-1 · 21k/200k · running 1m 05s
-     ⎿ Running the test suite
-     ✓ Research                                                        [done]
-     grok-4.6 · 8k/500k · 3m ago
-     ⎿ Found the parser bug
-
-   ←: Home  ↑/↓: select  →: attach  Enter: send  Tab: cycle tabs  Ctrl+F: non-idle
+   [ ← Home ]  AGENTS (3)                                          MixCode v1.8.0
+   ╭─ Agents ──────────────────────────────────────────────── 1 working · 1 input ─╮
+   │ Agents 3              + New session [ Resume ] │ Board ████████████ 3 total   │
+   │ ────────────────────────────────────────────── │                              │
+   │ ! Needs you (1)                                │ Worker-01                    │
+   │   ! Deploy check                       [input] │ ● Working · 1m 05s           │
+   │ ● Working (1)                                  │ Usage ██░░░░░░░░░░ 21k/200k  │
+   │ ▸ ● Worker-01                      ⠹ [running] │                              │
+   │ ✓ Completed (1)                                │ Model: faux-1                │
+   │   ✓ Research                            [done] │ Workdir: ~/project           │
+   │                                                │ ──────────────────────────── │
+   │                                                │ assistant: Running tests...  │
+   │ ───────────────────────────────────────────────────────────────────────────── │
+   │ ←: Home  ↑/↓: select  →/Enter: attach  Tab: cycle tabs  Ctrl+F: non-idle      │
+   ╰───────────────────────────────────────────────────────────────────────────────╯
 ```
 
-每张卡片占三行加一个空行：标题与状态标签、`模型 · 上下文 · 最近时间`、以及最新的一条 assistant（其次 system、user）文本。选中的卡片带选中背景。列表会围绕选中项开窗，并在隐藏的两侧标记 `↑ older above` / `↓ newer below`。
+每个 agent 在对应状态分组标题下占一行（`▸ <图标> <标题>`，右侧对齐状态标签）。选中行带选中背景，`↑`/`↓` 按屏幕分组顺序移动。超出可视行数时，列表围绕选中项开窗，并在隐藏侧标出 `↑ older above` / `↓ newer below`。
 
 启动恢复期间，列表从第一帧就列出整个持久化布局。运行时尚不存在的标签页保留 spinner，状态标签改报所处阶段：`session`、`resources`（阶段未知时显示通用的 `loading`）。停在扩展对话框上的标签页改报 `[input]`，不显示阶段。
 
@@ -82,15 +84,15 @@ Home 与 Agents 都不画坞区页脚：每个 agent 各自的上下文用量、
 在附着到 agent 之前都会隐藏（Home 在居中输入框下方绘制自己的工作目录、模型与 thinking 配置行）；
 附着到 agent 后全部恢复。
 
-当表格可用宽度至少 114 列、可用高度至少 18 行时（约等于 120 列的终端，且高度已扣掉 masthead 与标签栏）页面分栏：左侧列表，右侧所选 agent 的对话。窄于此时对话收成列表下方的预览面板；视口极矮时所有行都留给列表。
+当终端至少 96 列宽且框内至少有 12 行可用高度（已扣掉 masthead、边框与标签栏）时，面板左右分栏：左侧为分组列表，右侧为 `Board` 进度条、选中项详情与对话预览。窄于 96 列时预览收进列表下方；视口极矮或极窄时去掉外框，优先把行留给列表。
 
 ## 键位
 
 | 按键 | 动作 id | 行为 |
 | --- | --- | --- |
 | `up` / `down` | `app.home.selectPrevious` / `app.home.selectNext` | Agents：在可见列表中移动选中项 |
-| `right` | `app.home.attach` | Agents：附着到所选 agent（要求输入框为空；在 Home 上不生效） |
-| `enter` | `app.home.send` | Home：启动 agent 或执行白名单 `/命令`；Agents：把输入框内容发给所选 agent 并留在 Agents |
+| `right` | `app.home.attach` | Agents：附着到所选 agent（在 Home 上不生效） |
+| `enter` | `app.home.send` | Home：启动 agent 或执行白名单 `/命令`；Agents：附着到所选 agent |
 | `ctrl+f` | `app.home.toggleNonIdle` | Agents：只显示正在工作、出错、已完成或未读的 agent |
 | `left` | `app.home.returnHome` | 输入框为空时：从 agent 标签页进 Agents，从 Agents 回 Home |
 
@@ -98,10 +100,9 @@ Home 与 Agents 都不画坞区页脚：每个 agent 各自的上下文用量、
 
 ## 在 Home 上发送
 
-两个视图的输入框都是临时的：进入 Home 或 Agents 会清空它，其中的文本也不会变成标签页草稿。
+Home 的输入框是临时的：进入 Home 会清空它，其中的文本也不会变成标签页草稿。Agents 不显示底部输入框，按 `enter` 或 `right` 直接附着到所选标签页。
 
 - **在 Home**：空输入框提示 `Ask MixCode to build, fix, or explain...  @ files  / commands`，边框使用启动前 thinking 等级的颜色。点击工作目录、模型或 thinking 项（或执行 `/workdir`、`/model`、`/thinking`、`app.thinking.cycle`）只修改启动前配置，不改动后台标签页；`@` 文件补全也以该启动前工作目录为准。按 `enter` 发送提示词会按这套配置创建新 agent 标签页并附着过去（如果当前只有一个未动过的启动标签页且工作目录一致，则直接复用它）。Home 只允许执行白名单内的内置斜杠命令（`/workdir`、`/model`、`/thinking`、`/scoped-models`、`/resume`、`/resume-trash`、`/new-session`、`/batch`、`/jump`、`/tab`、`/settings`、`/login`、`/logout`、`/editor`、`/console-history`、`/palette`、`/quit`）；其他斜杠命令与 `!shell` 会弹出警告 toast 并拒绝执行。
-- **在 Agents**：空输入框写出这条消息将发给谁（`Send to <agent>...  @ files  / commands`，名册为空时为 `Select an agent...`），边框保持中性 thinking 颜色。`enter` 发普通文本时直接提交到所选标签页的会话，Agents 保持焦点（发给正在工作的 agent 会作为 steer 处理）；`/命令` 与 `!shell` 作用于当前绑定的会话，会先附着到所选标签页再走正常分发。发送不会清除目标标签页的未读标记，只有附着才会。
 
 `MPI_DISPLAY_WORKDIR` 会替换 masthead 与每张卡片上的工作目录，`MPI_DISPLAY_MODEL` 与
 `MPI_DISPLAY_THINKING` 替换模型与 thinking 标签，便于录制时隐藏真实路径与提供方；默认均不设置。
@@ -117,9 +118,8 @@ Home 与 Agents 都不画坞区页脚：每个 agent 各自的上下文用量、
 凡是 mixcode-pi 的 Home 依赖、而本 fork 没有的机制，本 fork 都保留自己的做法：
 
 - 没有 zen 模式；vim 模式是每个标签页的对话区状态，Home 与 Agents 既不进入它也不传递它；
-- 空输入框的提示按各自界面来写：Home 提示输入新任务，Agents 写出目标 agent，agent 标签页是
-  `Describe your next change...  @ files  / commands`，Vim 模式列出它的导航键位；
+- 空输入框的提示按各自界面来写：Home 提示输入新任务，agent 标签页是
+  `Describe your next change...  @ files  / commands`，Vim 模式列出它的导航键位（Agents 不显示底部输入框）；
 - 启动时若有持久化标签页，先打开 Home 并在后台恢复布局；没有持久化标签页、初始消息或
   `--continue`/`--resume` 的冷启动同样默认落在 Home；
-- 扩展的终端输入处理器优先于 Home 与 Agents 的按键；`@` 文件补全在 Home 使用启动前工作目录，在 Agents
-  使用当前绑定标签页的工作目录。
+- 扩展的终端输入处理器优先于 Home 与 Agents 的按键；Home 上的 `@` 文件补全使用启动前工作目录。

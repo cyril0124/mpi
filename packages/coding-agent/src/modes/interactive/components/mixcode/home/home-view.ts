@@ -1,6 +1,7 @@
 /**
- * MixCode Home page: the masthead, the Agent View roster, the conversation
- * preview, and the `+ New session` / `[ Resume ]` actions.
+ * MixCode Agents overview: masthead, rounded Agents frame, 5-state grouped
+ * roster, segmented status/usage meters, conversation preview, and
+ * `+ New session` / `[ Resume ]` actions.
  *
  * The mode owns the data; this component owns layout and mouse hit-testing.
  * Rendered lines are exactly `width` columns wide so the surface can replace the
@@ -13,7 +14,12 @@ import {
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
-import { visibleRosterIndices } from "../../../../../core/mixcode/home/home-state.ts";
+import {
+	HOME_BOARD_GROUPS,
+	type HomeBoardGroup,
+	homeBoardGroup,
+	visibleRosterIndices,
+} from "../../../../../core/mixcode/home/home-state.ts";
 import { isWorkingStatus } from "../../../../../core/mixcode/multi-tab/types.ts";
 import { theme } from "../../../theme/theme.ts";
 import { keyGlyphText } from "../key-hints.ts";
@@ -22,19 +28,19 @@ import { tabColorPaint } from "../multi-tab/tab-bar.ts";
 import { tabStatusGlyph, WORKING_INDICATOR_FRAMES, WORKING_INDICATOR_INTERVAL_MS } from "../multi-tab/tab-glyphs.ts";
 import { paintBackground } from "../panel.ts";
 import {
-	AGENT_CARD_HEIGHT,
-	cachedOutputPreview,
 	cachedPreviewBlock,
 	formatContextUsage,
 	formatElapsed,
 	formatRelativeAge,
 	formatToolCallPreview,
+	HOME_BOARD_GROUP_META,
 	type HomeCard,
 	type HomeChatMessage,
 	joinColumns,
-	latestOutputPreview,
 	lineEnds,
 	previewRows,
+	renderSegmentedMeter,
+	type SegmentedMeterSegment,
 	singleLinePreview,
 	wrapPreviewTail,
 } from "./home-model.ts";
@@ -50,7 +56,7 @@ export interface HomeViewModel {
 	version: string;
 	workdir: string;
 	workingCount: number;
-	/** Tabs parked on an extension dialog; the masthead says how many wait on the user. */
+	/** Tabs parked on an extension dialog; the board header says how many wait on the user. */
 	waitingCount: number;
 	agents: readonly HomeAgentEntry[];
 	selectedIndex: number;
@@ -71,40 +77,46 @@ interface ActionRegion {
 	y: number;
 }
 
+type BoardRow = { kind: "group"; group: HomeBoardGroup; count: number } | { kind: "item"; agentIndex: number };
+
 /** Action button labels; the compact form is used when the full one does not fit. */
 const NEW_SESSION_LABEL = " + New session ";
 const NEW_SESSION_COMPACT_LABEL = " + New ";
-const PREVIEW_HEIGHT_PERCENT = 15;
+const PREVIEW_HEIGHT_PERCENT = 28;
 const MIN_PREVIEW_ROWS = 4;
 const DEFAULT_PREVIEW_ROWS = 6;
-/** Page insets: generous on a wide terminal, minimal on a narrow one, none below that. */
+/** Page insets: subtle outer margin on roomy terminals, minimal on narrow ones. */
 const WIDE_INSET_WIDTH = 80;
-const WIDE_INSET = 3;
-const NARROW_INSET_WIDTH = 4;
+const WIDE_INSET = 2;
+const NARROW_INSET_WIDTH = 20;
 const NARROW_INSET = 1;
-/** Above this row budget the masthead gains its two blank rows. */
+/** Above this row budget the masthead keeps one top breathing row. */
 const ROOMY_MASTHEAD_ROWS = 18;
-/** Below this row budget the table keeps only the selected card or the buttons. */
+/** Minimum box dimensions for wrapping the workspace in a rounded frame. */
+const FRAME_MIN_WIDTH = 20;
+const FRAME_MIN_ROWS = 6;
+/** Below this row budget the table keeps only the selected row or the buttons. */
 const TINY_TABLE_ROWS = 4;
 /** Below this row budget the heading cannot spend a second row on the buttons. */
 const TWO_ROW_HEADING_BUDGET = 5;
-/** The roster and the conversation pane sit side by side only at this width and budget. */
-const SPLIT_MIN_WIDTH = 114;
-const SPLIT_MIN_ROWS = 18;
-/** Share of the body the roster keeps when split; the rest goes to the conversation. */
-const SPLIT_LIST_SHARE = 0.44;
-/** Detail rows the conversation pane shows before the roster is measured. */
-const MIN_DETAIL_ROWS = 12;
-/** Columns reserved on a card line for the status chip, and for its surrounding gap. */
-const CARD_CHIP_RESERVE = 14;
-const CARD_TITLE_RESERVE = 6;
+/** Side-by-side list/detail threshold matching a 96-column board layout. */
+const SPLIT_MIN_WIDTH = 96;
+const SPLIT_MIN_ROWS = 12;
+/** Share of the framed interior the roster keeps when split. */
+const SPLIT_LIST_SHARE = 0.42;
+const SPLIT_MIN_LIST_WIDTH = 30;
+const SPLIT_MAX_LIST_WIDTH = 50;
+const SPLIT_MIN_DETAIL_WIDTH = 36;
+/** Detail rows the peek pane shows when rendered without an explicit row budget. */
+const MIN_DETAIL_ROWS = 14;
+/** Columns reserved on a roster row for the status chip and its surrounding gap. */
+const ROW_CHIP_RESERVE = 14;
+const ROW_TITLE_RESERVE = 6;
 /** Gap between the hint phrases, and the number of hints never trimmed away. */
 const HINT_GAP = "  ";
 const KEPT_HINTS = 2;
 /** Rows the `older`/`newer` markers take when the roster is windowed. */
 const ROSTER_MARKER_ROWS = 2;
-/** Prefix before a card's message text; its width is what the text has to give up. */
-const CARD_TEXT_PREFIX = "  ⎿ ";
 
 /** Where the action buttons go when they cannot share a row with the heading. */
 type HeadingLayout = "heading-first" | "actions-first";
@@ -165,11 +177,8 @@ export class HomeActions {
 
 	/**
 	 * Render the heading with the action buttons. `origin` is where this
-	 * component's first cell starts inside the page body, so the recorded hit
-	 * regions line up with the drawn row. `layout` decides which of the two keeps
-	 * the first row when both cannot share one. Returns one line when the heading
-	 * fits beside the buttons, two when it does not, and just the heading when
-	 * there is no room for buttons.
+	 * component's first cell starts inside the rendered surface, so the recorded
+	 * hit regions line up with the drawn row.
 	 */
 	renderHeading(
 		heading: string,
@@ -276,7 +285,7 @@ export class HomeActions {
 }
 
 /**
- * Home page component. `getHeight` supplies the row budget the surrounding
+ * Agents board component. `getHeight` supplies the row budget the surrounding
  * scroll view currently offers, so the page fills the viewport exactly instead
  * of scrolling.
  */
@@ -341,14 +350,15 @@ export class HomeView implements Component {
 // Layout
 // ---------------------------------------------------------------------------
 
-/** Masthead above the table, then the Agent View table itself, padded to the full width. */
+/** Masthead above the rounded Agents frame, padded strictly to `width`. */
 function renderHome(view: HomeViewModel, width: number, height: number | undefined, actions: HomeActions): string[] {
 	const inset = width >= WIDE_INSET_WIDTH ? WIDE_INSET : width >= NARROW_INSET_WIDTH ? NARROW_INSET : 0;
 	const bodyWidth = Math.max(0, width - inset * 2);
 	actions.beginFrame(width, height, view.overlayOpen);
+
 	const roomy = height === undefined || height >= ROOMY_MASTHEAD_ROWS;
 	const mastheadRow = roomy ? 1 : 0;
-	const returnKey = keyGlyphText("app.home.returnHome") || "←";
+	const returnKey = keyGlyphText("app.home.returnHome") || "\u2190";
 	const backLabel = `[ ${returnKey} Home ]`;
 	const agentsBadge = theme.bg("selectedBg", theme.fg("accent", theme.bold(` AGENTS (${view.agents.length}) `)));
 	const backAndGapWidth = visibleWidth(backLabel) + 2;
@@ -364,39 +374,81 @@ function renderHome(view: HomeViewModel, width: number, height: number | undefin
 		visibleWidth(mastheadLeft) + 2 + visibleWidth(brandVersion) <= bodyWidth
 			? brandVersion
 			: theme.fg("dim", `v${view.version}`);
-	const activity = [
-		view.workingCount ? theme.fg("accent", `${view.workingCount} working`) : "",
-		view.waitingCount ? theme.fg("warning", `${view.waitingCount} input`) : "",
-	]
-		.filter(Boolean)
-		.join(theme.fg("dim", "  ·  "));
-	// The workdir yields whatever the activity counters are not using.
-	const activityWidth = activity ? visibleWidth(activity) + 2 : 0;
-	const workdir = theme.fg(
-		"dim",
-		compactWorkdir(singleLinePreview(view.workdir), Math.max(0, bodyWidth - activityWidth)),
-	);
-	const header = [
-		...(roomy ? [""] : []),
-		lineEnds(mastheadLeft, mastheadRight, bodyWidth),
-		lineEnds(workdir, activity, bodyWidth),
-		theme.fg("borderMuted", "─".repeat(bodyWidth)),
-		...(roomy ? [""] : []),
-	];
-	// The roster keeps at least four rows on cramped terminals.
+
+	const header = [...(roomy ? [""] : []), lineEnds(mastheadLeft, mastheadRight, bodyWidth)];
+	// Keep at least four rows for the board on cramped terminals.
 	const headerBudget = height === undefined ? header.length : Math.max(0, height - 4);
 	if (headerBudget <= mastheadRow) actions.clearMasthead();
 	const top = header.slice(0, headerBudget);
-	const body = renderAgentViewTable(view, bodyWidth, height === undefined ? undefined : height - top.length, actions, {
-		x: inset,
-		y: top.length,
-	});
-	return [...top, ...body].map((line) => padLine(`${" ".repeat(inset)}${padLine(line, bodyWidth)}`, width));
+	const remainingRows = height === undefined ? undefined : Math.max(0, height - top.length);
+
+	const useFrame = bodyWidth >= FRAME_MIN_WIDTH && (remainingRows === undefined || remainingRows >= FRAME_MIN_ROWS);
+
+	const boardLines = useFrame
+		? renderFramedBoard(view, width, bodyWidth, remainingRows, actions, { x: inset + 2, y: top.length + 1 })
+		: renderAgentViewTable(view, width, bodyWidth, remainingRows, actions, { x: inset, y: top.length });
+
+	return [...top, ...boardLines].map((line) => padLine(`${" ".repeat(inset)}${padLine(line, bodyWidth)}`, width));
 }
 
-/** Heading and hints wrapped around the roster, split into two columns when there is room. */
+/** Rounded `Agents` surface frame with a right-aligned status pill in the top border. */
+function renderFramedBoard(
+	view: HomeViewModel,
+	terminalWidth: number,
+	frameWidth: number,
+	frameRows: number | undefined,
+	actions: HomeActions,
+	contentOrigin: { x: number; y: number },
+): string[] {
+	const innerWidth = Math.max(1, frameWidth - 4);
+	const innerBudget = frameRows === undefined ? undefined : Math.max(0, frameRows - 2);
+	const innerLines = renderAgentViewTable(view, terminalWidth, innerWidth, innerBudget, actions, contentOrigin);
+
+	const border = (text: string) => theme.fg("borderMuted", text);
+	const topBorder = renderTopBoardBorder(view, frameWidth);
+	const bottomBorder = border(`\u2570${"\u2500".repeat(Math.max(0, frameWidth - 2))}\u256f`);
+	const framedBody = innerLines.map(
+		(line) => `${border("\u2502")} ${padLine(truncateToWidth(line, innerWidth, ""), innerWidth)} ${border("\u2502")}`,
+	);
+	return [topBorder, ...framedBody, bottomBorder];
+}
+
+/** `╭─ Agents ─────── <status pill or workdir> ─╮`, strictly `frameWidth` columns wide. */
+function renderTopBoardBorder(view: HomeViewModel, frameWidth: number): string {
+	const border = (text: string) => theme.fg("borderMuted", text);
+	const innerSpan = Math.max(0, frameWidth - 2);
+	const titlePlain = " Agents ";
+	const titleStyled = ` ${theme.bold("Agents")} `;
+
+	const pillParts: string[] = [];
+	if (view.workingCount > 0) pillParts.push(theme.fg("accent", `${view.workingCount} working`));
+	if (view.waitingCount > 0) pillParts.push(theme.fg("warning", `${view.waitingCount} input`));
+	if (view.nonIdleOnly) pillParts.push(theme.fg("toolTitle", "non-idle"));
+	const statusPill =
+		pillParts.length > 0
+			? pillParts.join(theme.fg("dim", " \u00b7 "))
+			: theme.fg("dim", compactWorkdir(singleLinePreview(view.workdir), Math.max(8, Math.floor(innerSpan / 2))));
+
+	const leftChunk = `${border("\u2500")}${titleStyled}`;
+	const leftWidth = 1 + visibleWidth(titlePlain);
+	const pillChunk = statusPill ? ` ${statusPill} ${border("\u2500")}` : "";
+	const pillWidth = statusPill ? visibleWidth(statusPill) + 3 : 0;
+
+	if (statusPill && leftWidth + pillWidth + 1 <= innerSpan) {
+		const fill = border("\u2500".repeat(innerSpan - leftWidth - pillWidth));
+		return `${border("\u256d")}${leftChunk}${fill}${pillChunk}${border("\u256e")}`;
+	}
+	if (leftWidth <= innerSpan) {
+		const fill = border("\u2500".repeat(innerSpan - leftWidth));
+		return `${border("\u256d")}${leftChunk}${fill}${border("\u256e")}`;
+	}
+	return `${border("\u256d")}${border("\u2500".repeat(innerSpan))}${border("\u256e")}`;
+}
+
+/** Heading, grouped roster, peek pane, and bottom hint bar inside the board surface. */
 function renderAgentViewTable(
 	view: HomeViewModel,
+	terminalWidth: number,
 	width: number,
 	maxRows: number | undefined,
 	actions: HomeActions,
@@ -407,29 +459,38 @@ function renderAgentViewTable(
 	const heading = `${theme.bold("Agents")} ${theme.fg("dim", String(visible.length))}${
 		view.nonIdleOnly ? `  ${theme.bg("selectedBg", " non-idle ")}` : ""
 	}`;
-	const returnKey = keyGlyphText("app.home.returnHome") || "←";
+	const returnKey = keyGlyphText("app.home.returnHome") || "\u2190";
 	const hints = [
 		`${returnKey}: Home`,
-		"↑/↓: select",
-		"→: attach",
-		"Enter: send",
+		"\u2191/\u2193: select",
+		"\u2192/Enter: attach",
 		"Tab: cycle tabs",
 		view.nonIdleOnly ? "Ctrl+F: all" : "Ctrl+F: non-idle",
 	];
-	/** Pad to the row budget and replace the reserved last row with the hints. */
+	const showFooterRule = budget === undefined || budget >= 5;
+	const footerRows = budget === 0 ? 0 : showFooterRule ? 2 : 1;
+
+	/** Pad to the row budget and place the footer rule + hints on the last rows. */
 	const finish = (lines: string[]): string[] => {
-		const content = budget === undefined ? lines : lines.slice(0, Math.max(0, budget - 1));
+		if (budget === 0) return [];
+		const contentCap = budget === undefined ? lines.length : Math.max(0, budget - footerRows);
+		const content = budget === undefined ? [...lines] : lines.slice(0, contentCap);
 		if (budget !== undefined) {
-			while (content.length < budget - 1) content.push("");
+			while (content.length < contentCap) content.push("");
 		}
-		if (budget !== 0) content.push(theme.fg("dim", hintText(hints, width)));
+		if (showFooterRule) content.push(theme.fg("borderMuted", "\u2500".repeat(width)));
+		content.push(theme.fg("dim", hintText(hints, width)));
 		return content;
 	};
+
 	if (budget !== undefined && budget < TINY_TABLE_ROWS) {
 		return renderTinyTable(view, width, budget, visible, actions, origin, finish);
 	}
-	const split = visible.length > 0 && width >= SPLIT_MIN_WIDTH && (budget === undefined || budget >= SPLIT_MIN_ROWS);
-	const listWidth = split ? Math.floor((width - 3) * SPLIT_LIST_SHARE) : width;
+
+	const canSplitWidth = terminalWidth >= SPLIT_MIN_WIDTH && width >= SPLIT_MIN_LIST_WIDTH + 3 + SPLIT_MIN_DETAIL_WIDTH;
+	const split = visible.length > 0 && canSplitWidth && (budget === undefined || budget >= SPLIT_MIN_ROWS);
+	const listWidth = split ? computeSplitListWidth(width) : width;
+
 	const headings = actions.renderHeading(
 		heading,
 		listWidth,
@@ -440,20 +501,29 @@ function renderAgentViewTable(
 	if (visible.length === 0) {
 		return finish([
 			...headings,
-			theme.fg("borderMuted", "─".repeat(width)),
+			theme.fg("borderMuted", "\u2500".repeat(width)),
 			theme.fg("dim", view.agents.length === 0 ? "No agent sessions." : "No non-idle agents."),
 		]);
 	}
+
 	const selectedIndex = visible.includes(view.selectedIndex) ? view.selectedIndex : visible[0]!;
 	const selected = view.agents[selectedIndex]!;
-	const bodyRows = budget === undefined ? undefined : Math.max(0, budget - headings.length - 2);
+	const contentBudget = budget === undefined ? undefined : Math.max(0, budget - footerRows);
+	const bodyRows = contentBudget === undefined ? undefined : Math.max(0, contentBudget - headings.length - 1);
+
 	if (split) {
-		return finish(renderSplitTable(view, visible, selected, width, listWidth, headings, bodyRows));
+		return finish(renderSplitTable(view, visible, selected, selectedIndex, width, listWidth, headings, bodyRows));
 	}
-	return finish(renderStackedTable(view, width, visible, selected, headings, bodyRows, budget));
+	return finish(renderStackedTable(view, width, visible, selected, selectedIndex, headings, bodyRows, contentBudget));
 }
 
-/** Tiny budget: the action buttons alone, or the selected card, then the hint row. */
+function computeSplitListWidth(width: number): number {
+	const maxList = Math.min(SPLIT_MAX_LIST_WIDTH, width - 3 - SPLIT_MIN_DETAIL_WIDTH);
+	const preferred = Math.floor((width - 3) * SPLIT_LIST_SHARE);
+	return Math.max(SPLIT_MIN_LIST_WIDTH, Math.min(preferred, maxList));
+}
+
+/** Tiny budget: the action buttons alone, or the selected row, then the hint row. */
 function renderTinyTable(
 	view: HomeViewModel,
 	width: number,
@@ -468,61 +538,71 @@ function renderTinyTable(
 		return [];
 	}
 	if (visible.length > 0) actions.clearHeading();
+	const selectedIndex = visible.includes(view.selectedIndex) ? view.selectedIndex : (visible[0] ?? 0);
 	const rows =
 		visible.length === 0
 			? actions.renderHeading("", width, origin, 1, "actions-first")
-			: renderAgentRoster(view, width, Math.max(1, budget - 1), visible);
+			: renderGroupedRoster(view, width, Math.max(1, budget - 1), visible, selectedIndex);
 	return budget === 1 ? rows.slice(0, 1) : finish(rows);
 }
 
-/** Wide layout: the roster left, the selected agent's conversation right. */
+/** Wide layout: grouped roster on the left, Board meter + peek details + conversation on the right. */
 function renderSplitTable(
 	view: HomeViewModel,
 	visible: number[],
 	selected: HomeAgentEntry,
+	selectedIndex: number,
 	width: number,
 	listWidth: number,
 	headings: string[],
 	bodyRows: number | undefined,
 ): string[] {
+	const now = Date.now();
 	const previewWidth = width - listWidth - 3;
-	const roster = renderAgentRoster(view, listWidth, bodyRows, visible);
-	const detailRows = bodyRows ?? Math.max(roster.length, MIN_DETAIL_ROWS);
-	const left = [...headings, theme.fg("borderMuted", "─".repeat(listWidth)), ...roster];
-	const right = [
-		lineEnds(theme.bold("Conversation"), statusChip(selected.card), previewWidth),
-		...Array.from({ length: Math.max(0, headings.length - 1) }, () => ""),
-		theme.fg("borderMuted", "─".repeat(previewWidth)),
-		...renderConversationPreview(selected, previewWidth, detailRows),
-	];
-	return joinColumns(left, right, listWidth, previewWidth, theme.fg("borderMuted", "│"));
+	const roster = renderGroupedRoster(view, listWidth, bodyRows, visible, selectedIndex, now);
+	const left = [...headings, theme.fg("borderMuted", "\u2500".repeat(listWidth)), ...roster];
+	const totalRightRows =
+		bodyRows === undefined
+			? Math.max(left.length, MIN_DETAIL_ROWS + headings.length + 1)
+			: bodyRows + headings.length + 1;
+	const right = renderPeekPane(view, selected, previewWidth, totalRightRows, now);
+	while (left.length < totalRightRows) left.push("");
+	while (right.length < totalRightRows) right.push("");
+	return joinColumns(left, right, listWidth, previewWidth, theme.fg("borderMuted", "\u2502"));
 }
 
-/** Single column: the roster, then a bounded preview panel under it when the budget allows. */
+/** Single column: Board meter, grouped roster, then bounded selected-agent preview under a rule. */
 function renderStackedTable(
 	view: HomeViewModel,
 	width: number,
 	visible: number[],
 	selected: HomeAgentEntry,
+	selectedIndex: number,
 	headings: string[],
 	bodyRows: number | undefined,
-	budget: number | undefined,
+	contentBudget: number | undefined,
 ): string[] {
-	const panelRows = previewSlotRows(bodyRows);
-	const rosterRows = bodyRows === undefined ? undefined : Math.max(0, bodyRows - panelRows);
-	const roster = renderAgentRoster(view, width, rosterRows, visible);
-	const lines = [...headings, theme.fg("borderMuted", "─".repeat(width)), ...roster];
+	const now = Date.now();
+	const showBoardMeter = view.agents.length > 0 && (bodyRows === undefined || bodyRows >= 6);
+	const meterRows = showBoardMeter ? 2 : 0;
+	const remainingForListAndPanel = bodyRows === undefined ? undefined : Math.max(0, bodyRows - meterRows);
+	const panelRows = previewSlotRows(remainingForListAndPanel);
+	const rosterRows =
+		remainingForListAndPanel === undefined ? undefined : Math.max(0, remainingForListAndPanel - panelRows);
+	const roster = renderGroupedRoster(view, width, rosterRows, visible, selectedIndex, now);
+
+	const lines = [...headings, theme.fg("borderMuted", "\u2500".repeat(width))];
+	if (showBoardMeter) {
+		lines.push(renderBoardMeter(view, width), "");
+	}
+	lines.push(...roster);
 	if (panelRows > 0) {
-		lines.push(...renderPreviewPanel(selected, width, budget === undefined ? panelRows : budget - 1 - lines.length));
+		const availablePanel = contentBudget === undefined ? panelRows : Math.max(0, contentBudget - lines.length);
+		lines.push(...renderStackedPreviewPanel(selected, width, availablePanel, now));
 	}
 	return lines;
 }
 
-/**
- * Outdated-package block above the roster: the heading, the instruction line with
- * the update command, the `Packages:` label, and one line per package. A trailing
- * blank row separates it from the table.
- */
 /** Hints joined by two spaces, dropping from the middle until the row fits; `hints` is not modified. */
 function hintText(hints: readonly string[], width: number): string {
 	const kept = [...hints];
@@ -531,10 +611,10 @@ function hintText(hints: readonly string[], width: number): string {
 		if (visibleWidth(joined) <= width) return joined;
 		kept.splice(Math.max(KEPT_HINTS, kept.length - 2), 1);
 	}
-	return kept.join(HINT_GAP);
+	return truncateToWidth(kept.join(HINT_GAP), width, "");
 }
 
-/** Roster indices to draw, honouring the non-idle filter. */
+/** Roster indices to draw, grouped by live board state and honouring the non-idle filter. */
 function visibleIndices(view: HomeViewModel): number[] {
 	return visibleRosterIndices(
 		view.nonIdleOnly,
@@ -542,30 +622,65 @@ function visibleIndices(view: HomeViewModel): number[] {
 	);
 }
 
-/** Cards for the visible roster indices, windowed around the selection when the budget is short. */
-function renderAgentRoster(
+/** Flatten visible indices into group headers followed by compact item rows in a single pass. */
+function buildBoardRows(view: HomeViewModel, visible: readonly number[]): BoardRow[] {
+	const groups = new Map<HomeBoardGroup, number[]>();
+	for (const index of visible) {
+		const group = homeBoardGroup(view.agents[index]!.card);
+		const bucket = groups.get(group);
+		if (bucket) bucket.push(index);
+		else groups.set(group, [index]);
+	}
+	const rows: BoardRow[] = [];
+	for (const group of HOME_BOARD_GROUPS) {
+		const indices = groups.get(group);
+		if (!indices || indices.length === 0) continue;
+		rows.push({ kind: "group", group, count: indices.length });
+		for (const agentIndex of indices) {
+			rows.push({ kind: "item", agentIndex });
+		}
+	}
+	return rows;
+}
+
+/** Grouped compact rows windowed around the selected item when the vertical budget is short. */
+function renderGroupedRoster(
 	view: HomeViewModel,
 	width: number,
 	budget: number | undefined,
-	visible: number[],
+	visible: readonly number[],
+	selectedIndex: number,
+	now = Date.now(),
 ): string[] {
 	if (budget === 0) return [];
-	const now = Date.now();
-	const selectedPosition = Math.max(0, visible.indexOf(view.selectedIndex));
-	const windowed = budget !== undefined && visible.length * AGENT_CARD_HEIGHT > budget;
-	const markers = windowed && budget !== undefined && budget >= AGENT_CARD_HEIGHT + ROSTER_MARKER_ROWS;
-	const count =
-		budget === undefined
-			? visible.length
-			: Math.max(1, Math.floor((budget - (markers ? ROSTER_MARKER_ROWS : 0)) / AGENT_CARD_HEIGHT));
-	const start = windowStart(selectedPosition, visible.length, count);
-	const end = Math.min(visible.length, start + count);
-	const lines: string[] = [];
-	if (markers && start > 0) lines.push(theme.fg("dim", "↑ older above"));
-	for (let index = start; index < end; index++) {
-		lines.push(...renderAgentCard(view.agents[visible[index]!]!, width, index === selectedPosition, now));
+	const rows = buildBoardRows(view, visible);
+	if (rows.length === 0) return [];
+
+	const selectedRowPos = Math.max(
+		0,
+		rows.findIndex((row) => row.kind === "item" && row.agentIndex === selectedIndex),
+	);
+	const windowed = budget !== undefined && rows.length > budget;
+	const markers = windowed && budget !== undefined && budget >= 2 + ROSTER_MARKER_ROWS;
+	const slots = budget === undefined ? rows.length : Math.max(1, budget - (markers ? ROSTER_MARKER_ROWS : 0));
+	let start = windowStart(selectedRowPos, rows.length, slots);
+	// Keep the selected item's group header visible directly above it when room allows.
+	if (start === selectedRowPos && start > 0 && rows[start - 1]?.kind === "group" && slots > 1) {
+		start -= 1;
 	}
-	if (markers && end < visible.length) lines.push(theme.fg("dim", "↓ newer below"));
+	const end = Math.min(rows.length, start + slots);
+
+	const lines: string[] = [];
+	if (markers && start > 0) lines.push(theme.fg("dim", "\u2191 older above"));
+	for (let rowIndex = start; rowIndex < end; rowIndex++) {
+		const row = rows[rowIndex]!;
+		if (row.kind === "group") {
+			lines.push(renderGroupHeader(row.group, row.count, width));
+		} else {
+			lines.push(renderCompactAgentRow(view.agents[row.agentIndex]!, width, row.agentIndex === selectedIndex, now));
+		}
+	}
+	if (markers && end < rows.length) lines.push(theme.fg("dim", "\u2193 newer below"));
 	return budget === undefined ? lines : lines.slice(0, budget);
 }
 
@@ -573,71 +688,192 @@ function renderAgentRoster(
 function previewSlotRows(budget: number | undefined): number {
 	if (budget === undefined) return DEFAULT_PREVIEW_ROWS;
 	const slot = Math.floor((budget * PREVIEW_HEIGHT_PERCENT) / 100);
-	return slot >= MIN_PREVIEW_ROWS && budget >= AGENT_CARD_HEIGHT + slot ? slot : 0;
+	return slot >= MIN_PREVIEW_ROWS && budget >= 2 + slot ? slot : 0;
 }
 
-/** One card: title with its status group, meta line, newest-output line, blank row. */
-function renderAgentCard(agent: HomeAgentEntry, width: number, selected: boolean, now: number): string[] {
+/** Tinted group header: `! Needs you (1)`, `● Working (2)`, etc. */
+function renderGroupHeader(group: HomeBoardGroup, count: number, width: number): string {
+	const meta = HOME_BOARD_GROUP_META[group];
+	const paint = groupPaint(group);
+	const text = `${paint(`${meta.glyph} ${meta.label}`)} ${theme.fg("dim", `(${count})`)}`;
+	return padLine(truncateToWidth(text, width, ""), width);
+}
+
+/** One compact roster row: `▸ <glyph> <title>  <spinner?> <statusChip>`. */
+function renderCompactAgentRow(agent: HomeAgentEntry, width: number, selected: boolean, now: number): string {
 	const card = agent.card;
-	const marker = selected ? theme.fg("accent", "› ") : "  ";
+	const marker = selected ? theme.fg("accent", "\u25b8 ") : "  ";
 	const status = statusChip(card);
 	const spinner = spinnerFrame(card, now);
 	const statusGroup = truncateToWidth(
 		spinner ? `${spinner} ${status}` : status,
-		Math.max(0, width - CARD_CHIP_RESERVE),
-		"…",
+		Math.max(0, width - ROW_CHIP_RESERVE),
+		"\u2026",
 	);
-	const titleBudget = Math.max(1, width - visibleWidth(statusGroup) - CARD_TITLE_RESERVE);
-	const textWidth = Math.max(0, width - visibleWidth(CARD_TEXT_PREFIX));
+	const titleBudget = Math.max(1, width - visibleWidth(statusGroup) - ROW_TITLE_RESERVE);
 	const titleLabel = singleLinePreview(card.title);
-	const titleText = `${tabStatusGlyph(card.status, card.unread, card.waiting === true)} ${truncateToWidth(titleLabel, titleBudget, "…")}`;
-	// A colored tab paints the whole title with its own colour pair.
+	const glyph = tabStatusGlyph(card.status, card.unread, card.waiting === true);
+	const titleText = `${glyph} ${truncateToWidth(titleLabel, titleBudget, "\u2026")}`;
 	const title = card.color ? tabColorPaint(card.color)(titleText) : titleSegment(card, titleText);
-	const preview = cachedOutputPreview(card.id, agent.messages, textWidth, () =>
-		latestOutputPreview(agent.messages, textWidth),
-	);
-	const rows = [
-		lineEnds(`${marker}${title}`, statusGroup, width),
-		padLine(`  ${cardMeta(card, now)}`, width),
-		theme.fg("dim", padLine(`${CARD_TEXT_PREFIX}${preview}`, width)),
-	];
-	return [...rows.map((line) => (selected ? paintBackground("selectedBg", line) : line)), ""];
+	const line = lineEnds(`${marker}${title}`, statusGroup, width);
+	return selected ? paintBackground("selectedBg", line) : line;
 }
 
-/** Conversation rows for the stacked layout, under a full-width rule. */
-function renderPreviewPanel(agent: HomeAgentEntry, width: number, maxRows: number): string[] {
+// ---------------------------------------------------------------------------
+// Meters and Peek Pane
+// ---------------------------------------------------------------------------
+
+/** Global `Board ████▓▓░░  N total` distribution bar across all 5 live states. */
+function renderBoardMeter(view: HomeViewModel, width: number): string {
+	const counts: Record<HomeBoardGroup, number> = {
+		"needs-you": 0,
+		working: 0,
+		completed: 0,
+		failed: 0,
+		idle: 0,
+	};
+	for (const entry of view.agents) {
+		counts[homeBoardGroup(entry.card)] += 1;
+	}
+	const segments: SegmentedMeterSegment[] = [];
+	for (const group of HOME_BOARD_GROUPS) {
+		if (counts[group] > 0) {
+			segments.push({ value: counts[group], paint: groupPaint(group) });
+		}
+	}
+	return renderSegmentedMeter({
+		label: "Board",
+		segments,
+		total: view.agents.length,
+		summary: `${view.agents.length} total`,
+		width,
+		paintLabel: (text) => theme.bold(text),
+		paintSummary: (text) => theme.fg("dim", text),
+		paintTrack: (text) => theme.fg("borderMuted", text),
+	});
+}
+
+/** Selected agent's context usage bar: `Usage ██░░░░░░  21k/200k`. */
+function renderUsageMeter(card: HomeCard, group: HomeBoardGroup, width: number): string {
+	const used = card.tokens ?? 0;
+	return renderSegmentedMeter({
+		label: "Usage",
+		segments: used > 0 ? [{ value: used, paint: groupPaint(group) }] : [],
+		total: card.contextWindow,
+		summary: formatContextUsage(card.tokens, card.contextWindow),
+		width,
+		paintLabel: (text) => theme.fg("dim", text),
+		paintSummary: (text) => theme.fg("dim", text),
+		paintTrack: (text) => theme.fg("borderMuted", text),
+	});
+}
+
+/** Right-hand Peek Pane: global Board meter, selected status & usage, KV metadata, and live conversation tail. */
+function renderPeekPane(
+	view: HomeViewModel,
+	agent: HomeAgentEntry,
+	width: number,
+	maxRows: number,
+	now: number,
+): string[] {
 	if (maxRows <= 0) return [];
-	const innerWidth = Math.max(0, width - 2);
-	const divider = theme.fg("borderMuted", "─".repeat(width));
+	const card = agent.card;
+	const group = homeBoardGroup(card);
+	const meta = HOME_BOARD_GROUP_META[group];
+	const paint = groupPaint(group);
+
+	const header: string[] = [];
+	if (view.agents.length > 0) {
+		header.push(renderBoardMeter(view, width));
+		header.push("");
+	}
+
+	header.push(theme.bold(truncateToWidth(singleLinePreview(card.title), width, "\u2026")));
+
+	const detail =
+		card.status === "loading" && !card.waiting
+			? (card.loadingPhase ?? "loading")
+			: isWorkingStatus(card.status)
+				? formatElapsed(card.workingStartedAt, now)
+				: formatRelativeAge(card.lastWorkedAt, now);
+	const statusLine = detail
+		? `${paint(`${meta.glyph} ${meta.label}`)} ${theme.fg("dim", `\u00b7 ${detail}`)}`
+		: paint(`${meta.glyph} ${meta.label}`);
+	header.push(truncateToWidth(statusLine, width, "\u2026"));
+
+	if (card.contextWindow > 0) {
+		header.push(renderUsageMeter(card, group, width));
+	}
+
+	const kvLines: string[] = [];
+	if (card.model) {
+		kvLines.push(detailKv("Model", singleLinePreview(card.model), width));
+	}
+	if (card.workdir) {
+		const valueBudget = Math.max(8, width - visibleWidth("Workdir: "));
+		kvLines.push(detailKv("Workdir", compactWorkdir(singleLinePreview(card.workdir), valueBudget), width));
+	}
+	if (kvLines.length > 0) {
+		header.push("", ...kvLines);
+	}
+
+	if (header.length + 1 < maxRows) {
+		header.push(theme.fg("borderMuted", "\u2500".repeat(width)));
+	}
+
+	const available = Math.max(0, maxRows - header.length);
+	const tail =
+		available > 0
+			? cachedPreviewBlock(card.id, agent.messages, width, available, () =>
+					conversationTail(agent, width, available),
+				)
+			: [];
+	return [...header, ...tail].slice(0, maxRows);
+}
+
+/** Stacked preview below the roster: rule, compact metadata line, Usage meter when tall, and newest messages. */
+function renderStackedPreviewPanel(agent: HomeAgentEntry, width: number, maxRows: number, now: number): string[] {
+	if (maxRows <= 0) return [];
+	const divider = theme.fg("borderMuted", "\u2500".repeat(width));
 	if (maxRows === 1) return [divider];
-	const rows = previewRows(agent.messages, maxRows - 1);
-	if (rows.length === 0) return [divider, theme.fg("dim", "  No messages yet")].slice(0, maxRows);
-	const lines = rows.map((row) => {
+
+	const card = agent.card;
+	const group = homeBoardGroup(card);
+	const lines: string[] = [divider];
+	const summaryRight = card.model
+		? theme.fg(
+				"dim",
+				`${singleLinePreview(card.model)} \u00b7 ${formatContextUsage(card.tokens, card.contextWindow)}`,
+			)
+		: theme.fg("dim", formatContextUsage(card.tokens, card.contextWindow));
+	lines.push(lineEnds(theme.bold(singleLinePreview(card.title)), summaryRight, width));
+
+	if (maxRows >= 5 && card.contextWindow > 0) {
+		lines.push(renderUsageMeter(card, group, width));
+	}
+
+	const msgRows = Math.max(0, maxRows - lines.length);
+	if (msgRows === 0) return lines.slice(0, maxRows);
+
+	const innerWidth = Math.max(0, width - 2);
+	const rows = previewRows(agent.messages, msgRows);
+	if (rows.length === 0) {
+		const recency = isWorkingStatus(card.status)
+			? `${card.status} ${formatElapsed(card.workingStartedAt, now)}`
+			: formatRelativeAge(card.lastWorkedAt, now);
+		lines.push(theme.fg("dim", recency ? `  No messages yet (${recency})` : "  No messages yet"));
+		return lines.slice(0, maxRows);
+	}
+	for (const row of rows) {
 		const prefix = ` ${theme.fg("dim", `${row.role}:`)} `;
 		const textBudget = Math.max(1, innerWidth - visibleWidth(prefix));
 		const text =
 			row.role === "tools"
 				? formatToolCallPreview(row.count, textBudget)
 				: truncateToWidth(singleLinePreview(row.text), textBudget, "...");
-		return `${prefix}${row.role === "tools" ? theme.fg("dim", text) : text}`;
-	});
-	return [divider, ...lines];
-}
-
-/** Title and workdir above the newest wrapped messages for the split layout. */
-function renderConversationPreview(agent: HomeAgentEntry, width: number, maxRows: number): string[] {
-	if (maxRows <= 0) return [];
-	const card = agent.card;
-	const heading = [
-		theme.bold(truncateToWidth(singleLinePreview(card.title), width, "…")),
-		theme.fg("dim", compactWorkdir(singleLinePreview(card.workdir), width)),
-		"",
-	];
-	const available = Math.max(0, maxRows - heading.length);
-	const tail = cachedPreviewBlock(card.id, agent.messages, width, available, () =>
-		conversationTail(agent, width, available),
-	);
-	return [...heading, ...tail].slice(0, maxRows);
+		lines.push(`${prefix}${row.role === "tools" ? theme.fg("dim", text) : text}`);
+	}
+	return lines.slice(0, maxRows);
 }
 
 /** Newest messages wrapped to `width`, clipped to `available` rows. */
@@ -661,21 +897,43 @@ function conversationTail(agent: HomeAgentEntry, width: number, available: numbe
 	content.reverse();
 	if (content.length === 0) content.push(theme.fg("dim", "No messages yet"));
 	if (content.length > available && available > 1) {
-		return [theme.fg("dim", "↑ earlier messages"), ...content.slice(-(available - 1))];
+		return [theme.fg("dim", "\u2191 earlier messages"), ...content.slice(-(available - 1))];
 	}
 	return available === 0 ? [] : content;
 }
 
+function detailKv(key: string, value: string, width: number): string {
+	const prefix = theme.fg("dim", `${key}: `);
+	const valueBudget = Math.max(0, width - visibleWidth(`${key}: `));
+	return `${prefix}${truncateToWidth(value, valueBudget, "\u2026")}`;
+}
+
 // ---------------------------------------------------------------------------
-// Card cells
+// Status cells and colours
 // ---------------------------------------------------------------------------
+
+/** Theme painter for each board state group. */
+function groupPaint(group: HomeBoardGroup): (text: string) => string {
+	switch (group) {
+		case "needs-you":
+			return (text) => theme.fg("warning", text);
+		case "working":
+			return (text) => theme.fg("accent", text);
+		case "completed":
+			return (text) => theme.fg("success", text);
+		case "failed":
+			return (text) => theme.fg("error", text);
+		case "idle":
+			return (text) => theme.fg("dim", text);
+	}
+}
 
 /** `[input]`, `[done]`, `[error]`, the loading phase, or the status word, painted by severity. */
 function statusChip(card: HomeCard): string {
 	// A pending question is what the user has to act on, so it outranks every status:
 	// the tab it belongs to cannot move until it is answered.
 	if (card.waiting) return theme.fg("toolTitle", "[input]");
-	// A tab still coming up names the phase it is on, so the card says what it waits for.
+	// A tab still coming up names the phase it is on, so the row says what it waits for.
 	if (card.status === "loading") return theme.fg("dim", `[${card.loadingPhase ?? "loading"}]`);
 	if (card.unread && (card.status === "idle" || card.status === "done")) {
 		return theme.fg("toolTitle", "[done]");
@@ -687,7 +945,7 @@ function statusChip(card: HomeCard): string {
 	return theme.fg("dim", text);
 }
 
-/** Card title colour for a tab without a `/color` of its own. */
+/** Row title colour for a tab without a `/color` of its own. */
 function titleSegment(card: HomeCard, text: string): string {
 	if (card.status === "error") return theme.fg("error", text);
 	if (card.waiting) return theme.fg("toolTitle", text);
@@ -705,14 +963,4 @@ function spinnerFrame(card: HomeCard, now: number): string {
 	const frame =
 		WORKING_INDICATOR_FRAMES[Math.floor(elapsed / WORKING_INDICATOR_INTERVAL_MS) % WORKING_INDICATOR_FRAMES.length];
 	return theme.fg("accent", frame ?? WORKING_INDICATOR_FRAMES[0]!);
-}
-
-/** `model · context · recency`, dropping the recency when the tab has never worked. */
-function cardMeta(card: HomeCard, now: number): string {
-	const model = card.model ?? "?";
-	const context = theme.fg("dim", formatContextUsage(card.tokens, card.contextWindow));
-	const updated = isWorkingStatus(card.status)
-		? `${card.status} ${formatElapsed(card.workingStartedAt, now)}`
-		: formatRelativeAge(card.lastWorkedAt, now);
-	return updated ? `${model} · ${context} · ${updated}` : `${model} · ${context}`;
 }

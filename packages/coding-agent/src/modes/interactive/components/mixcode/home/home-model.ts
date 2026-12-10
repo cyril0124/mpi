@@ -8,6 +8,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { contentText } from "@earendil-works/pi-ai";
 import { stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { bashExecutionToText } from "../../../../../core/messages.ts";
+import type { HomeBoardGroup } from "../../../../../core/mixcode/home/home-state.ts";
 import type { TabColorName, TabLoadingPhase, TabStatus } from "../../../../../core/mixcode/multi-tab/types.ts";
 import { formatTokens } from "../../../components/footer.ts";
 import { formatSecondCount, padLine } from "../layout-text.ts";
@@ -311,6 +312,115 @@ export function lineEnds(left: string, right: string, width: number): string {
 	if (!right || visibleWidth(right) + gapWidth + LINE_END_MIN_LEFT > width) return padLine(left, width);
 	const leftWidth = Math.max(0, width - visibleWidth(right) - gapWidth);
 	return `${padLine(truncateToWidth(left, leftWidth, "…"), leftWidth)}${LINE_END_GAP}${right}`;
+}
+
+/** Display label and glyph for each board state group. */
+export const HOME_BOARD_GROUP_META: Record<HomeBoardGroup, { label: string; glyph: string }> = {
+	"needs-you": { label: "Needs you", glyph: "!" },
+	working: { label: "Working", glyph: "\u25cf" },
+	completed: { label: "Completed", glyph: "\u2713" },
+	failed: { label: "Failed", glyph: "\u2715" },
+	idle: { label: "Idle", glyph: "\u25cb" },
+};
+
+/** One colored slice inside {@link renderSegmentedMeter}. */
+export interface SegmentedMeterSegment {
+	value: number;
+	paint: (text: string) => string;
+}
+
+/** Inputs for a single-line `Label ████░░░░ Summary` progress/distribution bar. */
+export interface SegmentedMeterOptions {
+	label: string;
+	segments: readonly SegmentedMeterSegment[];
+	total: number;
+	summary: string;
+	width: number;
+	paintLabel?: (text: string) => string;
+	paintSummary?: (text: string) => string;
+	paintTrack?: (text: string) => string;
+}
+
+const METER_MIN_BAR_WIDTH = 3;
+
+/**
+ * Single-line segmented meter strictly fitted to `width` columns.
+ * Non-zero segments keep at least one cell when the bar has room, so a small
+ * urgent slice (such as one waiting tab among many idle ones) stays visible.
+ */
+export function renderSegmentedMeter(options: SegmentedMeterOptions): string {
+	const { label, segments, summary, width } = options;
+	if (width <= 0) return "";
+	const identity = (text: string) => text;
+	const paintLabel = options.paintLabel ?? identity;
+	const paintSummary = options.paintSummary ?? identity;
+	const paintTrack = options.paintTrack ?? identity;
+
+	const prefixPlain = label ? `${label} ` : "";
+	const suffixPlain = summary ? ` ${summary}` : "";
+	const barWidth = width - visibleWidth(prefixPlain) - visibleWidth(suffixPlain);
+	if (barWidth < METER_MIN_BAR_WIDTH) {
+		return lineEnds(label ? paintLabel(label) : "", summary ? paintSummary(summary) : "", width);
+	}
+
+	const active = segments.filter((segment) => Number.isFinite(segment.value) && segment.value > 0);
+	const sum = active.reduce((acc, segment) => acc + segment.value, 0);
+	const capacity = Math.max(Number.isFinite(options.total) && options.total > 0 ? options.total : 0, sum);
+	const cells = new Array<number>(active.length).fill(0);
+
+	if (capacity > 0 && sum > 0) {
+		const targetFilled = Math.min(barWidth, Math.round((sum / capacity) * barWidth));
+		const remainders: Array<{ index: number; frac: number }> = [];
+		let assigned = 0;
+		for (let index = 0; index < active.length; index++) {
+			const exact = (active[index]!.value / capacity) * barWidth;
+			const whole = Math.floor(exact);
+			cells[index] = whole;
+			assigned += whole;
+			remainders.push({ index, frac: exact - whole });
+		}
+		// Ensure each positive segment gets at least one cell when the budget fits all of them.
+		if (barWidth >= active.length) {
+			for (let index = 0; index < active.length; index++) {
+				if (cells[index] === 0) {
+					cells[index] = 1;
+					assigned += 1;
+				}
+			}
+		}
+		remainders.sort((a, b) => b.frac - a.frac);
+		while (assigned < targetFilled && remainders.length > 0) {
+			for (const entry of remainders) {
+				if (assigned >= targetFilled) break;
+				cells[entry.index]! += 1;
+				assigned += 1;
+			}
+		}
+		while (assigned > barWidth) {
+			let maxIndex = 0;
+			for (let index = 1; index < cells.length; index++) {
+				if (cells[index]! > cells[maxIndex]!) maxIndex = index;
+			}
+			if (cells[maxIndex]! <= 0) break;
+			cells[maxIndex]! -= 1;
+			assigned -= 1;
+		}
+	}
+
+	let filledTotal = 0;
+	let bar = "";
+	for (let index = 0; index < active.length; index++) {
+		const count = cells[index]!;
+		if (count <= 0) continue;
+		filledTotal += count;
+		bar += active[index]!.paint("\u2588".repeat(count));
+	}
+	const empty = Math.max(0, barWidth - filledTotal);
+	if (empty > 0) bar += paintTrack("\u2591".repeat(empty));
+
+	const left = label ? `${paintLabel(label)} ` : "";
+	const right = summary ? ` ${paintSummary(summary)}` : "";
+	return padLine(`${left}${bar}${right}`, width);
 }
 
 /** Two-column join used by the wide layout; the separator is one styled bar. */

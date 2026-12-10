@@ -570,6 +570,17 @@ describe("HomeController three-surface navigation and launch flow", () => {
 		expect(harness.tabs[1]!.runtime.session.prompt).toHaveBeenCalledWith("Inspect other repo");
 	});
 
+	it("attaches to the selected agent when Enter is pressed on Agents", async () => {
+		const tab1 = makeTab({ id: "t1", title: "Agent 1", cwd: "/tmp/project" });
+		const tab2 = makeTab({ id: "t2", title: "Agent 2", cwd: "/tmp/project" });
+		const harness = createControllerHarness([tab1, tab2]);
+		await harness.controller.activateAgents();
+		harness.controller.handleSelect(1);
+
+		expect(harness.controller.handleSend("\r")).toBe(true);
+		await vi.waitFor(() => expect(harness.activatedTabs).toEqual(["t2"]));
+	});
+
 	it("does not read transcript context usage when building HomeLauncherModel", async () => {
 		const getContextUsage = vi.fn(() => ({ tokens: 123, contextWindow: 1000 }));
 		const tab1 = makeTab({ id: "t1", title: "Agent 1", cwd: "/tmp/project", getContextUsage });

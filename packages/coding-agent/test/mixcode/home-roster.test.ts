@@ -24,6 +24,7 @@ type RosterRow = {
 type RosterThis = {
 	tabManager: { list(): LiveTabStub[] };
 	restoringTabs: Array<{ id: string; title: string; color?: string; phase?: string }>;
+	tabWaitingForInput(tabId: string): boolean;
 	homeRosterEntry(tab: LiveTabStub, phase?: string): RosterRow;
 };
 const homeRoster = Reflect.get(InteractiveMode.prototype, "homeRoster") as (this: RosterThis) => RosterRow[];
@@ -31,8 +32,12 @@ const homeRosterEntry = Reflect.get(InteractiveMode.prototype, "homeRosterEntry"
 
 /** A `this` that satisfies both private methods: the entry builder is bound in. */
 function rosterThis(tabManager: RosterThis["tabManager"], restoringTabs: RosterThis["restoringTabs"]): RosterThis {
-	const self = { tabManager, restoringTabs } as RosterThis;
-	self.homeRosterEntry = (tab, phase) => homeRosterEntry.call(self, tab, phase);
+	const self: RosterThis = {
+		tabManager,
+		restoringTabs,
+		tabWaitingForInput: () => false,
+		homeRosterEntry: (tab, phase) => homeRosterEntry.call(self, tab, phase),
+	};
 	return self;
 }
 
