@@ -159,7 +159,7 @@ import { CustomEntryComponent } from "./components/custom-entry.ts";
 import { CustomMessageComponent } from "./components/custom-message.ts";
 import { DynamicBorder } from "./components/dynamic-border.ts";
 import { EarendilAnnouncementComponent } from "./components/earendil-announcement.ts";
-import { playArmin3d, playPiLogo3d } from "./components/easter-egg-3d.lazy.ts";
+import { playArmin3d, playPiLogo3d, playRadius3d } from "./components/easter-egg-3d.lazy.ts";
 import { ExtensionSelectorComponent } from "./components/extension-selector.ts";
 import { type FooterComponent, formatTokens } from "./components/footer.ts";
 import { formatKeyText, keyDisplayText, keyHint, keyText, rawKeyHint } from "./components/keybinding-hints.ts";
@@ -1462,6 +1462,8 @@ export class InteractiveMode {
 		// Flush the completed startup state before loading the remaining syntax grammars.
 		this.ui.renderNow();
 		this.startCtlHost();
+		// The Pi to Radius morph plays once. It needs fullscreen mode, so other modes leave it for a later start.
+		if (!this.settingsManager.getRadiusIntroShown() && this.playRadius()) this.settingsManager.setRadiusIntroShown();
 		void loadAllHighlightLanguages().then(() => {
 			if (!this.isInitialized) return;
 			this.flushTranscriptRenderCaches();
@@ -3303,6 +3305,11 @@ export class InteractiveMode {
 			}
 			if (text === "/arminsayshi") {
 				this.handleArminSaysHi();
+				this.editor.setText("");
+				return;
+			}
+			if (text === "/radius") {
+				this.playRadius();
 				this.editor.setText("");
 				return;
 			}
@@ -7259,6 +7266,18 @@ export class InteractiveMode {
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(new ArminComponent(this.ui));
 		this.ui.requestRender();
+	}
+
+	/** Plays the Pi to Radius easter egg. It offers the Radius login only when Radius is not signed in yet. */
+	private playRadius(): boolean {
+		if (this.session.modelRuntime.getProviderAuthStatus(RADIUS_PROVIDER_ID).configured) {
+			return playRadius3d(this.renderer, undefined);
+		}
+		return playRadius3d(this.renderer, () => {
+			this.handleLoginCommand(RADIUS_PROVIDER_ID).catch((error: unknown) => {
+				this.showError(`Radius login failed: ${error instanceof Error ? error.message : String(error)}`);
+			});
+		});
 	}
 
 	private handleDementedDelves(): void {
