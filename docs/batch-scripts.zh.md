@@ -36,7 +36,7 @@ Lua 使用同样的行为和 snake_case 名称：`mixcode.open_tab`、`current_w
 
 ## Prompt 分发
 
-Prompt 可以是普通文本、skill 或 template 命令、扩展命令，或 Tab 级本地命令。`/color`、`/name`、`/rename`、`/reset`、`/model`、`/thinking`、`/context-limit`、`/compact` 在拥有该请求的 Tab 上执行。其余输入交给该 Tab 的会话：已注册的扩展命令由会话执行，未匹配的斜杠输入作为消息文本发送。嵌套 `/batch` 会被拒绝。
+Prompt 可以是普通文本、skill 或 template 命令、扩展命令，或 Tab 级本地命令。`/color`、`/name`、`/rename`、`/reset`、`/model`、`/thinking`、`/context-limit`、`/compact` 和 `/load-extension` 在拥有该请求的 Tab 上执行。其余输入交给该 Tab 的会话：已注册的扩展命令由会话执行，未匹配的斜杠输入作为消息文本发送。嵌套 `/batch` 会被拒绝。
 
 新 Tab 会先应用请求的模型、思考档位与上下文上限，再绑定扩展；请求的名称在绑定成功后写入。因此 Tab 加载的扩展在 `session_start` 看到的就是请求中的配置。
 

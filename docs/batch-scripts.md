@@ -36,7 +36,7 @@ Lua uses the same behavior with snake_case names: `mixcode.open_tab`, `current_w
 
 ## Prompt dispatch
 
-A prompt can be plain text, a skill or template command, an extension command, or a tab-scoped local command. `/color`, `/name`, `/rename`, `/reset`, `/model`, `/thinking`, `/context-limit`, and `/compact` run on the tab that owns the request. Every other input goes through that tab's session, which runs registered extension commands itself and treats unmatched slash input as message text. A nested `/batch` is rejected.
+A prompt can be plain text, a skill or template command, an extension command, or a tab-scoped local command. `/color`, `/name`, `/rename`, `/reset`, `/model`, `/thinking`, `/context-limit`, `/compact`, and `/load-extension` run on the tab that owns the request. Every other input goes through that tab's session, which runs registered extension commands itself and treats unmatched slash input as message text. A nested `/batch` is rejected.
 
 A new tab applies its requested model, thinking level and context limit before its extensions bind, and the requested name is written after the bind succeeds. Extensions a tab loads therefore see the requested configuration at `session_start`.
 

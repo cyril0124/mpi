@@ -16,6 +16,7 @@ import { readFileSync } from "node:fs";
 import * as path from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Api, Model } from "@earendil-works/pi-ai";
+import type { CtlLoadExtensionResult } from "../../../../cli/mixcode/ctl.ts";
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import { THINKING_LEVEL_OPTIONS } from "../../../../core/defaults.ts";
 import {
@@ -59,6 +60,7 @@ import { isTabColorName } from "../../../../core/mixcode/multi-tab/types.ts";
 import { findExactModelReferenceMatch } from "../../../../core/model-resolver.ts";
 import { parseSessionEntries, SessionManager } from "../../../../core/session-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../../../core/slash-commands.ts";
+import { parseLoadExtensionArgs } from "../ctl/ctl-load-extension.ts";
 
 /** One row of the host model catalog, as `getAvailableSnapshot()` reports it. */
 type CatalogModel = Model<Api>;
@@ -81,6 +83,12 @@ export interface BatchCommandHost {
 	ensureTabLoaded(tab: AgentTab): Promise<boolean>;
 	/** Bind a tab's extensions, resolving only after the bind settled. */
 	bindTabExtensions(tab: AgentTab): Promise<void>;
+	/** Load local extension paths into `tab` (or queue until idle when busy). */
+	loadExtensions?(
+		tab: AgentTab,
+		paths: readonly string[],
+		options?: { baseCwd?: string; continuePrompt?: string },
+	): Promise<CtlLoadExtensionResult>;
 	/** Bring a tab on screen through the host's serialized switch path. */
 	showTab(tab: AgentTab): Promise<void>;
 	/** Rebuild a tab's transcript after a batch request emptied its session in place. */
@@ -293,6 +301,13 @@ export async function runOwnerLocalCommand(host: BatchCommandHost, tab: AgentTab
 		}
 		case "compact": {
 			await session.compact(args || undefined);
+			return true;
+		}
+		case "load-extension": {
+			const paths = parseLoadExtensionArgs(args);
+			if (paths.length === 0) throw new Error("Error: Usage: /load-extension <path...>");
+			if (!host.loadExtensions) throw new Error("Error: /load-extension is not supported by this host");
+			await host.loadExtensions(materialized, paths, { baseCwd: session.sessionManager.getCwd() });
 			return true;
 		}
 		default:

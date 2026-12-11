@@ -9997,6 +9997,7 @@ export class InteractiveMode {
 			compactionClaimed: this.compactionClaimed,
 			ensureTabLoaded: (tab) => this.ensureTabLoaded(tab),
 			bindTabExtensions: (tab) => this.bindTabExtensions(tab),
+			loadExtensions: (tab, paths, options) => InteractiveMode.extensionLoaderFor(this).load(tab, paths, options),
 			showTab: (tab) => this.enqueueTabSwitch(() => this.switchActiveTab(tab)),
 			resyncTabTranscript: (tab) => this.resyncTabTranscript(tab),
 			withTabConsole: (tab, run) => runInTabConsole(tab, run),

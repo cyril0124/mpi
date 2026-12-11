@@ -3,14 +3,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AgentSession } from "../../src/core/agent-session.ts";
+import {
+	type CreateAgentSessionRuntimeFactory,
+	createAgentSessionFromServices,
+	createAgentSessionRuntime,
+} from "../../src/core/agent-session-runtime.ts";
 import type { ExtensionUIContext } from "../../src/core/extensions/index.ts";
 import {
 	type BatchLifecyclePort,
 	type BatchLifecycleTab,
 	createBatchTab,
 } from "../../src/core/mixcode/batch/batch-lifecycle.ts";
-import type { MaterializedAgentTab } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
+import { type AgentTab, type MaterializedAgentTab, TabManager } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
+import { CachedResourceLoader, ResourceDiscoveryCache } from "../../src/core/mixcode/resource-discovery-cache.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
+import { SettingsManager } from "../../src/core/settings-manager.ts";
 import {
 	type BatchCommandHost,
 	enqueueBatchPrompts,
@@ -19,6 +26,7 @@ import {
 	runOwnerLocalCommand,
 	runStartupBatch,
 } from "../../src/modes/interactive/mixcode/batch/batch-command.ts";
+import { TabExtensionLoader } from "../../src/modes/interactive/mixcode/ctl/ctl-load-extension.ts";
 import { createHarness, type Harness } from "../suite/harness.ts";
 import { createTabClient } from "./helpers/tab-runtime.ts";
 
@@ -453,5 +461,207 @@ export default function (mixcode: { listTabs(): unknown[] }) {
 		expect(configTab.contextLimit?.window).toBe(32000);
 		expect(clearTab.runtime!.session.messages).toEqual([]);
 		expect(localCmdTab.color).toBe("red");
+	});
+});
+
+describe("batch /load-extension per-tab isolation", () => {
+	it("loads different local extensions per batch tab without leaking across tabs or cache", async () => {
+		const agentDir = join(root, "agent-isolated");
+		mkdirSync(agentDir, { recursive: true });
+		const extA = join(workdir, "ext-a.ts");
+		const spacedDir = join(workdir, "dir with space");
+		mkdirSync(spacedDir, { recursive: true });
+		const extB = join(spacedDir, "ext-b.ts");
+
+		writeFileSync(
+			extA,
+			`export default function (pi: any) {
+	pi.on("session_start", (_event: any, ctx: any) => {
+		ctx.ui.setWidget("ext-a", ["start-a"]);
+	});
+	pi.registerCommand("cmd-a", {
+		handler: async (args: string, ctx: any) => {
+			ctx.ui.setWidget("ext-a", ["cmd-a:" + args]);
+		},
+	});
+}
+`,
+		);
+		writeFileSync(
+			extB,
+			`export default function (pi: any) {
+	pi.on("session_start", (_event: any, ctx: any) => {
+		ctx.ui.setWidget("ext-b", ["start-b"]);
+	});
+	pi.registerCommand("cmd-b", {
+		handler: async (args: string, ctx: any) => {
+			ctx.ui.setWidget("ext-b", ["cmd-b:" + args]);
+		},
+	});
+}
+`,
+		);
+
+		const discoveryCache = new ResourceDiscoveryCache();
+		const factory: CreateAgentSessionRuntimeFactory = async ({ cwd, sessionManager, sessionStartEvent }) => {
+			const settingsManager = SettingsManager.inMemory();
+			const resourceLoader = new CachedResourceLoader({
+				cwd,
+				agentDir,
+				settingsManager,
+				discoveryCache,
+				noExtensions: true,
+				noSkills: true,
+				noPromptTemplates: true,
+				noThemes: true,
+				noContextFiles: true,
+			});
+			await resourceLoader.reload();
+			const services = {
+				cwd,
+				agentDir,
+				modelRuntime: harness.session.modelRuntime,
+				settingsManager,
+				resourceLoader,
+				diagnostics: [],
+			};
+			return {
+				...(await createAgentSessionFromServices({
+					services,
+					sessionManager,
+					sessionStartEvent,
+					model: harness.getModel(),
+					noTools: "all",
+				})),
+				services,
+				diagnostics: [],
+			};
+		};
+
+		const initialRuntime = await createAgentSessionRuntime(factory, {
+			cwd: workdir,
+			agentDir,
+			sessionManager: SessionManager.create(workdir, sessionDir),
+		});
+		const manager = new TabManager({
+			initialRuntime,
+			initialTitle: "Agent-01",
+			createRuntime: factory,
+			agentDir,
+			onTabsChanged: () => {},
+			configureRuntime: () => {},
+		});
+
+		try {
+			const bound = new Set<AgentSession>();
+			const widgetLogs = new Map<string, string[]>();
+			const errors: string[] = [];
+			const bindTab = async (tab: AgentTab): Promise<void> => {
+				if (!tab.runtime || bound.has(tab.runtime.session)) return;
+				const rows: string[] = [];
+				widgetLogs.set(tab.id, rows);
+				await tab.runtime.session.bindExtensions({
+					uiContext: {
+						setWidget: (_key: string, content: string[] | undefined) => {
+							if (Array.isArray(content)) rows.push(...content);
+						},
+						notify: () => {},
+						setStatus: () => {},
+					} as unknown as ExtensionUIContext,
+					mode: "tui",
+				});
+				bound.add(tab.runtime.session);
+				manager.markLoaded(tab.id);
+			};
+
+			const extensionLoader = new TabExtensionLoader({
+				findTabById: (id) => manager.get(id),
+				isMountedTab: (id) => manager.getActive().id === id,
+				ensureSessionBound: bindTab,
+				getMountedEditorText: () => "",
+				setMountedEditorText: () => {},
+				resetTabExtensionUi: () => {},
+				onMountedTabReloaded: () => {},
+				onBackgroundTabReloaded: () => {},
+				showTabToast: () => {},
+				onSnapshotChanged: () => {},
+				requestRender: () => {},
+			});
+
+			const host: BatchCommandHost = {
+				tabManager: manager,
+				homeActive: false,
+				homeWorkdir: workdir,
+				followUpStates: new Map(),
+				boundSessions: bound,
+				compactionClaimed: false,
+				ensureTabLoaded: async (tab) => Boolean(tab.runtime),
+				bindTabExtensions: bindTab,
+				loadExtensions: (tab, paths, options) => extensionLoader.load(tab, paths, options),
+				showTab: async (tab) => {
+					manager.activate(tab.id);
+				},
+				resyncTabTranscript: () => {},
+				withTabConsole: (_tab, run) => run(),
+				requestRender: () => {},
+				showError: (message) => {
+					errors.push(message);
+				},
+				showStatus: () => {},
+			};
+
+			const script = join(workdir, "per-tab-ext.ts");
+			writeFileSync(
+				script,
+				`export default function (mixcode: { openTab(opts: Record<string, unknown>): void }) {
+	mixcode.openTab({
+		name: "TabA",
+		prompts: ["/load-extension ./ext-a.ts", "/cmd-a from-a"],
+	});
+	mixcode.openTab({
+		name: "TabB",
+		prompts: ['/load-extension "./dir with space/ext-b.ts"', "/cmd-b from-b"],
+	});
+	mixcode.openTab({
+		name: "TabC",
+	});
+}
+`,
+			);
+
+			await handleBatchCommand(host, "per-tab-ext.ts");
+			const tabA = manager.list().find((tab) => tab.title === "TabA")!;
+			const tabB = manager.list().find((tab) => tab.title === "TabB")!;
+			const tabC = manager.list().find((tab) => tab.title === "TabC")!;
+			await followUpStateFor(host, tabA.id).followUpDrain;
+			await followUpStateFor(host, tabB.id).followUpDrain;
+
+			expect(errors).toEqual([]);
+			const loadedA = tabA.runtime!.session.resourceLoader.getExtensions().extensions.map((ext) => ext.resolvedPath);
+			const loadedB = tabB.runtime!.session.resourceLoader.getExtensions().extensions.map((ext) => ext.resolvedPath);
+			const loadedC = tabC.runtime!.session.resourceLoader.getExtensions().extensions.map((ext) => ext.resolvedPath);
+			expect(loadedA).toContain(extA);
+			expect(loadedA).not.toContain(extB);
+			expect(loadedB).toContain(extB);
+			expect(loadedB).not.toContain(extA);
+			expect(loadedC).not.toContain(extA);
+			expect(loadedC).not.toContain(extB);
+
+			expect(widgetLogs.get(tabA.id)).toEqual(["start-a", "cmd-a:from-a"]);
+			expect(widgetLogs.get(tabB.id)).toEqual(["start-b", "cmd-b:from-b"]);
+
+			await expect(runOwnerLocalCommand(host, tabC, "/load-extension")).rejects.toThrow(
+				/Usage: \/load-extension <path\.\.\.>/,
+			);
+			await expect(runOwnerLocalCommand(host, tabC, "/load-extension ./missing.ts")).rejects.toThrow(
+				/Extension path not found/,
+			);
+			const hostWithoutLoader: BatchCommandHost = { ...host, loadExtensions: undefined };
+			await expect(runOwnerLocalCommand(hostWithoutLoader, tabC, "/load-extension ./ext-a.ts")).rejects.toThrow(
+				/not supported by this host/,
+			);
+		} finally {
+			await manager.dispose();
+		}
 	});
 });
