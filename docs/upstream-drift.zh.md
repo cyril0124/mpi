@@ -67,7 +67,7 @@
 | Home 上的页脚 | 无此页面 | Home 与 Agents 会收起坞区页脚；Home 在居中输入框下方绘制自己的启动前工作目录、模型与 thinking 配置行 | Agents 名册已经列出每个 agent 及其上下文，Home 自身没有绑定的会话 |
 | 用户消息块 | 带背景的消息文本块 | 同一块内容，但在首行右端显示发送时间（`Sep 29, 9:29 PM`：短月份、日、时、分，取终端自身区域设置），以暗色绘制，正文渲染宽度相应收窄，任何文字都不会压到时间上 | 消息块自身说明了发送时刻，长对话无需打开会话列表就能按时间阅读 |
 | 指针 hover 反馈 | 无提示：列表忽略指针移动，消息区域只响应点击，跳到底部标签只有一种样式 | 指针下的单元格获得选中背景与下划线（标签页 chip、命令面板行、坞区 meta 行的模型与 thinking 字段）；响应点击的消息块整块填充为一个矩形；全屏渲染器在指针离开后告知对应组件，捕获型浮层打开时保持其下方界面无高亮，非捕获型浮层区域外仍保持 hover，终端尺寸变化时清除所有 hover | 本 fork 的可点击界面需要一个不改变键盘选择与活动标签页的提示 |
-| 扩展模块解析 | bun 跑构建产物时保留 jiti 的 `tryNative`（原生 TS 导入），扩展的 `@earendil-works/*` 裸导入因此从环境 `node_modules` 解析 | bun 跑构建产物时改走 `virtualModules`，清单内的 specifier 一律取运行中宿主自己的那份；bun 跑 TypeScript 源码不受影响 | 第二份 `@earendil-works/pi-tui` 会让 `ToolExecutionComponent.prototype` 的补丁打在宿主从未渲染的类上，渲染扩展于是静默退回内置工具行 |
+| 扩展模块解析 | bun 跑构建产物时保留 jiti 的 `tryNative`（原生 TS 导入），扩展的 `@earendil-works/*` 裸导入因此从环境 `node_modules` 解析 | Bun 下扩展首次加载通过 `Bun.plugin` 的 `build.module()` 将 `VIRTUAL_MODULES` 固定到运行中宿主实例并并行原生预导入，按顺序执行工厂注册；`/reload`、非缓存重载或原生导入失败时回退到 jiti（`moduleCache: false`、`tryNative: false`、`virtualModules`） | 既保证宿主模块单例（避免 `ToolExecutionComponent.prototype` 补丁失效），又跳过启动阶段的 `jiti/static` 与逐扩展 JS 转译开销 |
 | 新版本提示 | 启动时请求 `pi.dev/api/latest-version`，打印带 changelog 链接的 `Update Available` 块，由 `PI_SKIP_VERSION_CHECK` 关闭 | 启动时跳过 pi 自身的新版本提示 | 本 fork 改为只在 [MixCode Home](home.zh.md) 报告过期的扩展包 |
 | 会话恢复 | 通过 OSC 7577 向兼容终端报告当前会话。交互式退出时打印恢复提示。 | OSC 7577 跟随当前聚焦且已保存的 agent 标签页。进入 Home 或切到无法安全恢复的标签页时清除记录。启用 `MPI_PROJECT_SKILLS_ONLY` 时关闭报告，因为终端恢复时不会继承此环境变量。交互式退出会清除记录，也不打印提示。 | 每个终端进程只能报告一个会话。后台标签页和 Home 不会替用户选定恢复目标。 |
 | 设置覆盖 | `applyOverrides` 把值叠加到生效设置上，下一次从各作用域重新组合（`save`、`reload`、信任状态变化）时就会丢失 | 覆盖层会被保留，并在每次重新组合时重新合并；`clearOverrides` 用于释放指定字段 | 标签页的 `/context-limit` 会收窄压缩预算，否则中途一次设置写入就会在无提示的情况下恢复完整预算 |
@@ -150,7 +150,7 @@
 - `packages/coding-agent/src/index.ts`：为嵌入方再导出 `getDefaultSessionDirPath`
 - `packages/coding-agent/src/core/agent-session.ts`：手动压缩请求独立指定模型，在 abort 当前轮次前就标记压缩已激活的 claim，steering 与 follow-up 队列的摘除，`/reset` 用的 `resetLeafToRoot()`，`syncCacheWarmingMode()`（不写设置文件的 warming 重调），以及一行 `applyBashTabEnv` 调用，为最终生效的 `bash` 工具注入标签页级 `MIXCODE_TAB_TITLE` / `MIXCODE_FOCUSED_TAB_TITLE`
 - `packages/coding-agent/src/core/settings-manager.ts`：重新合并各作用域的设置时，保留 `applyOverrides` 写入的覆盖值。`clearOverrides` 可按字段移除覆盖值。
-- `packages/coding-agent/src/core/extensions/loader.ts`：让 bun 发行版的扩展导入走 `virtualModules`，并把 fork 自有的 `resolveJitiCacheDir()` 作为 jiti 的 `cache` 选项传进去
+- `packages/coding-agent/src/core/extensions/loader.ts`：在 Bun 下把首次扩展并行预热与导入委托给 `core/mixcode/bun-native-extension-loader.ts`，Bun 回退路径关闭 jiti 的 `tryNative` 并让 bun 发行版走 `virtualModules`，同时传入 `resolveJitiCacheDir()`
 - `packages/coding-agent/src/modes/interactive/tui-renderer.ts`：把宿主的复制回调与选中选项转发给备用屏幕，并把区分 vim 页键的谓词传给备用屏幕，让 `pageUp`/`pageDown` 留在 vim 自己的 10 行滚动里
 - fork 面板使用上游的 `toolPendingBg` 背景色；主题 token 与生成的主题 schema
   无需为面板背景增加 fork 扩展。

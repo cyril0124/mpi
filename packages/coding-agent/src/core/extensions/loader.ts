@@ -17,6 +17,7 @@ import { createEventBus, type EventBus } from "../event-bus.ts";
 import type { ExecOptions } from "../exec.ts";
 import { execCommand } from "../exec.ts";
 import { type McpServerConfig, McpServerRegistry, validateMcpServerConfig } from "../mcp-servers.ts";
+import { loadBunNativeExtensionModule, warmBunNativeExtensionModules } from "../mixcode/bun-native-extension-loader.ts";
 import { resolveJitiCacheDir } from "../mixcode/jiti-cache-dir.ts";
 import { readPiManifest } from "../pi-manifest.ts";
 import { createSyntheticSourceInfo, getSyntheticPathSource, isSyntheticPath } from "../source-info.ts";
@@ -606,6 +607,15 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
 		}
 	}
 
+	const canonicalPath = canonicalizePath(extensionPath);
+	const nativeResult = await loadBunNativeExtensionModule(canonicalPath, getVirtualModules);
+	if (nativeResult.kind === "loaded") {
+		if (isCurrentCacheToken(cacheToken)) {
+			extensionCache.set(extensionPath, nativeResult.factory);
+		}
+		return nativeResult.factory;
+	}
+
 	const createJitiImpl = await getCreateJiti();
 	// Compiled binaries, the bundled Node distribution, and bun running the built dist
 	// use embedded modules. Source TypeScript (bun source mode included) reuses host
@@ -614,7 +624,11 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
 	const resolutionOptions = usesEmbeddedModules
 		? { virtualModules: await getVirtualModules(), tryNative: false }
 		: isTypeScriptSourceRuntime
-			? { virtualModules: await getVirtualModules(), tsconfigPaths: true }
+			? {
+					virtualModules: await getVirtualModules(),
+					tsconfigPaths: true,
+					...(isBunRuntime ? { tryNative: false } : {}),
+				}
 			: { alias: getAliases() };
 	const jiti = createJitiImpl(import.meta.url, {
 		moduleCache: false,
@@ -622,7 +636,7 @@ async function loadExtensionModule(extensionPath: string, cacheToken?: Extension
 		...resolutionOptions,
 	});
 
-	const module = await jiti.import(canonicalizePath(extensionPath), { default: true });
+	const module = await jiti.import(canonicalPath, { default: true });
 	const factory = module as ExtensionFactory;
 	if (typeof factory !== "function") {
 		return undefined;
@@ -731,6 +745,8 @@ async function loadExtensionsInternal(
 	const resolvedCwd = cacheToken?.cwd ?? resolvePath(cwd);
 	const resolvedEventBus = eventBus ?? createEventBus();
 	const resolvedRuntime = runtime ?? createExtensionRuntime();
+
+	await warmBunNativeExtensionModules(paths, resolvedCwd, getVirtualModules);
 
 	for (const extPath of paths) {
 		const { extension, error } = await loadExtension(
