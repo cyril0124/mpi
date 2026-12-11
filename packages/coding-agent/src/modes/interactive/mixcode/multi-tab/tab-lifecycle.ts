@@ -245,9 +245,11 @@ export async function deleteOneTab(manager: TabManager, tab: AgentTab): Promise<
 	return deleteOutcome(await manager.deleteTab(tab.id));
 }
 
+export type DeleteTabsOptions = { scope: "all" } | { scope: "one"; target?: AgentTab };
+
 /**
- * Execute a session-file deletion. `all` deletes every tab's file, keeping one
- * tab on a fresh session.
+ * Execute a session-file deletion. `scope: "all"` deletes every tab's file, keeping one
+ * tab on a fresh session; `scope: "one"` deletes the specified tab (or the active tab).
  *
  * The entire multi-step operation is wrapped in one SharedTabLayout transaction so
  * a single reconciled snapshot is published after all files are gone and the manager
@@ -257,21 +259,31 @@ export async function handleDeleteTabs(
 	host: TabLifecycleHost & {
 		runtimeHost: { newSession(options?: unknown): Promise<{ cancelled: boolean }> };
 	},
-	options: { all: boolean },
+	options: DeleteTabsOptions,
 ): Promise<void> {
 	const { tabManager } = host;
 	if (!tabManager) {
 		host.showWarning("Multi-tab is unavailable in this session.");
 		return;
 	}
-	const targets = options.all ? [...tabManager.list()] : [tabManager.getActive()];
+	const targetTab =
+		options.scope === "one"
+			? options.target
+				? tabManager.get(options.target.id)
+				: tabManager.getActive()
+			: undefined;
+	if (options.scope === "one" && !targetTab) {
+		host.showError(`Unknown tab: ${options.target?.title ?? ""}`);
+		return;
+	}
+	const targets = options.scope === "all" ? [...tabManager.list()] : [targetTab!];
 	const blocked = targets
 		.map((tab) => tabDeletionReason(tab))
 		.filter((reason): reason is string => reason !== undefined);
 	if (blocked.length > 0) {
 		const phrase = tabDeletionPhrase(targets[0]!);
 		host.showError(
-			options.all
+			options.scope === "all"
 				? `Cannot delete all sessions while ${blocked.join(", ")}`
 				: `Cannot delete a session while ${phrase ?? "a turn is in progress"}`,
 		);
@@ -296,7 +308,7 @@ export async function handleDeleteTabs(
 	};
 
 	const runDelete = async () => {
-		if (options.all || tabManager.size <= 1) {
+		if (options.scope === "all" || tabManager.size <= 1) {
 			// Keep one tab; delete its file after giving the runtime a fresh session.
 			const keep = tabManager.getActive();
 			for (const tab of [...tabManager.list()]) {
@@ -316,10 +328,13 @@ export async function handleDeleteTabs(
 			if (keepPath) record(deleteOutcome(await deleteSessionFile(keepPath, { title: keep.title })));
 			await host.enqueueTabSwitch(() => host.switchActiveTab(tabManager.getActive()));
 		} else {
-			const closingId = tabManager.getActive().id;
-			record(await deleteOneTab(tabManager, tabManager.getActive()));
-			await host.enqueueTabSwitch(() => host.switchActiveTab(tabManager.getActive()));
-			host.disposeTabUi(closingId);
+			const closing = targetTab!;
+			const wasActive = closing.id === tabManager.getActive().id;
+			record(await deleteOneTab(tabManager, closing));
+			if (wasActive) {
+				await host.enqueueTabSwitch(() => host.switchActiveTab(tabManager.getActive()));
+			}
+			host.disposeTabUi(closing.id);
 		}
 	};
 

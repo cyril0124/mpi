@@ -79,9 +79,26 @@ describe("builtin argument completions", () => {
 		expect(await values("/tab fix")).toEqual(["Fix tab"]);
 	});
 
-	it("completes the confirmation argument of the session commands", async () => {
+	it("completes the confirmation argument of /close-session", async () => {
 		expect(await valueSet("/close-session ")).toEqual(["y", "yes"]);
-		expect(await valueSet("/delete-session y")).toEqual(["y", "yes"]);
+	});
+
+	it("completes /delete-session with open tabs and skip-confirmation flags", async () => {
+		expect(await values("/delete-session ")).toEqual(["Agent-01", "Fix tab", "--yes", "yes", "y"]);
+		expect(await complete("/delete-session fix")).toMatchObject({
+			items: [{ value: "Fix tab", label: "2. Fix tab", description: "running" }],
+		});
+		expect(await values("/delete-session 2")).toEqual(["Fix tab"]);
+		expect(await values("/delete-session --yes ")).toEqual(["--yes Agent-01", "--yes Fix tab"]);
+		expect(await complete("/delete-session -y fix")).toMatchObject({
+			items: [{ value: "-y Fix tab", label: "2. Fix tab", description: "running" }],
+		});
+		expect(await valueSet("/delete-session y")).toEqual(["--yes", "y", "yes"]);
+	});
+
+	it("keeps /delete-session confirmation completions when multi-tab is unavailable", async () => {
+		expect(await values("/delete-session ", makeSource([]))).toEqual(["--yes", "yes", "y"]);
+		expect(await values("/delete-session --yes ", makeSource([]))).toBeNull();
 	});
 
 	it("leaves commands without candidates alone", async () => {

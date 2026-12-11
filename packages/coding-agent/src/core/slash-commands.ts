@@ -47,7 +47,11 @@ export const BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 	{ name: "workdir", description: "Change the active tab's working directory", argumentHint: "[path]" },
 	{ name: "close-session", description: "Close the current agent tab", argumentHint: "[yes]" },
 	{ name: "close-all-sessions", description: "Close every agent tab except the current one" },
-	{ name: "delete-session", description: "Delete the current tab's session file", argumentHint: "[yes]" },
+	{
+		name: "delete-session",
+		description: "Delete the current or named tab's session file",
+		argumentHint: "[--yes] [index|title]",
+	},
 	{ name: "delete-all-sessions", description: "Delete every tab's session file" },
 	{ name: "rename", description: "Rename the current agent tab", argumentHint: "<title>" },
 	{ name: "tabs", description: "List open agent tabs" },

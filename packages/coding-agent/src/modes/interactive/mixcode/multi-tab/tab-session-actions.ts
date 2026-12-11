@@ -10,7 +10,12 @@ import type { AgentSession } from "../../../../core/agent-session.ts";
 import type { SharedTabLayout } from "../../../../core/mixcode/multi-tab/shared-tab-layout.ts";
 import { canPersistTabLayout } from "../../../../core/mixcode/multi-tab/tab-layout-file.ts";
 import type { AgentTab } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
-import { type TabManager, tabDeletionReason } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
+import {
+	type TabManager,
+	tabDeletionPhrase,
+	tabDeletionReason,
+	tabSessionFile,
+} from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { isInTrash } from "../../../../core/mixcode/session-trash.ts";
 import type { SaveLayoutBeforeCloseChoice } from "../../components/mixcode/multi-tab/tab-layout-name-prompt.ts";
 import { handleCloseTab, handleDeleteTabs } from "./tab-lifecycle.ts";
@@ -72,26 +77,106 @@ export async function handleCloseSession(host: SessionActionHost, args: string):
 	await handleCloseTab(host);
 }
 
-/** `/delete-session [yes]` closes the active tab and deletes its session file. */
+export type DeleteSessionArgs =
+	| { kind: "delete"; confirm: boolean; target?: string }
+	| { kind: "error"; message: string };
+
+const DELETE_SESSION_USAGE = "Usage: /delete-session [--yes|-y] [index|title]";
+const DELETE_SESSION_SKIP_FLAG = /^(--yes|-y)(?:\s+(.*))?$/iu;
+
+/**
+ * Parse `/delete-session [--yes|-y] [index|title]` (and legacy `/delete-session yes|y`).
+ * Bare `yes`/`y` and `--yes`/`-y` skip confirmation on the active tab; `--yes <target>`
+ * or `-y <target>` skips confirmation on the named tab.
+ */
+export function parseDeleteSessionArgs(args: string): DeleteSessionArgs {
+	const trimmed = args.trim();
+	if (trimmed === "") return { kind: "delete", confirm: true };
+	const lower = trimmed.toLowerCase();
+	if (lower === "yes" || lower === "y") return { kind: "delete", confirm: false };
+
+	const flagMatch = DELETE_SESSION_SKIP_FLAG.exec(trimmed);
+	if (flagMatch) {
+		const target = flagMatch[2]?.trim();
+		return target ? { kind: "delete", confirm: false, target } : { kind: "delete", confirm: false };
+	}
+
+	if (trimmed.startsWith("--")) {
+		return { kind: "error", message: DELETE_SESSION_USAGE };
+	}
+	return { kind: "delete", confirm: true, target: trimmed };
+}
+
+type TabLookupResult = { kind: "found"; tab: AgentTab } | { kind: "error"; message: string };
+
+/** Resolve an open tab by 1-based index or exact title, matching `/tab <index|title>`. */
+function resolveOpenTabTarget(tabManager: TabManager, target: string): TabLookupResult {
+	const index = Number.parseInt(target, 10);
+	if (!Number.isNaN(index) && String(index) === target) {
+		const tab = tabManager.list()[index - 1];
+		if (!tab) return { kind: "error", message: `No tab at index ${index}` };
+		return { kind: "found", tab };
+	}
+	const tab = tabManager.list().find((item) => item.title === target);
+	if (!tab) return { kind: "error", message: `Unknown tab: ${target}` };
+	return { kind: "found", tab };
+}
+
+/** `/delete-session [--yes|-y] [index|title]` closes a tab and deletes its session file. */
 export async function handleDeleteSession(host: SessionActionHost, args: string): Promise<void> {
-	const mode = parseSessionActionArgs(args, "delete-session", (msg) => host.showError(msg));
-	if (mode === "none") return;
-	const filePath = host.session.sessionFile;
-	if (!filePath) {
-		host.showError("This session has not been saved yet; nothing to delete.");
+	const parsed = parseDeleteSessionArgs(args);
+	if (parsed.kind === "error") {
+		host.showError(parsed.message);
 		return;
 	}
-	if (mode === "confirm") {
+
+	let targetTab: AgentTab | undefined;
+	if (parsed.target !== undefined) {
+		if (!host.tabManager) {
+			host.showWarning("Multi-tab is unavailable in this session.");
+			return;
+		}
+		const resolved = resolveOpenTabTarget(host.tabManager, parsed.target);
+		if (resolved.kind === "error") {
+			host.showError(resolved.message);
+			return;
+		}
+		targetTab = resolved.tab;
+	} else {
+		targetTab = host.tabManager?.getActive();
+	}
+
+	if (targetTab) {
+		const busyPhrase = tabDeletionPhrase(targetTab);
+		if (busyPhrase) {
+			host.showError(`Cannot delete a session while ${busyPhrase}`);
+			return;
+		}
+	}
+
+	const filePath = targetTab ? tabSessionFile(targetTab) : host.session.sessionFile;
+	if (!filePath) {
+		host.showError(
+			parsed.target !== undefined && targetTab
+				? `Session "${targetTab.title}" has not been saved yet; nothing to delete.`
+				: "This session has not been saved yet; nothing to delete.",
+		);
+		return;
+	}
+
+	if (parsed.confirm) {
+		const label = targetTab ? `session "${targetTab.title}"` : "the session file";
 		// A session file can already sit in the trash (an unindexed file opens in
 		// place), and deleting that one is permanent rather than recoverable.
 		const message = isInTrash(filePath)
-			? `Remove this session from the trash for good?\n${filePath}\nThis cannot be undone.`
-			: `Delete the session file?\n${filePath}\nIt moves to the trash and can be restored with /resume-trash; if that move fails it is deleted for good.`;
+			? `Remove ${label} from the trash for good?\n${filePath}\nThis cannot be undone.`
+			: `Delete ${label}?\n${filePath}\nIt moves to the trash and can be restored with /resume-trash; if that move fails it is deleted for good.`;
 		const confirmed = await host.showExtensionConfirm("Delete session", message);
 		if (!confirmed) return;
 	}
+
 	try {
-		await handleDeleteTabs(host, { all: false });
+		await handleDeleteTabs(host, { scope: "one", target: targetTab });
 	} catch (error) {
 		host.showError(error instanceof Error ? error.message : String(error));
 	}
@@ -160,7 +245,7 @@ export async function handleDeleteAllSessions(host: SessionActionHost): Promise<
 	}
 	if (!(await host.showDeleteAllSessionsConfirm(tabManager.size))) return;
 	try {
-		await handleDeleteTabs(host, { all: true });
+		await handleDeleteTabs(host, { scope: "all" });
 	} catch (error) {
 		host.showError(error instanceof Error ? error.message : String(error));
 	}

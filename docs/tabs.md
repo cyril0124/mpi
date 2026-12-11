@@ -33,7 +33,7 @@ start-up instructions do not name the toggle, and `/hotkeys` reports it with a n
 | `/clone` | Copy the active branch into a new tab titled `<current title>-cloned`, and focus the new tab. The source tab keeps its session file and stays open, so the two tabs continue from the same conversation independently. |
 | `/close-session [yes]` | Close the current tab, keeping its session file. `yes` skips the confirmation. |
 | `/close-all-sessions` | Close every tab except the current one. Confirmation needs the word `CLOSE` typed in full, then offers to save the current tabs layout to a `.pi/<name>.tabs.json` file before closing; session files are kept. |
-| `/delete-session [yes]` | Close the current tab and move its session file to the trash, where `/resume-trash` can restore it. `yes` skips the confirmation. |
+| `/delete-session [--yes\|-y] [index\|title]` | Close the current or named open tab (by 1-based index or exact title) and move its session file to the trash, where `/resume-trash` can restore it. `--yes` / `-y` skips confirmation (legacy `/delete-session yes` still skips confirmation on the current tab). |
 | `/delete-all-sessions` | Move every tab's session file to the trash and start fresh. Confirmation needs the word `DELETE` typed in full; a tab that is busy is refused before the panel opens. |
 | `/resume` | Open the session selector; the picked session opens in a tab of its own, or focuses the tab that already holds it. |
 | `/resume-trash` | Open the session selector over the trash: restore a deleted session to its original path and open it in a tab of its own, or remove it for good. |

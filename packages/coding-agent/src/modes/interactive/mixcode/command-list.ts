@@ -86,7 +86,64 @@ function attachValueCompletions(commands: SlashCommand[], names: readonly string
 	}
 }
 
-/** `/widgets` actions, in the order the bare argument list offers them. */
+const DELETE_SESSION_SKIP_FLAG_WITH_TARGET = /^(--yes|-y)\s+(.*)$/iu;
+const DELETE_SESSION_CONFIRM_OPTIONS: readonly AutocompleteItem[] = [
+	{ value: "--yes", label: "--yes", description: "Skip confirmation" },
+	{ value: "yes", label: "yes", description: "Skip confirmation for active tab" },
+	{ value: "y", label: "y", description: "Skip confirmation for active tab" },
+];
+
+/**
+ * `/delete-session` arguments: an optional `--yes`/`-y` skip flag followed by an open tab,
+ * or a bare `yes`/`y` to skip confirmation on the active tab.
+ */
+function deleteSessionArgumentCompletions(
+	tabs: readonly TabArgumentOption[],
+	prefix: string,
+): AutocompleteItem[] | null {
+	const normalized = prefix.trimStart();
+	const flagMatch = DELETE_SESSION_SKIP_FLAG_WITH_TARGET.exec(normalized);
+	if (flagMatch) {
+		const flag = flagMatch[1]!.toLowerCase();
+		const targetPrefix = flagMatch[2] ?? "";
+		return createFuzzyAutocompleteItems(
+			[...tabs],
+			targetPrefix,
+			(tab) => `${tab.index} ${tab.title}`,
+			(tab) => ({
+				value: `${flag} ${tab.title}`,
+				label: `${tab.index}. ${tab.title}`,
+				...(tab.description && { description: tab.description }),
+			}),
+		);
+	}
+
+	const candidates: Array<{ searchText: string; item: AutocompleteItem }> = [
+		...tabs.map((tab) => ({
+			searchText: `${tab.index} ${tab.title}`,
+			item: {
+				value: tab.title,
+				label: `${tab.index}. ${tab.title}`,
+				...(tab.description && { description: tab.description }),
+			},
+		})),
+		...DELETE_SESSION_CONFIRM_OPTIONS.map((item) => ({
+			searchText: item.value,
+			item,
+		})),
+	];
+
+	return createFuzzyAutocompleteItems(
+		candidates,
+		normalized,
+		(candidate) => candidate.searchText,
+		(candidate) => candidate.item,
+	);
+}
+
+/**
+ * `/widgets` actions, in the order the bare argument list offers them.
+ */
 const WIDGET_ACTIONS = ["expand", "collapse", "toggle"] as const;
 
 /** The action names as a regex alternation, so both matchers stay in sync with the list. */
@@ -222,7 +279,13 @@ export function collectSlashCommands(source: CommandSource): SlashCommand[] {
 	}
 
 	attachValueCompletions(slashCommands, ["color"], () => [...TAB_COLOR_NAMES, "clear"]);
-	attachValueCompletions(slashCommands, ["close-session", "delete-session"], () => ["yes", "y"]);
+	attachValueCompletions(slashCommands, ["close-session"], () => ["yes", "y"]);
+
+	const deleteSessionCommand = slashCommands.find((command) => command.name === "delete-session");
+	if (deleteSessionCommand) {
+		deleteSessionCommand.getArgumentCompletions = (prefix: string): AutocompleteItem[] | null =>
+			deleteSessionArgumentCompletions(source.tabArguments(), prefix);
+	}
 
 	// `/follow-up`: offer the batch flag while the argument is still an
 	// incomplete flag token; any other text already names its message.
