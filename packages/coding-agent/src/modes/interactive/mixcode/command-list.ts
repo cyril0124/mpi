@@ -10,6 +10,7 @@ import { type AutocompleteItem, fuzzyFilter, type SlashCommand } from "@earendil
 import type { AgentSession } from "../../../core/agent-session.ts";
 import { FOLLOW_UP_BATCH_FLAG } from "../../../core/mixcode/follow-up/runtime-follow-up-queue.ts";
 import { HOME_LAUNCHER_SLASH_COMMANDS } from "../../../core/mixcode/home/home-state.ts";
+import type { SavedTabLayoutSummary } from "../../../core/mixcode/multi-tab/tab-layout-file.ts";
 import { TAB_COLOR_NAMES } from "../../../core/mixcode/multi-tab/types.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../../core/slash-commands.ts";
 import type { SourceInfo } from "../../../core/source-info.ts";
@@ -29,6 +30,8 @@ export type CommandSource = {
 	tabArguments(): TabArgumentOption[];
 	/** Widget keys of the active tab, offered as `/widgets` argument completions. */
 	widgetKeys(): string[];
+	/** Saved tab layout files in `<workdir>/.pi/`, offered as `/load-tabs` argument completions. */
+	savedTabLayouts?(): SavedTabLayoutSummary[];
 	/** When true, restrict commands to the MixCode Home launch allowlist. */
 	homeLauncher?: boolean;
 };
@@ -254,6 +257,21 @@ export function collectSlashCommands(source: CommandSource): SlashCommand[] {
 					value: tab.title,
 					label: `${tab.index}. ${tab.title}`,
 					...(tab.description && { description: tab.description }),
+				}),
+			);
+	}
+
+	const loadTabsCommand = slashCommands.find((command) => command.name === "load-tabs");
+	if (loadTabsCommand) {
+		loadTabsCommand.getArgumentCompletions = (prefix: string): AutocompleteItem[] | null =>
+			createFuzzyAutocompleteItems(
+				source.savedTabLayouts?.() ?? [],
+				prefix,
+				(layout) => layout.name,
+				(layout) => ({
+					value: layout.name,
+					label: layout.name,
+					description: `${layout.tabCount} ${layout.tabCount === 1 ? "tab" : "tabs"}`,
 				}),
 			);
 	}

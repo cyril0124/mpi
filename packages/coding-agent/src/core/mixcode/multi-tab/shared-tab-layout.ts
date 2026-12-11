@@ -1,5 +1,3 @@
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import { getDefaultSessionDir } from "../../session-manager.ts";
 import {
 	forgetOpenTabs,
@@ -12,6 +10,7 @@ import {
 	writeOpenTabs,
 } from "./mixcode-state.ts";
 import { type PeerTabSync, startPeerTabSync } from "./peer-tab-sync.ts";
+import { ensureTabSessionPersisted } from "./tab-layout-file.ts";
 import { type AgentTab, type TabManager, tabBusyPhrase, tabSessionId, tabWorkdir } from "./tab-manager.ts";
 
 interface TabSnapshot {
@@ -285,7 +284,7 @@ export class SharedTabLayout {
 
 		for (const tab of next) {
 			if (added.includes(tab) || replace || rebound.some((entry) => entry.tab === tab)) {
-				this.persistEmptySession(tab.tab);
+				ensureTabSessionPersisted(tab.tab);
 			}
 		}
 		if (replace) {
@@ -342,24 +341,5 @@ export class SharedTabLayout {
 			saveTabMeta(this.options.workdir, patches);
 		}
 		this.remember();
-	}
-
-	/** Make an empty persisted session resumable before peers see its id. */
-	private persistEmptySession(tab: AgentTab): void {
-		if (!tab.runtime) return;
-		const sessionManager = tab.runtime.session.sessionManager;
-		const file = sessionManager.getSessionFile();
-		if (!file || existsSync(file)) return;
-		const header = sessionManager.getHeader();
-		if (!header) throw new Error(`Session has no header: ${sessionManager.getSessionId()}`);
-		mkdirSync(dirname(file), { recursive: true });
-		writeFileSync(
-			file,
-			`${[header, ...sessionManager.getEntries()].map((entry) => JSON.stringify(entry)).join("\n")}\n`,
-			{ flag: "wx" },
-		);
-		// Mark the manager's file as flushed so its next message appends instead of
-		// trying to create the already-published file again with an exclusive write.
-		sessionManager.setSessionFile(file);
 	}
 }

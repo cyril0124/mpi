@@ -78,6 +78,10 @@ export {
 } from "../../../core/mixcode/multi-tab/mixcode-state.ts";
 export type { SharedTabLayout } from "../../../core/mixcode/multi-tab/shared-tab-layout.ts";
 export {
+	defaultTabLayoutsDir,
+	listSavedTabLayouts,
+} from "../../../core/mixcode/multi-tab/tab-layout-file.ts";
+export {
 	type AgentTab,
 	isTabLoaded,
 	type MaterializedAgentTab,
@@ -244,6 +248,12 @@ export {
 export { responseModelNoticeText } from "./model-mismatch/notice.ts";
 export { rememberTabPrompt } from "./multi-tab/prompt-history.ts";
 export { TabController } from "./multi-tab/tab-controller.ts";
+export {
+	handleLoadTabs,
+	handleSaveTabs,
+	showSaveLayoutBeforeClosePrompt,
+	type TabLayoutActionHost,
+} from "./multi-tab/tab-layout-actions.ts";
 export {
 	bindRuntimeCallbacks as bindRuntimeCallbacksImpl,
 	handleResumeIntoTab as handleResumeIntoTabImpl,

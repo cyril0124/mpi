@@ -32,7 +32,7 @@ start-up instructions do not name the toggle, and `/hotkeys` reports it with a n
 | `/new-session [--focus\|--no-focus] [title]` | Open a tab with an optional title. Focuses the new tab unless `--no-focus` is given. An invalid argument reports `Usage: /new-session [--focus\|--no-focus] [title]`. |
 | `/clone` | Copy the active branch into a new tab titled `<current title>-cloned`, and focus the new tab. The source tab keeps its session file and stays open, so the two tabs continue from the same conversation independently. |
 | `/close-session [yes]` | Close the current tab, keeping its session file. `yes` skips the confirmation. |
-| `/close-all-sessions` | Close every tab except the current one. Confirmation needs the word `CLOSE` typed in full; the session files are kept. |
+| `/close-all-sessions` | Close every tab except the current one. Confirmation needs the word `CLOSE` typed in full, then offers to save the current tabs layout to a `.pi/<name>.tabs.json` file before closing; session files are kept. |
 | `/delete-session [yes]` | Close the current tab and move its session file to the trash, where `/resume-trash` can restore it. `yes` skips the confirmation. |
 | `/delete-all-sessions` | Move every tab's session file to the trash and start fresh. Confirmation needs the word `DELETE` typed in full; a tab that is busy is refused before the panel opens. |
 | `/resume` | Open the session selector; the picked session opens in a tab of its own, or focuses the tab that already holds it. |
@@ -40,6 +40,8 @@ start-up instructions do not name the toggle, and `/hotkeys` reports it with a n
 | `/rename <title>` | Rename the current tab and its session. |
 | `/tabs` | List the open tabs. |
 | `/tab <index\|title>` | Focus an open tab. |
+| `/save-tabs [path]` | Save the current tab layout (order, active tab, workdirs, titles, colors) to a `.tabs.json` file. Without an argument, prompts for a filename and saves to `<workdir>/.pi/<name>.tabs.json`. |
+| `/load-tabs [path\|name]` | Restore a saved tab layout from a `.tabs.json` file (or explicit path), reusing open sessions, deferring non-active tabs, and closing extra idle tabs without deleting their session files. Without an argument, opens a centered layout picker rooted at `<workdir>/.pi/`. |
 | `/move-tab-left`, `/move-tab-right` | Move the active agent tab one position in the given direction and save the new order. Focus stays on the moved tab. At either end, the order stays the same. |
 | `/move-tab-head`, `/move-tab-tail` | Move the active tab just after MixCode Home or to the far right, respectively. The new order is saved. Focus stays on the moved tab, and the other tabs keep their relative order. |
 | `/jump` | Open the Tab Jump switcher. An argument reports `Usage: /jump`. |

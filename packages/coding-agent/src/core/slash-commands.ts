@@ -52,6 +52,8 @@ export const BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 	{ name: "rename", description: "Rename the current agent tab", argumentHint: "<title>" },
 	{ name: "tabs", description: "List open agent tabs" },
 	{ name: "tab", description: "Focus an agent tab", argumentHint: "<index|title>" },
+	{ name: "save-tabs", description: "Save the current tab layout to a file", argumentHint: "[path]" },
+	{ name: "load-tabs", description: "Restore a saved tab layout from a file", argumentHint: "[path|name]" },
 	{ name: "move-tab-left", description: "Move the active agent tab one position left" },
 	{ name: "move-tab-right", description: "Move the active agent tab one position right" },
 	{ name: "move-tab-head", description: "Move the active agent tab to the first position" },

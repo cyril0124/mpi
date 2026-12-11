@@ -230,6 +230,7 @@ import {
 	DEFAULT_INLINE_WIDGETS,
 	DEFAULT_SHOW_RESPONSE_MODEL_NOTICES,
 	DockWidgetBudget,
+	defaultTabLayoutsDir,
 	discardFollowUps,
 	type ExtensionTerminalInputSubscription,
 	ExtensionUiController,
@@ -253,7 +254,9 @@ import {
 	type HomeSurface,
 	HomeView,
 	type HomeViewModel,
+	handleLoadTabs,
 	handleResumeIntoTabImpl,
+	handleSaveTabs,
 	handleVimEnterArmKey,
 	handleVimKey,
 	hasPointerCueAt,
@@ -275,6 +278,7 @@ import {
 	isUserMessageBlock,
 	isWorkingStatus,
 	type LoadRestoredTabsOptions,
+	listSavedTabLayouts,
 	listTrash,
 	loadMixCodeSettings,
 	type MetaAction,
@@ -318,6 +322,7 @@ import {
 	type SessionActionHost,
 	type SharedTabLayout,
 	SINGLE_SESSION_TAB_ID,
+	showSaveLayoutBeforeClosePrompt,
 	splitCompactArguments,
 	submitFollowUps,
 	switchTabSessionImpl,
@@ -331,6 +336,7 @@ import {
 	TabExtensionLoader,
 	type TabExtensionUi,
 	type TabInteraction,
+	type TabLayoutActionHost,
 	type TabLifecycleHost,
 	type TabLoadingPhase,
 	type TabManager,
@@ -7884,6 +7890,8 @@ export class InteractiveMode {
 				reset: () => mode.handleResetCommand(),
 				resumeTrash: () => mode.showTrashSelector(),
 				loadExtension: (args) => mode.handleLoadExtensionCommand(args),
+				saveTabs: (args) => mode.handleSaveTabsCommand(args),
+				loadTabs: (args) => mode.handleLoadTabsCommand(args),
 				error: (message) => mode.showError(message),
 				warning: (message) => mode.showWarning(message),
 				status: (message) => mode.showStatus(message),
@@ -8171,6 +8179,7 @@ export class InteractiveMode {
 			loginProviders: () => mode.getLoginProviderOptions(),
 			tabArguments: () => mode.getTabArgumentOptions(),
 			widgetKeys: () => mode.getWidgetKeys(),
+			savedTabLayouts: () => listSavedTabLayouts(defaultTabLayoutsDir(mode.tabsWorkdir)),
 			homeLauncher: isHomeLauncherActive(mode.homeSelection),
 		};
 	}
@@ -8343,6 +8352,33 @@ export class InteractiveMode {
 			showExtensionConfirm: (title, msg) => this.showExtensionConfirm(title, msg, undefined, this.activeTabIdForUi),
 			showDeleteAllSessionsConfirm: (totalTabs) => this.showDeleteAllSessionsConfirm(totalTabs),
 			showCloseAllSessionsConfirm: (otherTabs) => this.showCloseAllSessionsConfirm(otherTabs),
+			promptSaveLayoutBeforeClose: (tabCount) =>
+				showSaveLayoutBeforeClosePrompt(this.tabLayoutActionHost(), tabCount),
+			saveTabsLayout: () => handleSaveTabs(this.tabLayoutActionHost(), ""),
+		};
+	}
+
+	private tabLayoutActionHost(): TabLayoutActionHost {
+		return {
+			tabManager: this.tabManager,
+			sharedTabLayout: this.sharedTabLayout,
+			tabsWorkdir: this.tabsWorkdir,
+			sessionDir: this.session.sessionManager.getSessionDir(),
+			homeSelection: this.homeSelection,
+			ui: this.ui,
+			quitConfirmWidth: QUIT_CONFIRM_WIDTH,
+			saveComposerDraft: () => this.saveComposerDraft(),
+			leaveHome: () => this.leaveHome(),
+			enqueueTabSwitch: (run) => this.enqueueTabSwitch(run),
+			switchActiveTab: (tab, homeBehind) => this.switchActiveTab(tab, homeBehind),
+			bindTabExtensions: (tab) => this.bindTabExtensions(tab),
+			disposeTabUi: (id) => this.disposeTabUi(id),
+			projectTrustContext: (cwd) => this.createProjectTrustContext(cwd),
+			homeRoster: () => this.homeRoster(),
+			setExtensionDialogBlock: (status, promise) => this.setExtensionDialogBlock(status, promise),
+			showError: (msg) => this.showError(msg),
+			showWarning: (msg) => this.showWarning(msg),
+			showStatus: (msg) => this.showStatus(msg),
 		};
 	}
 
@@ -9172,6 +9208,14 @@ export class InteractiveMode {
 
 	private async handleCloseAllSessions(): Promise<void> {
 		await this.tabs.closeAllSessions(this.sessionActionHost());
+	}
+
+	private async handleSaveTabsCommand(args: string): Promise<void> {
+		await handleSaveTabs(this.tabLayoutActionHost(), args);
+	}
+
+	private async handleLoadTabsCommand(args: string): Promise<void> {
+		await handleLoadTabs(this.tabLayoutActionHost(), args);
 	}
 
 	private async handleDeleteAllSessions(): Promise<void> {

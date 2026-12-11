@@ -22,6 +22,7 @@ function makeSource(
 	tabs: TabArgumentOption[] = TABS,
 	widgets: string[] = [],
 	models: Array<{ id: string; provider: string; name?: string; label?: string; rank?: number }> = [],
+	savedLayouts: Array<{ name: string; path: string; tabCount: number; savedAt: string }> = [],
 ): CommandSource {
 	const session = {
 		scopedModels: [],
@@ -41,6 +42,7 @@ function makeSource(
 		loginProviders: () => [],
 		tabArguments: () => tabs,
 		widgetKeys: () => widgets,
+		savedTabLayouts: () => savedLayouts,
 	};
 }
 
@@ -89,6 +91,31 @@ describe("builtin argument completions", () => {
 
 	it("drops tab completions when multi-tab is unavailable", async () => {
 		expect(await values("/tab ", makeSource([]))).toBeNull();
+	});
+
+	it("completes /load-tabs with saved layout files in .pi/", async () => {
+		const source = makeSource(
+			TABS,
+			[],
+			[],
+			[
+				{
+					name: "dev.tabs.json",
+					path: "/repo/.pi/dev.tabs.json",
+					tabCount: 3,
+					savedAt: "2026-12-11T06:00:00.000Z",
+				},
+				{
+					name: "debug.tabs.json",
+					path: "/repo/.pi/debug.tabs.json",
+					tabCount: 1,
+					savedAt: "2026-12-10T06:00:00.000Z",
+				},
+			],
+		);
+		expect(await values("/load-tabs ", source)).toEqual(["dev.tabs.json", "debug.tabs.json"]);
+		expect(await values("/load-tabs dev", source)).toEqual(["dev.tabs.json"]);
+		expect(await values("/load-tabs ", makeSource())).toBeNull();
 	});
 
 	it("ranks and labels /model and /compact completions using model rank and label", async () => {

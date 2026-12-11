@@ -138,9 +138,9 @@ Agents does not show a bottom composer; pressing `enter` or `right` attaches to 
   pre-launch workdir. Pressing `enter` with a prompt spawns a new agent tab with that config and
   attaches to it (reusing a lone untouched startup tab when its workdir matches). Only allowlisted
   built-in slash commands run on Home (`/workdir`, `/model`, `/thinking`, `/scoped-models`,
-  `/resume`, `/resume-trash`, `/new-session`, `/batch`, `/jump`, `/tab`, `/settings`, `/login`,
-  `/logout`, `/editor`, `/console-history`, `/palette`, `/quit`); other slash commands and `!shell`
-  are rejected with a warning toast.
+  `/resume`, `/resume-trash`, `/new-session`, `/batch`, `/jump`, `/tab`, `/save-tabs`,
+  `/load-tabs`, `/settings`, `/login`, `/logout`, `/editor`, `/console-history`, `/palette`,
+  `/quit`); other slash commands and `!shell` are rejected with a warning toast.
 
 `MPI_DISPLAY_WORKDIR` replaces the workdir shown in the masthead and on each card, and
 `MPI_DISPLAY_MODEL` / `MPI_DISPLAY_THINKING` replace the model and thinking labels, so a recording

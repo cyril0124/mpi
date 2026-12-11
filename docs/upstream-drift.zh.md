@@ -118,8 +118,8 @@
 以下每一个都是潜在冲突点，因此改动要压缩到"调用 `mixcode/` 代码的接线"这一层：
 
 - `packages/coding-agent/src/modes/interactive/interactive-mode.ts`：fork 自有 `TabController`、
-  `ExtensionUiController`、`ForkCommands`、`TurnController`、`TabUiHandover` 与
-  `TabExtensionLoader` 的接线。
+  `ExtensionUiController`、`ForkCommands`、`TurnController`、`TabUiHandover`、
+  `TabExtensionLoader` 以及标签页布局保存/恢复（`/save-tabs`、`/load-tabs` 与 `/close-all-sessions` 关闭前保存询问）的接线。
   命令识别与被命令挤走的草稿归属 `ForkCommands`；撤回用的 run markers 与失败/settle
   反应位于 `TurnController`，在明确的事件位置调用。`TabUiHandover` 持有对话区缓存与预热、
   串行切换、绑定去重及延迟资源挂载。`TabExtensionLoader` 持有标签页级临时扩展加载、回合
@@ -138,7 +138,7 @@
 - `packages/coding-agent/src/modes/interactive/components/custom-editor.ts`
 - `packages/coding-agent/src/modes/interactive/components/extension-selector.ts`：`keyShortcuts` 选项，以及扩展选择器上的 `y`/`n` 快捷键分支
 - `packages/coding-agent/src/core/keybindings.ts`
-- `packages/coding-agent/src/core/slash-commands.ts`
+- `packages/coding-agent/src/core/slash-commands.ts`：fork 新增命令（含 `/save-tabs` 与 `/load-tabs`）
 - `packages/coding-agent/src/core/agent-session-services.ts`：支持注入可选的 `createResourceLoader` 工厂（供 `CachedResourceLoader` 复用只读资源扫描快照）及 `skipModelRuntimeRefresh` 选项（共享 `ModelRuntime` 且无扩展注册新 provider 时跳过重复离线 `refresh()`）
 - `packages/coding-agent/src/core/resource-loader.ts`：在 `ResourceLoader` / `DefaultResourceLoader`
   增加 `addExtensionPaths` 与 `removeExtensionPaths`，供标签页级临时本地扩展重载及失败回滚使用，

@@ -102,7 +102,7 @@ Home 与 Agents 都不画坞区页脚：每个 agent 各自的上下文用量、
 
 Home 的输入框是临时的：进入 Home 会清空它，其中的文本也不会变成标签页草稿。Agents 不显示底部输入框，按 `enter` 或 `right` 直接附着到所选标签页。
 
-- **在 Home**：空输入框提示 `Ask MixCode to build, fix, or explain...  @ files  / commands`，边框使用启动前 thinking 等级的颜色。点击工作目录、模型或 thinking 项（或执行 `/workdir`、`/model`、`/thinking`、`app.thinking.cycle`）只修改启动前配置，不改动后台标签页；`@` 文件补全也以该启动前工作目录为准。按 `enter` 发送提示词会按这套配置创建新 agent 标签页并附着过去（如果当前只有一个未动过的启动标签页且工作目录一致，则直接复用它）。Home 只允许执行白名单内的内置斜杠命令（`/workdir`、`/model`、`/thinking`、`/scoped-models`、`/resume`、`/resume-trash`、`/new-session`、`/batch`、`/jump`、`/tab`、`/settings`、`/login`、`/logout`、`/editor`、`/console-history`、`/palette`、`/quit`）；其他斜杠命令与 `!shell` 会弹出警告 toast 并拒绝执行。
+- **在 Home**：空输入框提示 `Ask MixCode to build, fix, or explain...  @ files  / commands`，边框使用启动前 thinking 等级的颜色。点击工作目录、模型或 thinking 项（或执行 `/workdir`、`/model`、`/thinking`、`app.thinking.cycle`）只修改启动前配置，不改动后台标签页；`@` 文件补全也以该启动前工作目录为准。按 `enter` 发送提示词会按这套配置创建新 agent 标签页并附着过去（如果当前只有一个未动过的启动标签页且工作目录一致，则直接复用它）。Home 只允许执行白名单内的内置斜杠命令（`/workdir`、`/model`、`/thinking`、`/scoped-models`、`/resume`、`/resume-trash`、`/new-session`、`/batch`、`/jump`、`/tab`、`/save-tabs`、`/load-tabs`、`/settings`、`/login`、`/logout`、`/editor`、`/console-history`、`/palette`、`/quit`）；其他斜杠命令与 `!shell` 会弹出警告 toast 并拒绝执行。
 
 `MPI_DISPLAY_WORKDIR` 会替换 masthead 与每张卡片上的工作目录，`MPI_DISPLAY_MODEL` 与
 `MPI_DISPLAY_THINKING` 替换模型与 thinking 标签，便于录制时隐藏真实路径与提供方；默认均不设置。

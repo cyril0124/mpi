@@ -28,6 +28,8 @@ export const HOME_LAUNCHER_SLASH_COMMANDS: ReadonlySet<string> = new Set([
 	"batch",
 	"jump",
 	"tab",
+	"save-tabs",
+	"load-tabs",
 	"settings",
 	"login",
 	"logout",

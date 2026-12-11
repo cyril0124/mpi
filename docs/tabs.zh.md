@@ -25,7 +25,7 @@
 | `/new-session [--focus\|--no-focus] [title]` | 新建标签页，可选标题。默认聚焦新标签页，`--no-focus` 保持当前标签页聚焦。参数非法时报 `Usage: /new-session [--focus\|--no-focus] [title]`。 |
 | `/clone` | 把当前分支复制成一个新标签页，标题为 `<当前标题>-cloned`，并聚焦新标签页。原标签页保留会话文件并保持打开，之后两个标签页各自改动互不影响。 |
 | `/close-session [yes]` | 关闭当前标签页，保留会话文件。`yes` 跳过确认。 |
-| `/close-all-sessions` | 关闭除当前标签页外的所有标签页。确认需逐字键入 `CLOSE`；会话文件保留。 |
+| `/close-all-sessions` | 关闭除当前标签页外的所有标签页。确认需逐字键入 `CLOSE`，随后询问是否先把当前标签页布局保存到 `.pi/<name>.tabs.json`；会话文件保留。 |
 | `/delete-session [yes]` | 关闭当前标签页并把会话文件移入回收站，可用 `/resume-trash` 还原。`yes` 跳过确认。 |
 | `/delete-all-sessions` | 把所有标签页的会话文件移入回收站并重新开始。确认需逐字键入 `DELETE`；有标签页正忙时在弹面板前直接拒绝。 |
 | `/resume` | 打开会话选择器：选中的会话在它自己的标签页里打开；已在某个标签页里打开的会话则聚焦那个标签页。 |
@@ -33,6 +33,8 @@
 | `/rename <title>` | 重命名当前标签页及其会话。 |
 | `/tabs` | 列出已打开的标签页。 |
 | `/tab <index\|title>` | 聚焦指定标签页。 |
+| `/save-tabs [path]` | 把当前标签页布局（顺序、活跃标签页、工作目录、标题和底色）保存到 `.tabs.json` 文件。不带参数时弹窗输入文件名，默认存到 `<workdir>/.pi/<name>.tabs.json`。 |
+| `/load-tabs [path\|name]` | 从 `.tabs.json` 文件（或显式路径）恢复标签页布局：复用已打开的会话，延迟加载非活跃标签页，关闭多余空闲标签页且保留其会话文件。不带参数时打开居中布局选择弹窗，默认定位到 `<workdir>/.pi/`。 |
 | `/move-tab-left`、`/move-tab-right` | 将当前 agent 标签页向指定方向移动一格并保存新顺序。焦点留在被移动的标签页。到达边界时顺序不变。 |
 | `/move-tab-head`、`/move-tab-tail` | 分别将当前标签页移到 MixCode Home 右侧或标签栏最右端，并保存新顺序。焦点留在被移动的标签页，其他标签页保持相对顺序。 |
 | `/jump` | 打开 Tab Jump 切换浮层。带参数时报 `Usage: /jump`。 |

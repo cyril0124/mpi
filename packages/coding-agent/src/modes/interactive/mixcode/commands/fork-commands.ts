@@ -64,6 +64,8 @@ export interface ForkCommandHost {
 		reset(): Promise<void>;
 		resumeTrash(): void;
 		loadExtension(args: string): Promise<void>;
+		saveTabs(args: string): Promise<void>;
+		loadTabs(args: string): Promise<void>;
 		error(message: string): void;
 		warning(message: string): void;
 		status(message: string): void;
@@ -240,6 +242,16 @@ export class ForkCommands {
 			const arg = text.startsWith("/tab ") ? text.slice("/tab ".length).trim() : "";
 			this.consumeCommandText();
 			return handled(this.handleTabCommand(arg));
+		}
+		if (text === "/save-tabs" || text.startsWith("/save-tabs ")) {
+			const arg = text.startsWith("/save-tabs ") ? text.slice("/save-tabs ".length).trim() : "";
+			this.consumeCommandText();
+			return handled(this.host.actions.saveTabs(arg));
+		}
+		if (text === "/load-tabs" || text.startsWith("/load-tabs ")) {
+			const arg = text.startsWith("/load-tabs ") ? text.slice("/load-tabs ".length).trim() : "";
+			this.consumeCommandText();
+			return handled(this.host.actions.loadTabs(arg));
 		}
 		if (text === "/color" || text.startsWith("/color ")) {
 			const arg = text.startsWith("/color ") ? text.slice("/color ".length).trim() : "";

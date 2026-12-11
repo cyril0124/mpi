@@ -8,9 +8,11 @@
 
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import type { SharedTabLayout } from "../../../../core/mixcode/multi-tab/shared-tab-layout.ts";
+import { canPersistTabLayout } from "../../../../core/mixcode/multi-tab/tab-layout-file.ts";
 import type { AgentTab } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { type TabManager, tabDeletionReason } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { isInTrash } from "../../../../core/mixcode/session-trash.ts";
+import type { SaveLayoutBeforeCloseChoice } from "../../components/mixcode/multi-tab/tab-layout-name-prompt.ts";
 import { handleCloseTab, handleDeleteTabs } from "./tab-lifecycle.ts";
 
 export interface SessionActionHost {
@@ -30,6 +32,10 @@ export interface SessionActionHost {
 	showDeleteAllSessionsConfirm(totalTabs: number): Promise<boolean>;
 	/** Ask for the typed CLOSE confirmation of `/close-all-sessions`. */
 	showCloseAllSessionsConfirm(otherTabs: number): Promise<boolean>;
+	/** Ask whether to save the current tab layout before closing all other tabs. */
+	promptSaveLayoutBeforeClose(tabCount: number): Promise<SaveLayoutBeforeCloseChoice>;
+	/** Prompt for a filename and save the current tab layout; returns true when saved. */
+	saveTabsLayout(): Promise<boolean>;
 	showError(message: string): void;
 	showWarning(message: string): void;
 	showStatus(message: string): void;
@@ -99,6 +105,14 @@ export async function handleCloseAllSessions(host: SessionActionHost): Promise<v
 		return;
 	}
 	if (!(await host.showCloseAllSessionsConfirm(tabManager.size - 1))) return;
+	if (tabManager.size > 1 && canPersistTabLayout(tabManager)) {
+		const choice = await host.promptSaveLayoutBeforeClose(tabManager.size);
+		if (choice === "cancel") return;
+		if (choice === "save") {
+			const saved = await host.saveTabsLayout();
+			if (!saved) return;
+		}
+	}
 	const keep = tabManager.getActive();
 	const blocked: string[] = [];
 

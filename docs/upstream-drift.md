@@ -124,7 +124,8 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
 
 - `packages/coding-agent/src/modes/interactive/interactive-mode.ts`: wiring for the fork-owned
   `TabController`, `ExtensionUiController`, `ForkCommands`, `TurnController`, `TabUiHandover`,
-  and `TabExtensionLoader`.
+  `TabExtensionLoader`, and tab layout save/load actions (`/save-tabs`, `/load-tabs`, and the
+  save-before-close prompt in `/close-all-sessions`).
   Command recognition and displaced draft ownership live in `ForkCommands`; retract markers and
   failure/settle reactions live in `TurnController` at explicit event checkpoints. `TabUiHandover`
   owns transcript caching/warming, serialized switching, bind deduplication and deferred resource
@@ -145,7 +146,7 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
 - `packages/coding-agent/src/modes/interactive/components/custom-editor.ts`
 - `packages/coding-agent/src/modes/interactive/components/extension-selector.ts`: the `keyShortcuts` option and the `y`/`n` shortcut arm on extension selectors
 - `packages/coding-agent/src/core/keybindings.ts`
-- `packages/coding-agent/src/core/slash-commands.ts`
+- `packages/coding-agent/src/core/slash-commands.ts`: fork slash commands including `/save-tabs` and `/load-tabs`
 - `packages/coding-agent/src/core/agent-session-services.ts`: accepts an optional `createResourceLoader` factory (for `CachedResourceLoader`) and `skipModelRuntimeRefresh` to skip redundant offline `modelRuntime.refresh({ allowNetwork: false })` calls on a shared `ModelRuntime` when no extension registered providers
 - `packages/coding-agent/src/core/resource-loader.ts`: `addExtensionPaths` and `removeExtensionPaths`
   on `ResourceLoader` / `DefaultResourceLoader` for temporary per-tab local extension reloads and

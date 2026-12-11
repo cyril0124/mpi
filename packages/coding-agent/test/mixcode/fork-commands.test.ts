@@ -91,6 +91,12 @@ function commandHost() {
 			loadExtension: vi.fn(async (args) => {
 				trace.push(`load-ext:${args}`);
 			}),
+			saveTabs: vi.fn(async (args) => {
+				trace.push(`save-tabs:${args}`);
+			}),
+			loadTabs: vi.fn(async (args) => {
+				trace.push(`load-tabs:${args}`);
+			}),
 			error: (message) => errors.push(message),
 			warning: vi.fn(),
 			status: vi.fn(),
@@ -226,5 +232,17 @@ describe("fork command workflows", () => {
 		await commands.runQueued('/load-extension "./my ext.ts" ./other.ts');
 		expect(trace).toContain('load-ext:"./my ext.ts" ./other.ts');
 		expect(editor.getText()).toBe("draft [paste]");
+	});
+
+	it("dispatches /save-tabs and /load-tabs with optional path arguments", async () => {
+		const { commands, trace } = commandHost();
+		await commands.dispatch("/save-tabs");
+		await commands.dispatch("/save-tabs ./custom/layout.tabs.json");
+		await commands.dispatch("/load-tabs");
+		await commands.dispatch("/load-tabs dev.tabs.json");
+		expect(trace).toContain("save-tabs:");
+		expect(trace).toContain("save-tabs:./custom/layout.tabs.json");
+		expect(trace).toContain("load-tabs:");
+		expect(trace).toContain("load-tabs:dev.tabs.json");
 	});
 });
