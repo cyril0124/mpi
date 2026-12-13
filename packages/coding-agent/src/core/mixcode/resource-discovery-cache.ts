@@ -34,7 +34,7 @@ import {
 } from "../resource-loader.ts";
 import { type PackageSource, type Settings, SettingsManager } from "../settings-manager.ts";
 import { loadSkills, type Skill } from "../skills.ts";
-import { BUILTIN_PATH_PREFIX, createSourceInfo, type SourceInfo } from "../source-info.ts";
+import { BUILTIN_PATH_PREFIX, createSourceInfo, getResourcePathKey, type SourceInfo } from "../source-info.ts";
 import { isProjectSkillsOnlyEnabled } from "./project-skills-only.ts";
 
 type BuiltinExtension = Exclude<InlineExtension, ExtensionFactory>;
@@ -329,14 +329,14 @@ export class CachedResourceLoader implements ResourceLoader {
 
 	addExtensionPaths(paths: readonly string[]): string[] {
 		const added = this.inner.addExtensionPaths(paths);
-		for (const entry of added) this.dynamicExtensionPaths.add(entry);
+		for (const entry of added) this.dynamicExtensionPaths.add(getResourcePathKey(entry));
 		return added;
 	}
 
 	removeExtensionPaths(paths: readonly string[]): void {
 		this.inner.removeExtensionPaths(paths);
 		for (const entry of paths) {
-			this.dynamicExtensionPaths.delete(resolvePath(entry, this.cwd));
+			this.dynamicExtensionPaths.delete(getResourcePathKey(resolvePath(entry, this.cwd)));
 		}
 	}
 

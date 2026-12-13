@@ -1476,13 +1476,15 @@ describe("dynamic per-tab extension loading (mpi ctl load-extension & TabExtensi
 		await loader.reload();
 		expect(loader.getExtensions().extensions.some((ext) => ext.resolvedPath === extPath)).toBe(false);
 
-		const added = loader.addExtensionPaths([extPath, extPath]);
+		const symlinkPath = path.join(tmpDir, "dynamic-ext-link.ts");
+		await fs.symlink(extPath, symlinkPath);
+		const added = loader.addExtensionPaths([extPath, extPath, symlinkPath]);
 		expect(added).toEqual([extPath]);
 		await loader.reload();
 		expect(loader.getExtensions().errors).toEqual([]);
-		expect(loader.getExtensions().extensions.some((ext) => ext.resolvedPath === extPath)).toBe(true);
+		expect(loader.getExtensions().extensions.filter((ext) => ext.resolvedPath === extPath)).toHaveLength(1);
 
-		loader.removeExtensionPaths(added);
+		loader.removeExtensionPaths([symlinkPath]);
 		await loader.reload();
 		expect(loader.getExtensions().extensions.some((ext) => ext.resolvedPath === extPath)).toBe(false);
 		await expect(fs.access(path.join(agentDir, "settings.json"))).rejects.toThrow();

@@ -6,7 +6,7 @@
  *    reusing read-only `ResourceDiscoveryCache` snapshots across tabs.
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
@@ -201,19 +201,30 @@ describe("shared ModelRuntime refresh skip and ResourceDiscoveryCache reuse", ()
 
 		// Per-tab dynamic extensions (`addExtensionPaths`) must not leak into the shared cache for new tabs.
 		const dynamicExt = join(root, "tab-local-ext.ts");
+		const dynamicExtLink = join(root, "tab-local-ext-link.ts");
 		writeFileSync(
 			dynamicExt,
 			'export default function(pi) { pi.registerCommand("tab-only", { handler: async () => {} }); }\n',
 		);
+		symlinkSync(dynamicExt, dynamicExtLink);
 		const loaderWithDynamic = createLoader(workdir);
 		await loaderWithDynamic.reload();
-		loaderWithDynamic.addExtensionPaths([dynamicExt]);
+		expect(loaderWithDynamic.addExtensionPaths([dynamicExt, dynamicExtLink])).toEqual([dynamicExt]);
 		await loaderWithDynamic.reload();
 		expect(loaderWithDynamic.getExtensions().extensions.some((ext) => ext.commands.has("tab-only"))).toBe(true);
 
 		const cleanNextTab = createLoader(workdir);
 		await cleanNextTab.reload();
 		expect(cleanNextTab.getExtensions().extensions.some((ext) => ext.commands.has("tab-only"))).toBe(false);
+
+		// Removing via a symlink alias clears dynamic tracking so a subsequent reload repopulates the shared cache.
+		loaderWithDynamic.removeExtensionPaths([dynamicExtLink]);
+		await loaderWithDynamic.reload();
+		expect(loaderWithDynamic.getExtensions().extensions.some((ext) => ext.commands.has("tab-only"))).toBe(false);
+		const callsBeforeReuse = resolveSpy.mock.calls.length;
+		const reusedAfterClear = createLoader(workdir);
+		await reusedAfterClear.reload();
+		expect(resolveSpy).toHaveBeenCalledTimes(callsBeforeReuse);
 	});
 });
 
