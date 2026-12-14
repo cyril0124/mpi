@@ -859,7 +859,7 @@ function renderStackedPreviewPanel(agent: HomeAgentEntry, width: number, maxRows
 	const rows = previewRows(agent.messages, msgRows);
 	if (rows.length === 0) {
 		const recency = isWorkingStatus(card.status)
-			? `${card.status} ${formatElapsed(card.workingStartedAt, now)}`
+			? `running ${formatElapsed(card.workingStartedAt, now)}`
 			: formatRelativeAge(card.lastWorkedAt, now);
 		lines.push(theme.fg("dim", recency ? `  No messages yet (${recency})` : "  No messages yet"));
 		return lines.slice(0, maxRows);
@@ -939,8 +939,8 @@ function statusChip(card: HomeCard): string {
 		return theme.fg("toolTitle", "[done]");
 	}
 	if (card.status === "error") return theme.fg("error", "[error]");
+	if (isWorkingStatus(card.status)) return theme.fg("accent", "[running]");
 	const text = `[${card.status}]`;
-	if (isWorkingStatus(card.status)) return theme.fg("accent", text);
 	if (card.status === "done") return theme.fg("toolTitle", text);
 	return theme.fg("dim", text);
 }
