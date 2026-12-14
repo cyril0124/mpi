@@ -91,12 +91,12 @@ Home 与 Agents 都不画坞区页脚：每个 agent 各自的上下文用量、
 | 按键 | 动作 id | 行为 |
 | --- | --- | --- |
 | `up` / `down` | `app.home.selectPrevious` / `app.home.selectNext` | Agents：在可见列表中移动选中项 |
-| `right` | `app.home.attach` | Agents：附着到所选 agent（在 Home 上不生效） |
+| `right` | `app.home.attach` | 输入框为空时：从 Home 进 Agents（至少有一个 agent 时），从 Agents 附着到所选 agent |
 | `enter` | `app.home.send` | Home：启动 agent 或执行白名单 `/命令`；Agents：附着到所选 agent |
 | `ctrl+f` | `app.home.toggleNonIdle` | Agents：只显示正在工作、出错、已完成或未读的 agent |
 | `left` | `app.home.returnHome` | 输入框为空时：从 agent 标签页进 Agents，从 Agents 回 Home |
 
-这些绑定在不适用时会主动放弃该按键，因此在 agent 标签页上，`up`/`down`（历史）、`left`/`right`（光标）、`ctrl+f`（光标右移）与 `enter`（提交）仍由编辑器处理，在 Home 上方向键也留在编辑器。`@` / `/` 补全弹窗打开时，上述键同样会主动放弃，让弹窗独占这些按键；`ctrl+j` 在输入框里插入换行而不是发送。
+这些绑定在不适用时会主动放弃该按键，因此在 agent 标签页上，`up`/`down`（历史）、`left`/`right`（光标）、`ctrl+f`（光标右移）与 `enter`（提交）仍由编辑器处理；在 Home 上 `left`/`up`/`down` 以及输入文字或没有 agent 时的 `right` 也留在编辑器。`@` / `/` 补全弹窗打开时，上述键同样会主动放弃，让弹窗独占这些按键；`ctrl+j` 在输入框里插入换行而不是发送。
 
 ## 在 Home 上发送
 

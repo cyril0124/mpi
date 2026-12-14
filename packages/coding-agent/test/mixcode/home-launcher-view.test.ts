@@ -122,7 +122,7 @@ describe("HomeLauncherView", () => {
 		expect(frame).toContain("[ Agents (3: 1 working, 1 input) ]");
 		expect(frame).toContain("[ Resume ]");
 		expect(frame).toContain("Enter: new agent");
-		expect(frame).not.toContain("→: agents");
+		expect(frame).toContain("→: agents");
 	});
 
 	it("hit-tests top-left Agents badge, meta pills, Resume button, and translates editor mouse coordinates", () => {
@@ -504,7 +504,7 @@ describe("HomeController three-surface navigation and launch flow", () => {
 		};
 	}
 
-	it("navigates Tab <- Agents <- Home and declines right arrow on Home launch", async () => {
+	it("navigates symmetrically along Home <-> Agents <-> Agent Tab with left/right on an empty composer", async () => {
 		const tab1 = makeTab({ id: "t1", title: "Agent 1", cwd: "/tmp/project" });
 		const harness = createControllerHarness([tab1]);
 
@@ -520,10 +520,20 @@ describe("HomeController three-surface navigation and launch flow", () => {
 		expect(isHomeLauncherActive(harness.homeSelection)).toBe(true);
 		expect(harness.mountedSurfaces).toEqual(["agents", "home"]);
 
-		// From Home: up/down, right, and Ctrl+F stay with the composer instead of switching surfaces.
+		// From Home: up/down and Ctrl+F stay with the composer; right stays with the composer while typing.
 		expect(harness.controller.handleSelect(1)).toBe(false);
 		expect(harness.controller.handleToggleNonIdle()).toBe(false);
+		harness.setEditor("draft");
 		expect(harness.controller.handleAttach()).toBe(false);
+		expect(isHomeLauncherActive(harness.homeSelection)).toBe(true);
+
+		// Empty composer on Home: right enters Agents, and left returns to Home.
+		harness.setEditor("");
+		expect(harness.controller.handleAttach()).toBe(true);
+		await Promise.resolve();
+		expect(isAgentsSurfaceActive(harness.homeSelection)).toBe(true);
+		expect(harness.controller.handleReturn()).toBe(true);
+		await Promise.resolve();
 		expect(isHomeLauncherActive(harness.homeSelection)).toBe(true);
 
 		// Explicit action button enters Agents, then right attaches back to the selected tab.
@@ -534,6 +544,12 @@ describe("HomeController three-surface navigation and launch flow", () => {
 		expect(harness.homeSelection.active).toBe(false);
 		expect(harness.homeSelection.surface).toBe("none");
 		expect(harness.activatedTabs).toEqual(["t1"]);
+
+		// Empty roster on Home: right is declined instead of opening an empty Agents board.
+		setHomeSurface(harness.homeSelection, "home");
+		harness.tabs.length = 0;
+		expect(harness.controller.handleAttach()).toBe(false);
+		expect(isHomeLauncherActive(harness.homeSelection)).toBe(true);
 	});
 
 	it("reuses the sole empty startup tab in matching workdir and applies pre-launch model/thinking", async () => {

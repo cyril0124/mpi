@@ -60,7 +60,7 @@ Context-scoped, so a key may appear once per surface.
 | `app.home.returnHome` | `left` | open Agents from a tab, or return to MixCode Home from Agents, when the composer is empty — see [MixCode Home](home.md) |
 | `app.home.selectPrevious` | `up` | Agents: previous agent |
 | `app.home.selectNext` | `down` | Agents: next agent |
-| `app.home.attach` | `right` | Agents: attach to the highlighted agent |
+| `app.home.attach` | `right` | open Agents from Home (when at least one agent exists), or attach to the highlighted agent on Agents, when the composer is empty |
 | `app.home.send` | `enter` | Home: launch an agent; Agents: attach to the highlighted agent |
 | `app.home.toggleNonIdle` | `ctrl+f` | Agents: non-idle filter |
 | `app.widgets.panel` | `right` | toggle the widget side panel when the composer is empty — see [Widget Layout](widget-layout.md) |

@@ -162,7 +162,8 @@ const APP_KEYBINDINGS = {
 	"app.home.selectNext": { defaultKeys: "down", description: "Select the next agent on MixCode Agents" },
 	"app.home.attach": {
 		defaultKeys: "right",
-		description: "Attach to the selected agent on MixCode Agents",
+		description:
+			"Open Agents from MixCode Home, or attach to the selected agent on Agents, when the composer is empty",
 	},
 	"app.home.send": {
 		defaultKeys: "enter",

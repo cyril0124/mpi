@@ -572,13 +572,22 @@ export class HomeController {
 		return true;
 	}
 
-	/** `right` on Agents with an empty composer attaches to the selected agent; declined on Home. */
+	/**
+	 * `right` with an empty composer steps right along `Home <-> Agents <-> Agent Tab`:
+	 * - From Home: opens Agents when at least one agent exists.
+	 * - From Agents: attaches to the selected agent.
+	 */
 	handleAttach(): boolean {
 		const manager = this.host.tabManager;
-		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasOverlay()) return false;
+		if (!manager || !this.host.homeSelection.active || this.host.ui.hasOverlay()) return false;
 		if (this.host.isShowingAutocomplete()) return false;
 		if (this.host.editorText().length > 0) return false;
 		const roster = this.host.homeRoster();
+		if (isHomeLauncherActive(this.host.homeSelection)) {
+			if (roster.length === 0) return false;
+			void this.host.activateAgents();
+			return true;
+		}
 		if (this.selectionIsHidden(roster)) return true;
 		const selected = homeSelectedTab(this.host.homeSelection, roster);
 		if (!selected) return false;

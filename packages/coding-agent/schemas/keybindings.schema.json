@@ -369,7 +369,7 @@
     },
     "app.home.attach": {
       "$ref": "#/$defs/KeybindingValue",
-      "description": "Attach to the selected agent on MixCode Agents"
+      "description": "Open Agents from MixCode Home, or attach to the selected agent on Agents, when the composer is empty"
     },
     "app.home.send": {
       "$ref": "#/$defs/KeybindingValue",

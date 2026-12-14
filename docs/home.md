@@ -115,14 +115,15 @@ narrow viewports drop the outer frame and give rows back to the roster.
 | Key | Action id | Behavior |
 | --- | --- | --- |
 | `up` / `down` | `app.home.selectPrevious` / `app.home.selectNext` | Agents: move the selection through the visible roster |
-| `right` | `app.home.attach` | Agents: attach to the selected agent (declined on Home) |
+| `right` | `app.home.attach` | Empty composer: Home → Agents (when at least one agent exists), Agents → selected agent |
 | `enter` | `app.home.send` | Home: launch an agent or run an allowlisted `/command`; Agents: attach to the selected agent |
 | `ctrl+f` | `app.home.toggleNonIdle` | Agents: show only agents that are working, failed, finished, or unread |
 | `left` | `app.home.returnHome` | Empty composer: agent tab → Agents, Agents → Home |
 
 Every one of these declines the key when it does not apply, so the editor keeps `up`/`down`
 (prompt history), `left`/`right` (cursor), `ctrl+f` (cursor right) and `enter` (submit) as
-usual on agent tabs (and `left`/`right`/`up`/`down` on Home). They also decline while the editor's
+usual on agent tabs (and `left`/`up`/`down` on Home, plus `right` while typing or when no
+agents exist). They also decline while the editor's
 `@`/`/` completion popup is open, so the popup keeps the keys. `ctrl+j` inserts a newline in the
 composer instead of sending.
 

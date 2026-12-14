@@ -20,6 +20,7 @@ import { homeDir } from "../home-dir.ts";
 import { PointerHover } from "../hover/pointer-hover.ts";
 import { resolveGlyphs } from "../icons.ts";
 import { type MetaAction, shortModelName } from "../input-dock/input-meta.ts";
+import { keyGlyphText } from "../key-hints.ts";
 import { compactWorkdir, padLine } from "../layout-text.ts";
 import { buildHomeStarfield, HOME_BACKDROP_CARD_GUTTER, paintHeroLogoLine, paintStarSpan } from "./home-backdrop.ts";
 import { lineEnds, singleLinePreview } from "./home-model.ts";
@@ -184,7 +185,7 @@ export class HomeLauncherView implements Component {
 		const topLines = includeTopBar
 			? topBar.lines.map((line) => padLine(`${" ".repeat(pageInset)}${padLine(line, bodyWidth)}`, width))
 			: [];
-		const hint = renderHintLine(width);
+		const hint = renderHintLine(width, model.agentCount > 0);
 		const includeHint = height === undefined || height >= editorLines.length + topLines.length + 2;
 		const bodyBudget =
 			height === undefined ? undefined : Math.max(0, height - topLines.length - (includeHint ? 1 : 0));
@@ -625,8 +626,9 @@ function layoutResumeButton(
 	};
 }
 
-function renderHintLine(width: number): string {
-	const parts = ["Enter: new agent", "Tab: cycle"];
+function renderHintLine(width: number, hasAgents: boolean): string {
+	const attachKey = hasAgents ? keyGlyphText("app.home.attach") || "\u2192" : "";
+	const parts = ["Enter: new agent", ...(attachKey ? [`${attachKey}: agents`] : []), "Tab: cycle"];
 	let text = parts.join("  ");
 	while (parts.length > 1 && visibleWidth(text) > width) {
 		parts.pop();

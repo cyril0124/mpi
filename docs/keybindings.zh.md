@@ -58,7 +58,7 @@ id。本页说明 fork 重新绑定了什么、新增了哪些 id、composer 按
 | `app.home.returnHome` | `left` | 输入框为空时：从 agent 标签页进入 Agents，从 Agents 回到 MixCode Home —— 见 [MixCode Home](home.zh.md) |
 | `app.home.selectPrevious` | `up` | Agents：上一个 agent |
 | `app.home.selectNext` | `down` | Agents：下一个 agent |
-| `app.home.attach` | `right` | Agents：接入高亮的 agent |
+| `app.home.attach` | `right` | 输入框为空时：从 Home 进入 Agents（至少有一个 agent 时），或在 Agents 上接入高亮的 agent |
 | `app.home.send` | `enter` | Home：启动 agent；Agents：接入高亮的 agent |
 | `app.home.toggleNonIdle` | `ctrl+f` | Agents：非空闲过滤 |
 | `app.widgets.panel` | `right` | 输入框为空时切换挂件侧栏 —— 见 [组件布局](widget-layout.zh.md) |
