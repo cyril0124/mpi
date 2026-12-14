@@ -5,14 +5,18 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	forgetOpenTabs,
+	isStateLockHeldAsync,
 	openTabsFilePath,
 	readOpenTabs,
 	readTabMeta,
 	replaceOpenTabSessionIds,
 	resolveSessionPath,
 	saveTabMeta,
+	saveTabMetaAsync,
 	scopedStateDir,
 	stateFilePath,
+	withStateLock,
+	withStateLockAsync,
 	writeOpenTabs,
 } from "../../src/core/mixcode/multi-tab/mixcode-state.ts";
 
@@ -410,6 +414,206 @@ describe("mixcode_state.json", () => {
 		const meta = readTabMeta(workdir);
 		expect(meta.get("s1")?.color).toBeUndefined();
 		expect(meta.has("gone")).toBe(false);
+	});
+
+	it("merges metadata asynchronously with saveTabMetaAsync without losing peer fields", async () => {
+		writeOpenTabs(workdir, ["s1", "s2"], "s1");
+		saveTabMeta(workdir, [
+			{ sessionId: "s1", title: "First", color: "blue", workdir, unread: false },
+			{ sessionId: "s2", title: "Second", color: "green", workdir, unread: false },
+		]);
+
+		await saveTabMetaAsync(workdir, [
+			{ sessionId: "s1", unread: true },
+			{ sessionId: "s2", unread: true, color: "red" },
+		]);
+
+		const meta = readTabMeta(workdir);
+		expect(meta.get("s1")).toMatchObject({ title: "First", color: "blue", unread: true });
+		expect(meta.get("s2")).toMatchObject({ title: "Second", color: "red", unread: true });
+	});
+
+	it("fails fast instead of deadlocking when a sync lock collides with an in-process async lock", async () => {
+		const lockPath = `${stateFilePath(workdir)}.lock`;
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let acquired!: () => void;
+		const waitAcquired = new Promise<void>((resolve) => {
+			acquired = resolve;
+		});
+
+		const asyncHolder = withStateLockAsync(lockPath, async () => {
+			acquired();
+			await held;
+		});
+		await waitAcquired;
+
+		const start = Date.now();
+		expect(() => withStateLock(lockPath, () => {})).toThrow(/in-process async/);
+		expect(Date.now() - start).toBeLessThan(1_000);
+
+		release();
+		await asyncHolder;
+		// After the async holder finishes, synchronous acquisition succeeds normally.
+		expect(withStateLock(lockPath, () => "ok")).toBe("ok");
+	});
+
+	it("serializes concurrent in-process withStateLockAsync callers cleanly", async () => {
+		const lockPath = `${stateFilePath(workdir)}.lock`;
+		const order: string[] = [];
+		await Promise.all([
+			withStateLockAsync(lockPath, async () => {
+				order.push("start-1");
+				await new Promise((resolve) => setTimeout(resolve, 25));
+				order.push("end-1");
+			}),
+			withStateLockAsync(lockPath, async () => {
+				order.push("start-2");
+				order.push("end-2");
+			}),
+		]);
+		expect(order).toEqual(["start-1", "end-1", "start-2", "end-2"]);
+	});
+
+	it("reports isStateLockHeldAsync synchronously on entry and without a gap between queued callers", async () => {
+		const lockPath = `${stateFilePath(workdir)}.lock`;
+		let releaseFirst!: () => void;
+		const firstGate = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+		let releaseSecond!: () => void;
+		const secondGate = new Promise<void>((resolve) => {
+			releaseSecond = resolve;
+		});
+
+		const first = withStateLockAsync(lockPath, async () => {
+			await firstGate;
+		});
+		// Immediately after initiating an async lock (before any microtask runs),
+		// sync callers must already see the lock as async-held so they cannot overtake it.
+		expect(isStateLockHeldAsync(lockPath)).toBe(true);
+		expect(() => withStateLock(lockPath, () => {})).toThrow(/in-process async/);
+
+		const second = withStateLockAsync(lockPath, async () => {
+			await secondGate;
+		});
+		let heldDuringHandoff = false;
+		const checkHandoff = first.then(() => {
+			heldDuringHandoff = isStateLockHeldAsync(lockPath);
+		});
+
+		releaseFirst();
+		await checkHandoff;
+		expect(heldDuringHandoff).toBe(true);
+
+		releaseSecond();
+		await second;
+		expect(isStateLockHeldAsync(lockPath)).toBe(false);
+	});
+});
+
+describe.each(["sync", "async"])("%s state lock without hard links", (mode) => {
+	let lockPath: string;
+	let onRetry: (() => void) | undefined;
+	let onCreate: (() => void) | undefined;
+	let refuseCreate: boolean;
+	const unsupported = Object.assign(new Error("unsupported"), { code: "ENOTSUP" });
+
+	beforeEach(() => {
+		lockPath = join(root, "state.lock");
+		onRetry = undefined;
+		onCreate = undefined;
+		refuseCreate = false;
+		let attempts = 0;
+		function refuseLink(): never {
+			if (++attempts === 2) onRetry?.();
+			throw unsupported;
+		}
+		vi.spyOn(fs, "linkSync").mockImplementation(refuseLink);
+		vi.spyOn(fs.promises, "link").mockImplementation(async () => refuseLink());
+		const openSync = fs.openSync;
+		const open = fs.promises.open;
+		vi.spyOn(fs, "openSync").mockImplementation((path, flags, permissions) => {
+			if (path !== lockPath || flags !== "wx") return openSync(path, flags, permissions);
+			if (refuseCreate) throw unsupported;
+			const fd = openSync(path, flags, permissions);
+			onCreate?.();
+			return fd;
+		});
+		vi.spyOn(fs.promises, "open").mockImplementation(async (...args) => {
+			if (refuseCreate) throw unsupported;
+			const handle = await open(...args);
+			onCreate?.();
+			return handle;
+		});
+		syncBuiltinESMExports();
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		syncBuiltinESMExports();
+	});
+
+	async function acquire(fn: () => void): Promise<void> {
+		if (mode === "sync") withStateLock(lockPath, fn);
+		else await withStateLockAsync(lockPath, async () => fn());
+	}
+
+	it("leaves a peer's exclusive create in place until it can publish its pid", async () => {
+		const peer = fs.openSync(lockPath, "wx");
+		try {
+			const past = new Date(Date.now() - 90_000);
+			fs.futimesSync(peer, past, past);
+			onRetry = () => {
+				fs.writeSync(peer, JSON.stringify({ pid: process.pid }));
+				expect(existsSync(lockPath)).toBe(true);
+				expect(fs.statSync(lockPath).ino).toBe(fs.fstatSync(peer).ino);
+				rmSync(lockPath);
+			};
+			await acquire(() => expect(JSON.parse(readFileSync(lockPath, "utf-8")).pid).toBe(process.pid));
+		} finally {
+			fs.closeSync(peer);
+		}
+	});
+
+	it("retries when another writer replaces its empty lock before the pid write", async () => {
+		const peer = JSON.stringify({ pid: process.pid, peer: true });
+		onCreate = () => {
+			onCreate = undefined;
+			fs.renameSync(lockPath, `${lockPath}.orphan`);
+			writeRaw(lockPath, peer);
+		};
+		onRetry = () => {
+			expect(readFileSync(lockPath, "utf-8")).toBe(peer);
+			rmSync(lockPath);
+		};
+		await acquire(() => expect(JSON.parse(readFileSync(lockPath, "utf-8")).peer).toBeUndefined());
+		expect(existsSync(lockPath)).toBe(false);
+	});
+
+	it("leaves a peer's initializing lock alone on release", async () => {
+		await acquire(() => {
+			rmSync(lockPath);
+			writeRaw(lockPath, "");
+		});
+		expect(existsSync(lockPath)).toBe(true);
+	});
+
+	it("proceeds unlocked without deleting a peer when exclusive create is also unsupported", async () => {
+		const peer = JSON.stringify({ pid: process.pid });
+		refuseCreate = true;
+		await acquire(() => writeRaw(lockPath, peer));
+		expect(readFileSync(lockPath, "utf-8")).toBe(peer);
+	});
+
+	it("reclaims an abandoned empty lock even when the filesystem clock runs ahead", async () => {
+		writeRaw(lockPath, "");
+		const future = new Date(Date.now() + 90_000);
+		fs.utimesSync(lockPath, future, future);
+		await acquire(() => expect(JSON.parse(readFileSync(lockPath, "utf-8")).pid).toBe(process.pid));
+		expect(existsSync(lockPath)).toBe(false);
 	});
 });
 

@@ -4307,10 +4307,12 @@ export class InteractiveMode {
 	 */
 	private isShuttingDown = false;
 	private terminalLost = false;
+	private layoutFlush?: AbortController;
 
 	private async shutdown(options?: { fromSignal?: boolean }): Promise<void> {
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
+		this.layoutFlush = new AbortController();
 		// Extension disposal can settle a turn or finish a pending handover. Freeze the last report on exit.
 		const programResume = this.programResume;
 		this.programResume = undefined;
@@ -4323,12 +4325,11 @@ export class InteractiveMode {
 			// (session_shutdown) BEFORE touching the terminal. Extension teardown
 			// such as removing sockets does not write to the tty, so it must not be
 			// skipped if a later terminal-restore write fails on a dead or stalled
-			// terminal. If the terminal is gone, dispose() still runs to the end:
-			// the stream error handler only bounds the remaining shutdown with
-			// handleTerminalLost's timeout, and the restore writes fail harmlessly.
+			// terminal. If the terminal is gone, handleTerminalLost stops waiting
+			// for layout metadata so session cleanup gets the remaining time.
 			this.persistExitLayout();
 			this.sharedLayoutErrorShown.clear();
-			await this.tabs.dispose(this.runtimeHost);
+			await this.tabs.dispose(this.runtimeHost, this.layoutFlush.signal);
 			this.themeController.disableAutoSync();
 			await this.ui.terminal.drainInput(1000);
 			this.stop();
@@ -4352,7 +4353,7 @@ export class InteractiveMode {
 		this.persistExitLayout();
 		this.stop();
 		this.sharedLayoutErrorShown.clear();
-		await this.tabs.dispose(this.runtimeHost);
+		await this.tabs.dispose(this.runtimeHost, this.layoutFlush.signal);
 
 		await flushStdout();
 		// dispose() only starts killing a running `!` command, which on Windows loses the race with
@@ -4382,6 +4383,7 @@ export class InteractiveMode {
 			process.exit(129);
 		};
 		setTimeout(exit, TERMINAL_LOST_EXIT_TIMEOUT_MS);
+		this.layoutFlush?.abort();
 		if (this.isShuttingDown) return;
 		this.isShuttingDown = true;
 		this.recordCrash("terminal_lost", error);
@@ -4391,7 +4393,7 @@ export class InteractiveMode {
 		} catch {}
 		this.sharedLayoutErrorShown.clear();
 		this.ctlHost?.dispose();
-		void this.tabs.dispose(this.runtimeHost).finally(exit);
+		void this.tabs.dispose(this.runtimeHost, AbortSignal.abort()).finally(exit);
 	}
 
 	/**
@@ -9185,8 +9187,8 @@ export class InteractiveMode {
 		await this.tabs.closeTab(this.tabLifecycleHost());
 	}
 
-	private persistOpenTabs(): void {
-		InteractiveMode.restoreFor(this).persistOpenTabs();
+	private persistOpenTabs(reason?: "immediate" | "deferred"): void {
+		InteractiveMode.restoreFor(this).persistOpenTabs(reason);
 	}
 
 	private persistExitLayout(): void {
@@ -10826,7 +10828,7 @@ export class InteractiveMode {
 				this.ui.requestRender();
 				this.ctlHost?.scheduleSnapshotWrite();
 			},
-			onLayoutChanged: () => this.persistOpenTabs(),
+			onLayoutChanged: (reason) => this.persistOpenTabs(reason),
 			onTabClosed: (tabId, removedIndex) => {
 				if (this.programResumeTabId === tabId) {
 					this.programResumeTabId = null;

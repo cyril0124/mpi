@@ -9,6 +9,8 @@ import {
 	readOpenTabs,
 	readTabMeta,
 	replaceOpenTabSessionIds,
+	stateFilePath,
+	waitForStateLockAsync,
 } from "../../../../core/mixcode/multi-tab/mixcode-state.ts";
 import type { SharedTabLayout } from "../../../../core/mixcode/multi-tab/shared-tab-layout.ts";
 import {
@@ -17,7 +19,12 @@ import {
 	SessionDirIndex,
 	type StartupRestoreContext,
 } from "../../../../core/mixcode/multi-tab/startup-restore-plan.ts";
-import { type AgentTab, type TabManager, tabSessionId } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
+import {
+	type AgentTab,
+	type LayoutChangeReason,
+	type TabManager,
+	tabSessionId,
+} from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { waitForTabBindOrPark } from "../../../../core/mixcode/multi-tab/tab-restore-park.ts";
 import { defaultAgentTitle, nextAvailableAgentTitle } from "../../../../core/mixcode/multi-tab/types.ts";
 import { sessionFileHasConversation } from "../../../../core/mixcode/session-file-conversation.ts";
@@ -103,9 +110,10 @@ export class TabRestoreController {
 	}
 
 	/** Publish the current tab layout through SharedTabLayout (no-op before start()). */
-	persistOpenTabs(): void {
+	persistOpenTabs(reason: LayoutChangeReason = "immediate"): void {
 		if (!this.host.getTabsRestoreAttempted()) return;
-		this.host.tabs?.publish();
+		if (reason === "deferred") this.host.tabs?.schedulePublish();
+		else this.host.tabs?.publish();
 	}
 
 	/**
@@ -120,8 +128,12 @@ export class TabRestoreController {
 	}
 
 	/** Persist a canonical session-id rename once startup restore has settled. */
-	persistCanonicalSessionRename(fromId: string, toId: string): void {
+	async persistCanonicalSessionRename(fromId: string, toId: string): Promise<void> {
 		if (toId === fromId || !this.host.getTabsRestoreAttempted()) return;
+		// Drain any in-flight async metadata flush (and any other in-process async lock
+		// on mixcode_state.json) before taking the synchronous state lock.
+		await this.host.sharedTabLayout?.flush();
+		await waitForStateLockAsync(`${stateFilePath(this.host.tabsWorkdir)}.lock`);
 		try {
 			replaceOpenTabSessionIds(this.host.tabsWorkdir, [{ from: fromId, to: toId }]);
 		} catch (error) {
@@ -141,7 +153,7 @@ export class TabRestoreController {
 		const beforeSessionId = runtime.session.sessionManager.getSessionId();
 		await bind(runtime, backgroundTabId);
 		const afterSessionId = runtime.session.sessionManager.getSessionId();
-		this.persistCanonicalSessionRename(beforeSessionId, afterSessionId);
+		await this.persistCanonicalSessionRename(beforeSessionId, afterSessionId);
 	}
 
 	/** Materialize a deferred tab's runtime on demand, persisting any canonical session-id rename. */
@@ -153,7 +165,7 @@ export class TabRestoreController {
 			const { recordedSessionId, actualSessionId } = await manager.materializeTab(tab.id, {
 				projectTrustContextFactory: (cwd) => this.host.projectTrustContext(cwd),
 			});
-			this.persistCanonicalSessionRename(recordedSessionId, actualSessionId);
+			await this.persistCanonicalSessionRename(recordedSessionId, actualSessionId);
 			this.host.clearTabPreviewCache(tab.id);
 			return true;
 		} catch (error) {

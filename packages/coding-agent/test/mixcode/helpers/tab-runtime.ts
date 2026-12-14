@@ -54,7 +54,7 @@ export async function createTabClient(options: {
 		createRuntime: factory,
 		agentDir,
 		onTabsChanged: () => {},
-		onLayoutChanged: () => shared?.publish(),
+		onLayoutChanged: (reason) => (reason === "deferred" ? shared?.schedulePublish() : shared?.publish()),
 		configureRuntime: (runtime) =>
 			runtime.setRebindSession(async () => {
 				manager.rebind(runtime);

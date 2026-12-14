@@ -7,10 +7,15 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai/compat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	mutateOpenTabs,
+	openTabsFilePath,
 	readOpenTabs,
 	readTabMeta,
+	replaceOpenTabSessionIds,
 	resolveSessionPath,
 	saveTabMeta,
+	saveTabMetaAsync,
+	stateFilePath,
+	withStateLockAsync,
 } from "../../src/core/mixcode/multi-tab/mixcode-state.ts";
 import type { SharedTabLayout } from "../../src/core/mixcode/multi-tab/shared-tab-layout.ts";
 import type { TabManager } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
@@ -437,5 +442,379 @@ describe("shared tab runtime integration", () => {
 		await a.shared.reconcileNow();
 		expect(ids(a.manager)).toEqual(storedIds());
 		expect(ids(a.manager).filter((id) => id === peerId)).toHaveLength(1);
+	});
+
+	it("coalesces deferred background metadata updates asynchronously and flushes before peer reconciliation", async () => {
+		const a = await createClient();
+		const tabs = [a.manager.getActive()];
+		for (let i = 0; i < 15; i += 1) {
+			tabs.push(await a.manager.createTab({ title: `Worker-${i + 1}`, focus: false }));
+		}
+		// Simulate a burst of background tab completions setting unread badges.
+		for (const tab of tabs.slice(1)) {
+			a.manager.setUnread(tab.id, true);
+			a.shared.schedulePublish();
+		}
+
+		// Peer reconciliation must flush pending deferred writes before adopting disk state,
+		// so none of the newly set unread badges are clobbered by stale disk contents.
+		await a.shared.reconcileNow();
+
+		const meta = readTabMeta(workdir);
+		for (const tab of tabs.slice(1)) {
+			const sid = tab.runtime!.session.sessionManager.getSessionId();
+			expect(tab.unread).toBe(true);
+			expect(meta.get(sid)?.unread).toBe(true);
+		}
+		expect(a.errors).toEqual([]);
+	});
+
+	it("defers publish without deadlocking when another in-process async write holds the state lock", async () => {
+		const a = await createClient();
+		const lockPath = `${stateFilePath(workdir)}.lock`;
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let acquired!: () => void;
+		const waitAcquired = new Promise<void>((resolve) => {
+			acquired = resolve;
+		});
+
+		const otherAsyncWrite = withStateLockAsync(lockPath, async () => {
+			acquired();
+			await held;
+		});
+		await waitAcquired;
+
+		// A synchronous layout publish while another async write holds the state lock in this
+		// process must defer asynchronously instead of blocking Atomics.wait until timeout.
+		const start = Date.now();
+		const active = a.manager.getActive();
+		a.manager.setColor(active.id, "cyan");
+		expect(Date.now() - start).toBeLessThan(1_000);
+
+		release();
+		await otherAsyncWrite;
+		await a.shared.flush();
+
+		const sid = active.runtime!.session.sessionManager.getSessionId();
+		expect(readTabMeta(workdir).get(sid)?.color).toBe("cyan");
+		expect(a.errors).toEqual([]);
+	});
+
+	it("preserves replace semantics when a replace transaction completes while an async state write is held", async () => {
+		const a = await createClient();
+		const lockPath = `${stateFilePath(workdir)}.lock`;
+		let release!: () => void;
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let acquired!: () => void;
+		const waitAcquired = new Promise<void>((resolve) => {
+			acquired = resolve;
+		});
+
+		const active = a.manager.getActive();
+		const sid = active.runtime!.session.sessionManager.getSessionId();
+		a.manager.setColor(active.id, "blue");
+
+		const otherAsyncWrite = withStateLockAsync(lockPath, async () => {
+			acquired();
+			await held;
+		});
+		await waitAcquired;
+
+		// Corrupt/overwrite disk metadata while the lock is held so only a full `replace` write
+		// (not a delta check against unchanged metaBaseline) restores `color: "blue"`.
+		writeFileSync(stateFilePath(workdir), `${JSON.stringify({ children: [sid], tab_colors: {} })}\n`, "utf-8");
+
+		await a.shared.transaction(async () => {}, { replace: true });
+		release();
+		await otherAsyncWrite;
+		await a.shared.flush();
+
+		expect(readTabMeta(workdir).get(sid)?.color).toBe("blue");
+		expect(a.errors).toEqual([]);
+	});
+
+	it("keeps the peer's focus when a background flush precedes a deferred tab's canonical rename", async () => {
+		const local = await createClient();
+		const worker = await local.manager.createTab({ focus: false });
+		const recordedId = "restored-alias";
+		const session = SessionManager.create(workdir, sessionDir);
+		const actualId = session.getSessionId();
+		const sessionPath = join(sessionDir, `2026-04-01T00-00-00-000Z_${recordedId}.jsonl`);
+		writeFileSync(sessionPath, `${JSON.stringify(session.getHeader())}\n`);
+		const deferred = local.manager.registerDeferredTab({
+			id: recordedId,
+			sessionId: recordedId,
+			workdir,
+			sessionPath,
+		});
+		mutateOpenTabs(workdir, () => {}, recordedId);
+
+		const { recordedSessionId, actualSessionId } = await local.manager.materializeTab(deferred.id);
+		expect(actualSessionId).toBe(actualId);
+		local.manager.setUnread(worker.id, true);
+		local.shared.schedulePublish();
+		await local.shared.flush();
+		expect(readOpenTabs(workdir)).toMatchObject({ snapshot: { activeSessionId: recordedId } });
+		replaceOpenTabSessionIds(workdir, [{ from: recordedSessionId, to: actualSessionId }]);
+		local.shared.publish();
+
+		expect(readOpenTabs(workdir)).toMatchObject({
+			snapshot: { sessionIds: ids(local.manager), activeSessionId: actualId },
+		});
+		expect(readTabMeta(workdir).get(worker.runtime.session.sessionManager.getSessionId())?.unread).toBe(true);
+		expect(local.errors).toEqual([]);
+	});
+
+	it("persists a read before debounce even when the previous local badge was clear", async () => {
+		const local = await createClient();
+		const worker = await local.manager.createTab({ focus: false });
+		const sessionId = worker.runtime.session.sessionManager.getSessionId();
+		const peer = await createClient(worker.runtime.session.sessionFile);
+		const peerTab = peer.manager.getActive();
+		peer.manager.markLoaded(peerTab.id);
+		peer.manager.markDone(peerTab.id);
+		peer.manager.setColor(peerTab.id, "blue");
+		expect(readTabMeta(workdir).get(sessionId)?.unread).toBe(true);
+		expect(worker.unread).toBe(false);
+
+		harness.setResponses([fauxAssistantMessage("ready")]);
+		await worker.runtime.session.prompt("finish in the background");
+		expect(worker.unread).toBe(true);
+		local.manager.activate(worker.id);
+		await local.shared.reconcileNow();
+		expect(worker.unread).toBe(false);
+		expect(readTabMeta(workdir).get(sessionId)).toMatchObject({ unread: false, color: "blue" });
+
+		await peer.shared.reconcileNow();
+		expect(peerTab.unread).toBe(false);
+		peer.manager.markDone(peerTab.id);
+		local.manager.rename(worker.id, "Read once");
+		expect(readTabMeta(workdir).get(sessionId)).toMatchObject({ unread: true, title: "Read once" });
+		expect([...local.errors, ...peer.errors]).toEqual([]);
+	});
+
+	it("does not resurrect an unread badge when the user activates a tab while its deferred write is in flight", async () => {
+		const a = await createClient();
+		const tab2 = await a.manager.createTab({ title: "Worker-1", focus: false });
+		const sid2 = tab2.runtime!.session.sessionManager.getSessionId();
+
+		// Hold the state lock so the deferred write triggered by tab2 settling stays in flight.
+		const lockPath = `${stateFilePath(workdir)}.lock`;
+		let releaseLock!: () => void;
+		const lockGate = new Promise<void>((resolve) => {
+			releaseLock = resolve;
+		});
+		let lockAcquired!: () => void;
+		const waitLockAcquired = new Promise<void>((resolve) => {
+			lockAcquired = resolve;
+		});
+		const holder = withStateLockAsync(lockPath, async () => {
+			lockAcquired();
+			await lockGate;
+		});
+		await waitLockAcquired;
+
+		// Run a real background turn on tab2 so `agent_settled` sets unread and calls `schedulePublish()`.
+		harness.setResponses([fauxAssistantMessage("done")]);
+		await tab2.runtime!.session.prompt("finish task");
+		expect(tab2.unread).toBe(true);
+
+		// Kick off the deferred async write so it is actively in flight waiting on the lock.
+		const inFlightFlush = a.shared.flush();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+
+		// While the async write for `unread: true` is still in flight, the user switches to tab2,
+		// clearing its unread badge back to the pre-write baseline (`false`).
+		a.manager.activate(tab2.id);
+		expect(tab2.unread).toBe(false);
+
+		// Finish the in-flight write, drain any follow-up flush, and run peer reconciliation.
+		releaseLock();
+		await holder;
+		await inFlightFlush;
+		await a.shared.flush();
+		await a.shared.reconcileNow();
+
+		expect(tab2.unread).toBe(false);
+		expect(readTabMeta(workdir).get(sid2)?.unread).toBe(false);
+		expect(a.errors).toEqual([]);
+	});
+
+	it("does not let a sync publish overtake a just-started saveTabMetaAsync and get overwritten by stale data", async () => {
+		const a = await createClient();
+		const active = a.manager.getActive();
+		const sid = active.runtime!.session.sessionManager.getSessionId();
+
+		// Initiate an async write for an older color; synchronously in the same tick, change to a newer color.
+		const staleAsyncWrite = saveTabMetaAsync(workdir, [{ sessionId: sid, color: "red" }]);
+		a.manager.setColor(active.id, "blue");
+
+		await staleAsyncWrite;
+		await a.shared.flush();
+
+		expect(readTabMeta(workdir).get(sid)?.color).toBe("blue");
+		expect(a.errors).toEqual([]);
+	});
+
+	it("handles real multi-tab background turns, user reads, renames, and concurrent child-process lock contention end to end", async () => {
+		const a = await createClient();
+		const workers = [];
+		for (let i = 0; i < 8; i += 1) {
+			workers.push(await a.manager.createTab({ title: `Worker-${i + 1}`, focus: false }));
+		}
+
+		// Spawn a real second OS process writing 25 peer tabs under the shared file locks
+		// while this instance runs background turns and user interactions concurrently.
+		const writerScript = fileURLToPath(new URL("./fixtures/shared-state-writer.ts", import.meta.url));
+		const child = fork(writerScript, [workdir, "peer"], {
+			execArgv: ["--experimental-strip-types"],
+			stdio: ["ignore", "pipe", "pipe", "ipc"],
+		});
+		let childOutput = "";
+		child.stdout?.on("data", (chunk) => {
+			childOutput += String(chunk);
+		});
+		child.stderr?.on("data", (chunk) => {
+			childOutput += String(chunk);
+		});
+		await new Promise<void>((resolve, reject) => {
+			child.once("message", () => resolve());
+			child.once("exit", (code) => reject(new Error(`child exited before ready (${code}): ${childOutput}`)));
+		});
+		const childExit = new Promise<void>((resolve, reject) => {
+			child.once("exit", (code) => {
+				if (code === 0) resolve();
+				else reject(new Error(`child failed (${code}): ${childOutput}`));
+			});
+		});
+
+		// Queue faux responses for all 8 background tabs and start the child writer simultaneously.
+		harness.setResponses(workers.map((_, i) => fauxAssistantMessage(`reply-${i + 1}`)));
+		child.send("go");
+
+		await Promise.all(workers.map((tab, i) => tab.runtime!.session.prompt(`task-${i + 1}`)));
+
+		// User reads the first 4 completed tabs (clearing unread mid-flight), recolors two,
+		// and triggers a deferred session rename on one background tab.
+		for (const tab of workers.slice(0, 4)) {
+			a.manager.activate(tab.id);
+		}
+		a.manager.setColor(workers[0]!.id, "cyan");
+		a.manager.setColor(workers[5]!.id, "magenta");
+		workers[6]!.runtime!.session.setSessionName("Renamed-Worker-7");
+
+		await childExit;
+
+		// Simulate graceful exit: publish final layout + focus, then flush before dispose.
+		a.shared.publish();
+		a.shared.publishFocus();
+		await a.shared.flush();
+		await a.shared.reconcileNow();
+
+		const meta = readTabMeta(workdir);
+		const stored = readOpenTabs(workdir);
+		expect(stored.kind).toBe("ok");
+		if (stored.kind === "ok") {
+			expect(stored.snapshot.activeSessionId).toBe(workers[3]!.runtime!.session.sessionManager.getSessionId());
+		}
+
+		// Read tabs must stay unread=false; untouched finished tabs must stay unread=true.
+		for (const tab of workers.slice(0, 4)) {
+			const sid = tab.runtime!.session.sessionManager.getSessionId();
+			expect(tab.unread).toBe(false);
+			expect(meta.get(sid)?.unread).toBe(false);
+		}
+		for (const tab of workers.slice(4)) {
+			const sid = tab.runtime!.session.sessionManager.getSessionId();
+			expect(tab.unread).toBe(true);
+			expect(meta.get(sid)?.unread).toBe(true);
+		}
+		expect(meta.get(workers[0]!.runtime!.session.sessionManager.getSessionId())?.color).toBe("cyan");
+		expect(meta.get(workers[5]!.runtime!.session.sessionManager.getSessionId())?.color).toBe("magenta");
+		expect(meta.get(workers[6]!.runtime!.session.sessionManager.getSessionId())?.title).toBe("Renamed-Worker-7");
+
+		// Peer entries written by the child process must survive without corruption.
+		for (let i = 0; i < 25; i += 1) {
+			const peerMeta = meta.get(`peer-${i}`);
+			expect(peerMeta?.title).toBe(`peer-${i}`);
+			expect(peerMeta?.unread).toBe(i % 2 === 0);
+		}
+	});
+
+	it("retains pendingMetaReplace across a failed async replace so the next publish still restores full metadata", async () => {
+		const a = await createClient();
+		const tab1 = a.manager.getActive();
+		const tab2 = await a.manager.createTab({ title: "Worker-R", focus: false });
+		const sid1 = tab1.runtime!.session.sessionManager.getSessionId();
+		const sid2 = tab2.runtime!.session.sessionManager.getSessionId();
+		a.manager.setColor(tab1.id, "blue");
+
+		const lockPath = `${stateFilePath(workdir)}.lock`;
+		let releaseLock!: () => void;
+		const lockGate = new Promise<void>((resolve) => {
+			releaseLock = resolve;
+		});
+		let lockAcquired!: () => void;
+		const waitLockAcquired = new Promise<void>((resolve) => {
+			lockAcquired = resolve;
+		});
+		const holder = withStateLockAsync(lockPath, async () => {
+			lockAcquired();
+			await lockGate;
+		});
+		await waitLockAcquired;
+
+		// Run a replace transaction while the state lock is held so metadata replacement defers.
+		await a.shared.transaction(async () => {}, { replace: true });
+		// Wipe disk metadata and temporarily corrupt open_tabs.json so the deferred replace fails.
+		const validOpenTabs = readFileSync(openTabsFilePath(workdir), "utf-8");
+		writeFileSync(stateFilePath(workdir), `${JSON.stringify({ children: [sid1, sid2], tab_colors: {} })}\n`, "utf-8");
+		writeFileSync(openTabsFilePath(workdir), "{corrupt", "utf-8");
+
+		releaseLock();
+		await holder;
+		await a.shared.flush();
+		expect(a.errors.length).toBeGreaterThan(0);
+		a.errors.length = 0;
+
+		// Repair open_tabs.json and trigger an ordinary non-replace publish on tab2.
+		writeFileSync(openTabsFilePath(workdir), validOpenTabs, "utf-8");
+		a.manager.setColor(tab2.id, "green");
+		await a.shared.flush();
+
+		expect(readTabMeta(workdir).get(sid2)?.color).toBe("green");
+		expect(readTabMeta(workdir).get(sid1)?.color).toBe("blue");
+		expect(a.errors).toEqual([]);
+	});
+
+	it("waits for an in-process async state lock before canonical session-id rename during peer openTab", async () => {
+		const a = await createClient();
+		const peer = SessionManager.create(workdir, sessionDir);
+		const actualId = peer.getSessionId();
+		const legacyId = "legacy-file-id-rename";
+		const legacyPath = join(sessionDir, `2026-04-01T00-00-00-000Z_${legacyId}.jsonl`);
+		writeFileSync(legacyPath, `${JSON.stringify(peer.getHeader())}\n`, "utf-8");
+		mutateOpenTabs(workdir, (ids) => {
+			ids.add(legacyId);
+		});
+
+		const lockPath = `${stateFilePath(workdir)}.lock`;
+		const asyncHolder = withStateLockAsync(lockPath, async () => {
+			await new Promise((resolve) => setTimeout(resolve, 60));
+		});
+
+		// Peer reconciliation opens the legacy-named file and renames its canonical id in open_tabs.json
+		// while another in-process async operation holds the state lock.
+		await a.shared.reconcileNow();
+		await asyncHolder;
+
+		expect(a.errors).toEqual([]);
+		expect(storedIds()).toContain(actualId);
+		expect(storedIds()).not.toContain(legacyId);
 	});
 });

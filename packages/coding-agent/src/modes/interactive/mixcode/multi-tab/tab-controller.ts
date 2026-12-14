@@ -1,7 +1,8 @@
 /** Own the fork's tab-manager and shared-layout lifecycle for InteractiveMode. */
 import type { AgentSessionRuntime, CreateAgentSessionRuntimeFactory } from "../../../../core/agent-session-runtime.ts";
 import { SharedTabLayout } from "../../../../core/mixcode/multi-tab/shared-tab-layout.ts";
-import { type AgentTab, TabManager } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
+import { type AgentTab, type LayoutChangeReason, TabManager } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
+import { raceWithAbortSignal } from "../../../../utils/abort.ts";
 import {
 	handleCloseTab,
 	handleNewTab,
@@ -26,7 +27,7 @@ export interface TabControllerOptions {
 	readonly workdir: string;
 	readonly sessionDir: string;
 	readonly onTabsChanged: () => void;
-	readonly onLayoutChanged: () => void;
+	readonly onLayoutChanged: (reason: LayoutChangeReason) => void;
 	readonly onTabClosed: (tabId: string, removedIndex: number) => void;
 	readonly onTabSettled: (tabId: string) => void;
 	readonly onBackgroundCompletion: () => void;
@@ -90,16 +91,29 @@ export class TabController {
 		this.sharedLayout?.publish();
 	}
 
+	/** Coalesce and asynchronously publish background tab metadata changes. */
+	schedulePublish(): void {
+		this.sharedLayout?.schedulePublish();
+	}
+
 	/** Record the focused tab, which no delta publish covers. */
 	publishFocus(): void {
 		this.sharedLayout?.publishFocus();
 	}
 
 	/** Stop peer synchronization and dispose all runtimes. */
-	async dispose(fallbackRuntime: AgentSessionRuntime): Promise<void> {
-		this.sharedLayout?.dispose();
-		if (this.manager) await this.manager.dispose();
-		else await fallbackRuntime.dispose();
+	async dispose(fallbackRuntime: AgentSessionRuntime, terminalLost?: AbortSignal): Promise<void> {
+		try {
+			if (this.sharedLayout && !terminalLost?.aborted) {
+				await raceWithAbortSignal(this.sharedLayout.flush(), terminalLost);
+			}
+		} catch (error) {
+			if (!terminalLost?.aborted) throw error;
+		} finally {
+			this.sharedLayout?.dispose();
+			if (this.manager) await this.manager.dispose();
+			else await fallbackRuntime.dispose();
+		}
 	}
 
 	/** Run a tab lifecycle command against this controller's owned tab set. */

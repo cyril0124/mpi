@@ -212,6 +212,7 @@ function renderChip(item: TabBarItem, active: boolean, markPainter: (text: strin
 interface Chip {
 	id: string;
 	text: string;
+	width: number;
 }
 
 /** Resolved chip layout for one frame: the rows to paint and the labels that frame them. */
@@ -227,9 +228,11 @@ interface ChipLayout {
 	homeId: string | undefined;
 }
 
-/** A chip window that fits, with the counts that ranked it against other windows. */
-interface WindowFit {
-	rows: Chip[][];
+/** A candidate index window that fits, with the counts that ranked it against other windows. */
+interface WindowRangeFit {
+	start: number;
+	end: number;
+	budget: number;
 	/** Chips the window keeps visible. */
 	visible: number;
 	hiddenLeft: number;
@@ -237,10 +240,20 @@ interface WindowFit {
 }
 
 /**
+ * Visible cell width of one rendered chip without paying for SGR painting.
+ * A leading modifier can form a grapheme with the space before the title,
+ * so measure them together. The focus mark replaces one cell of padding.
+ */
+function chipVisibleWidth(item: TabBarItem): number {
+	const glyph = tabStatusGlyph(item.status, item.unread, item.waiting === true);
+	return visibleWidth(` ${glyph} ${item.title} `);
+}
+
+/**
  * Whether `candidate` beats `best`: more visible chips first, then the smaller
  * left/right imbalance, then fewer hidden on the left.
  */
-function prefersWindow(candidate: WindowFit, best: WindowFit | undefined): boolean {
+function prefersWindow(candidate: WindowRangeFit, best: WindowRangeFit | undefined): boolean {
 	if (!best) return true;
 	if (candidate.visible !== best.visible) return candidate.visible > best.visible;
 	const candidateImbalance = Math.abs(candidate.hiddenLeft - candidate.hiddenRight);
@@ -249,29 +262,54 @@ function prefersWindow(candidate: WindowFit, best: WindowFit | undefined): boole
 	return candidate.hiddenLeft < best.hiddenLeft;
 }
 
-/** Greedy row packing; a chip is never split. Undefined when a chip cannot fit its row. */
-function packRows(
-	chips: readonly Chip[],
-	budgetForRow: (rowIndex: number) => number,
+/**
+ * Largest end index in `[start, total - 1]` that greedy row packing fits into
+ * `maxRows` rows of `budget` columns, or `start - 1` when even `start` cannot fit.
+ */
+function greedyMaxEnd(
+	start: number,
+	total: number,
+	widthAt: (index: number) => number,
+	budget: number,
 	maxRows: number,
-): Chip[][] | undefined {
+): number {
+	let rowCount = 1;
+	let used = 0;
+	let last = start - 1;
+	for (let index = start; index < total; index += 1) {
+		const chipWidth = widthAt(index);
+		if (used > 0 && used + 1 + chipWidth > budget) {
+			rowCount += 1;
+			if (rowCount > maxRows || chipWidth > budget) break;
+			used = chipWidth;
+		} else if (used === 0) {
+			if (chipWidth > budget) break;
+			used = chipWidth;
+		} else {
+			used += 1 + chipWidth;
+		}
+		last = index;
+	}
+	return last;
+}
+
+/** Greedy row packing of already-rendered chips; a chip is never split. */
+function packRenderedChips(chips: readonly Chip[], budget: number, maxRows: number): Chip[][] | undefined {
 	const rows: Chip[][] = [];
 	let row: Chip[] = [];
 	let used = 0;
 	for (const chip of chips) {
-		const width = visibleWidth(chip.text);
-		const budget = budgetForRow(rows.length);
-		if (used > 0 && used + 1 + width > budget) {
+		if (used > 0 && used + 1 + chip.width > budget) {
 			rows.push(row);
 			if (rows.length >= maxRows) return undefined;
 			row = [];
 			used = 0;
-			if (width > budgetForRow(rows.length)) return undefined;
-		} else if (used === 0 && width > budget) {
+			if (chip.width > budget) return undefined;
+		} else if (used === 0 && chip.width > budget) {
 			return undefined;
 		}
 		row.push(chip);
-		used = used === 0 ? width : used + 1 + width;
+		used = used === 0 ? chip.width : used + 1 + chip.width;
 	}
 	if (row.length > 0) rows.push(row);
 	return rows.length > 0 ? rows : undefined;
@@ -284,7 +322,10 @@ function overflowHint(side: "left" | "right", count: number): string | undefined
 
 /** Columns one overflow hint takes, its leading separator included. */
 function overflowHintWidth(side: "left" | "right", count: number): number {
-	return visibleWidth(overflowHint(side, count) ?? "");
+	if (count <= 0) return 0;
+	const digits = count < 10 ? 1 : count < 100 ? 2 : count < 1000 ? 3 : String(count).length;
+	// Left is ` +<n> … ` (5 fixed cells), right is ` … +<n>` (4 fixed cells).
+	return (side === "left" ? 5 : 4) + digits;
 }
 
 /** Whether the full Home label would take more of the row than the pinned budget allows. */
@@ -347,13 +388,9 @@ export class TabBar implements Component {
 			return [`${cluster.painted}${renderTabRuleChrome(width - cluster.width, model.agentChrome, markPainter)}`];
 		}
 		if (model.tabs.length === 0 && !model.home) return [];
-		const chips: Chip[] = model.tabs.map((item) => ({
-			id: item.id,
-			text: renderChip(item, item.id === model.activeId, markPainter),
-		}));
-		if (chips.length === 0) return this.renderHomeOnly(width, model, markPainter);
+		if (model.tabs.length === 0) return this.renderHomeOnly(width, model, markPainter);
 		const maxRows = Math.max(1, model.maxRows ?? Number.POSITIVE_INFINITY);
-		const layout = this.resolveChipWindow(chips, model, width, maxRows);
+		const layout = this.resolveChipWindow(model, width, maxRows, markPainter);
 		return this.assembleChipLines(width, model, layout, markPainter);
 	}
 
@@ -372,45 +409,91 @@ export class TabBar implements Component {
 	 * the window {@link findWindow} prefers, and the active chip alone when nothing fits. Home
 	 * abbreviates before the window search gives chips up.
 	 */
-	private resolveChipWindow(chips: readonly Chip[], model: TabBarModel, width: number, maxRows: number): ChipLayout {
+	private resolveChipWindow(
+		model: TabBarModel,
+		width: number,
+		maxRows: number,
+		markPainter: (text: string) => string,
+	): ChipLayout {
+		const tabs = model.tabs;
+		const total = tabs.length;
+		// The window search may measure off-screen chips, but only visible chips need painting.
+		const measuredWidths = new Array<number | undefined>(total);
+		const widthAt = (index: number): number => {
+			let cached = measuredWidths[index];
+			if (cached === undefined) {
+				cached = chipVisibleWidth(tabs[index]!);
+				measuredWidths[index] = cached;
+			}
+			return cached;
+		};
+		const renderRange = (start: number, end: number): Chip[] => {
+			const rendered: Chip[] = [];
+			for (let index = start; index <= end; index += 1) {
+				const item = tabs[index]!;
+				rendered.push({
+					id: item.id,
+					text: renderChip(item, item.id === model.activeId, markPainter),
+					width: widthAt(index),
+				});
+			}
+			return rendered;
+		};
+
 		const home = model.home;
 		const homeActive = home !== undefined && model.activeId === home.id;
 		const fullHomeText = home ? ` ${home.label} ` : undefined;
-		/** Pack the agent chips with the given leading Home chip; undefined when they do not fit. */
-		const packWithHome = (homeText: string | undefined): { rows: Chip[][]; prefix: number } | undefined => {
+		/** Pack all agent chips with the given leading Home chip; undefined when they overflow. */
+		const packAllWithHome = (homeText: string | undefined): { prefix: number; budget: number } | undefined => {
 			const prefix = homeText === undefined ? 0 : visibleWidth(homeText) + 1;
-			const rows = packRows(chips, () => width - prefix, maxRows);
-			return rows ? { rows, prefix } : undefined;
+			const budget = width - prefix;
+			if (budget <= 0) return undefined;
+			return greedyMaxEnd(0, total, widthAt, budget, maxRows) === total - 1 ? { prefix, budget } : undefined;
 		};
 
 		let homeText = fullHomeText;
-		let packed = packWithHome(homeText);
-		if (!packed && home && !homeActive && packedHomeNeedsAbbreviation(fullHomeText!, width)) {
+		let packedAll = packAllWithHome(homeText);
+		if (!packedAll && home && !homeActive && packedHomeNeedsAbbreviation(fullHomeText!, width)) {
 			homeText = HOME_COMPACT_LABEL;
-			packed = packWithHome(homeText);
+			packedAll = packAllWithHome(homeText);
 		}
-		const prefix = packed?.prefix ?? (homeText === undefined ? 0 : visibleWidth(homeText) + 1);
-		const activeIndex = chips.findIndex((chip) => chip.id === model.activeId);
+		const prefix = packedAll?.prefix ?? (homeText === undefined ? 0 : visibleWidth(homeText) + 1);
 
-		let rows = packed?.rows;
-		let hiddenLeft = 0;
-		let hiddenRight = 0;
-		if (!rows) {
-			const candidate = this.findWindow(chips, activeIndex >= 0 ? activeIndex : 0, width, maxRows, prefix);
-			rows = candidate?.rows;
-			hiddenLeft = candidate?.hiddenLeft ?? 0;
-			hiddenRight = candidate?.hiddenRight ?? 0;
+		if (packedAll) {
+			const rows = packRenderedChips(renderRange(0, total - 1), packedAll.budget, maxRows)!;
+			return { rows, homeText, prefix, hiddenLeft: 0, hiddenRight: 0, homeId: home?.id };
 		}
-		if (!rows) {
-			// Nothing fits: keep the active chip alone, truncated if needed.
-			const chip = chips[activeIndex >= 0 ? activeIndex : 0]!;
-			const text =
-				visibleWidth(chip.text) > Math.max(1, width - prefix)
-					? truncateToWidth(chip.text, Math.max(1, width - prefix), ELLIPSIS)
-					: chip.text;
-			rows = [[{ id: chip.id, text }]];
+
+		const activeIndex = tabs.findIndex((item) => item.id === model.activeId);
+		const preferred = activeIndex >= 0 ? activeIndex : 0;
+		const candidate = this.findWindow(total, preferred, width, maxRows, prefix, widthAt);
+		if (candidate) {
+			const rows = packRenderedChips(renderRange(candidate.start, candidate.end), candidate.budget, maxRows)!;
+			return {
+				rows,
+				homeText,
+				prefix,
+				hiddenLeft: candidate.hiddenLeft,
+				hiddenRight: candidate.hiddenRight,
+				homeId: home?.id,
+			};
 		}
-		return { rows, homeText, prefix, hiddenLeft, hiddenRight, homeId: home?.id };
+
+		// Nothing fits: keep the active chip alone, truncated if needed.
+		const item = tabs[preferred]!;
+		const rendered = renderChip(item, item.id === model.activeId, markPainter);
+		const chipWidth = widthAt(preferred);
+		const maxChipWidth = Math.max(1, width - prefix);
+		const text = chipWidth > maxChipWidth ? truncateToWidth(rendered, maxChipWidth, ELLIPSIS) : rendered;
+		const finalWidth = chipWidth > maxChipWidth ? visibleWidth(text) : chipWidth;
+		return {
+			rows: [[{ id: item.id, text, width: finalWidth }]],
+			homeText,
+			prefix,
+			hiddenLeft: 0,
+			hiddenRight: 0,
+			homeId: home?.id,
+		};
 	}
 
 	/** Paint the resolved rows, recording the hit region each chip covers. */
@@ -432,17 +515,18 @@ export class TabBar implements Component {
 			const isLast = rowIndex === rows.length - 1;
 			const rowChips = rows[rowIndex]!;
 			let line = isFirst ? "" : " ".repeat(indent);
-			let x = visibleWidth(line);
+			let x = isFirst ? 0 : indent;
 			if (isFirst && homeText !== undefined) {
 				const homeChip = this.renderHomeChip(homeText, homeActive, markPainter);
+				const homeWidth = visibleWidth(homeText);
 				line += homeChip;
-				this.hitRegions.push({ id: homeId!, row: 0, start: 0, end: Math.max(0, visibleWidth(homeText) - 1) });
-				x += visibleWidth(homeText);
+				this.hitRegions.push({ id: homeId!, row: 0, start: 0, end: Math.max(0, homeWidth - 1) });
+				x += homeWidth;
 			}
 			const leftHint = overflowHint("left", hiddenLeft);
 			if (isFirst && leftHint !== undefined) {
 				line += theme.fg("dim", leftHint);
-				x += visibleWidth(leftHint);
+				x += overflowHintWidth("left", hiddenLeft);
 			}
 			if (isFirst && homeText !== undefined && rowChips.length > 0) {
 				line += " ";
@@ -454,10 +538,9 @@ export class TabBar implements Component {
 					line += " ";
 					x += 1;
 				}
-				const chipWidth = visibleWidth(chip.text);
-				this.hitRegions.push({ id: chip.id, row: rowIndex, start: x, end: x + chipWidth - 1 });
+				this.hitRegions.push({ id: chip.id, row: rowIndex, start: x, end: x + chip.width - 1 });
 				line += chip.text;
-				x += chipWidth;
+				x += chip.width;
 			}
 			const rightHint = overflowHint("right", hiddenRight);
 			if (isLast && rightHint !== undefined) line += theme.fg("dim", rightHint);
@@ -487,33 +570,76 @@ export class TabBar implements Component {
 	}
 
 	/**
-	 * Smallest window of chips that contains `preferred` and fits the width,
+	 * Optimal window of chips that contains `preferred` and fits the width,
 	 * preferring more visible chips, then a smaller left/right imbalance, then
 	 * fewer hidden on the left.
+	 *
+	 * Walks `start` downward from `preferred` until even the zero-hint budget
+	 * cannot pack `[start..preferred]`, and for each `start` checks only the
+	 * distinct right-hint widths reachable in `[preferred..maxEnd]` (typically 1).
 	 */
 	private findWindow(
-		chips: readonly Chip[],
+		total: number,
 		preferred: number,
 		width: number,
 		maxRows: number,
-		prefix = 0,
-	): WindowFit | undefined {
-		let best: WindowFit | undefined;
-		for (let start = 0; start <= preferred; start += 1) {
-			for (let end = preferred; end < chips.length; end += 1) {
-				const hiddenLeft = start;
-				const hiddenRight = chips.length - 1 - end;
-				// Home, its gutter, and the left hint occupy the first row, and the
-				// wrapped rows indent to that same column, so every row shares one
-				// budget. The right hint is reserved on every row so the last row fits.
-				const budget = Math.max(
-					1,
-					width - prefix - overflowHintWidth("left", hiddenLeft) - overflowHintWidth("right", hiddenRight),
-				);
-				const rows = packRows(chips.slice(start, end + 1), () => budget, maxRows);
-				if (!rows) continue;
-				const candidate: WindowFit = { rows, visible: end - start + 1, hiddenLeft, hiddenRight };
+		prefix: number,
+		widthAt: (index: number) => number,
+	): WindowRangeFit | undefined {
+		const maxRowBudget = Math.max(1, width - prefix);
+		const maxRightHint = overflowHintWidth("right", total - 1 - preferred);
+		let best: WindowRangeFit | undefined;
+
+		for (let start = preferred; start >= 0; start -= 1) {
+			const leftHint = overflowHintWidth("left", start);
+			// Home, its gutter, and the left hint occupy the first row, and the
+			// wrapped rows indent to that same column, so every row shares one
+			// budget. The right hint is reserved on every row so the last row fits.
+			const baseBudget = width - prefix - leftHint;
+
+			// If `[start..preferred]` overflows even with zero hints, no earlier `start`
+			// can fit either because row packing is monotonic in both chips and budget.
+			if (leftHint > 0 && greedyMaxEnd(start, total, widthAt, maxRowBudget, maxRows) < preferred) {
+				break;
+			}
+
+			const maxEnd = greedyMaxEnd(start, total, widthAt, Math.max(1, baseBudget), maxRows);
+			if (maxEnd < preferred) continue;
+
+			if (maxEnd === total - 1) {
+				const candidate: WindowRangeFit = {
+					start,
+					end: maxEnd,
+					budget: Math.max(1, baseBudget),
+					visible: maxEnd - start + 1,
+					hiddenLeft: start,
+					hiddenRight: 0,
+				};
 				if (prefersWindow(candidate, best)) best = candidate;
+				continue;
+			}
+
+			// Right-hint width is monotonically non-increasing in `end`; testing each
+			// distinct width from smallest (largest budget) to largest finds the widest
+			// feasible `end` for this `start` on the first hit.
+			const minRightHint = overflowHintWidth("right", total - 1 - maxEnd);
+			for (let rightHint = minRightHint; rightHint <= maxRightHint; rightHint += 1) {
+				const budget = Math.max(1, baseBudget - rightHint);
+				const end = greedyMaxEnd(start, total, widthAt, budget, maxRows);
+				if (end < preferred) break;
+				const hiddenRight = total - 1 - end;
+				if (overflowHintWidth("right", hiddenRight) <= rightHint) {
+					const candidate: WindowRangeFit = {
+						start,
+						end,
+						budget,
+						visible: end - start + 1,
+						hiddenLeft: start,
+						hiddenRight,
+					};
+					if (prefersWindow(candidate, best)) best = candidate;
+					break;
+				}
 			}
 		}
 		return best;

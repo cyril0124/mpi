@@ -1,4 +1,4 @@
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it } from "vitest";
 import { TabBar, type TabBarModel } from "../../src/modes/interactive/components/mixcode/multi-tab/tab-bar.ts";
 import { initTheme, theme } from "../../src/modes/interactive/theme/theme.ts";
@@ -229,6 +229,25 @@ describe("tab bar hover", () => {
 });
 
 describe("tab bar clicks", () => {
+	it("selects the focus mark after a title starting with an emoji modifier", () => {
+		const selected: string[] = [];
+		const bar = new TabBar(
+			() => ({
+				tabs: [
+					{ id: "A", title: "\u{1F3FD}x", status: "idle", unread: false, recentRank: -1 },
+					{ id: "B", title: "B", status: "idle", unread: false, recentRank: -1 },
+				],
+				activeId: "B",
+			}),
+			(id) => selected.push(id),
+		);
+		const row = plain(bar.render(40)[0]!);
+		expect(row).toContain("▌- B");
+		const focusX = visibleWidth(row.slice(0, row.indexOf("▌")));
+		bar.handleMouse(click(focusX, 0));
+		expect(selected).toEqual(["B"]);
+	});
+
 	it("maps a click in any row to the chip under the pointer", () => {
 		const selected: string[] = [];
 		const bar = new TabBar(
@@ -269,5 +288,151 @@ describe("tab bar clicks", () => {
 		expect(lines[0]).toContain(theme.fg("error", "×"));
 		expect(lines[0]).toContain(theme.bg("selectedBg", theme.fg("borderAccent", theme.bold(" VIM "))));
 		expect(lines[0]).toContain(theme.fg("dim", "· ZEN"));
+	});
+});
+
+describe("tab bar overflow window equivalence", () => {
+	function bruteForceVisibleRange(
+		titles: readonly string[],
+		preferred: number,
+		width: number,
+		maxRows: number,
+		prefix: number,
+	): { start: number; end: number } | undefined {
+		const widths = titles.map((title) => 4 + title.length);
+		const hintWidth = (side: "left" | "right", count: number) =>
+			count <= 0 ? 0 : (side === "left" ? 5 : 4) + String(count).length;
+		const fits = (start: number, end: number, budget: number): boolean => {
+			let rows = 1;
+			let used = 0;
+			for (let i = start; i <= end; i += 1) {
+				const w = widths[i]!;
+				if (used > 0 && used + 1 + w > budget) {
+					rows += 1;
+					if (rows > maxRows || w > budget) return false;
+					used = w;
+				} else if (used === 0) {
+					if (w > budget) return false;
+					used = w;
+				} else {
+					used += 1 + w;
+				}
+			}
+			return true;
+		};
+
+		let best: { start: number; end: number; visible: number; hiddenLeft: number; hiddenRight: number } | undefined;
+		for (let start = 0; start <= preferred; start += 1) {
+			for (let end = preferred; end < titles.length; end += 1) {
+				const hiddenLeft = start;
+				const hiddenRight = titles.length - 1 - end;
+				const budget = Math.max(
+					1,
+					width - prefix - hintWidth("left", hiddenLeft) - hintWidth("right", hiddenRight),
+				);
+				if (!fits(start, end, budget)) continue;
+				const cand = { start, end, visible: end - start + 1, hiddenLeft, hiddenRight };
+				if (
+					!best ||
+					cand.visible > best.visible ||
+					(cand.visible === best.visible &&
+						Math.abs(cand.hiddenLeft - cand.hiddenRight) < Math.abs(best.hiddenLeft - best.hiddenRight)) ||
+					(cand.visible === best.visible &&
+						Math.abs(cand.hiddenLeft - cand.hiddenRight) === Math.abs(best.hiddenLeft - best.hiddenRight) &&
+						cand.hiddenLeft < best.hiddenLeft)
+				) {
+					best = cand;
+				}
+			}
+		}
+		return best ? { start: best.start, end: best.end } : undefined;
+	}
+
+	it("matches brute-force optimal window across power-of-10 hint transitions and large tab counts", () => {
+		const cases = [
+			{ count: 25, preferred: 10, width: 55, maxRows: 2, home: false },
+			{ count: 25, preferred: 14, width: 64, maxRows: 2, home: true },
+			{ count: 40, preferred: 20, width: 80, maxRows: 3, home: true },
+			{ count: 120, preferred: 100, width: 90, maxRows: 2, home: false },
+			{ count: 120, preferred: 110, width: 70, maxRows: 3, home: true },
+			{ count: 150, preferred: 75, width: 140, maxRows: 4, home: true },
+		];
+
+		for (const testCase of cases) {
+			const titles = Array.from({ length: testCase.count }, (_, i) => `t${i}-${"x".repeat(i % 5)}`);
+			const home = testCase.home ? { id: "home", label: "MixCode Home" } : undefined;
+			const bar = new TabBar(
+				() => ({
+					tabs: titles.map((title, i) => ({
+						id: `t${i}`,
+						title,
+						status: "idle" as const,
+						unread: false,
+						recentRank: -1,
+					})),
+					activeId: `t${testCase.preferred}`,
+					rulePainter: (text) => text,
+					maxRows: testCase.maxRows,
+					...(home ? { home } : {}),
+				}),
+				() => {},
+			);
+			const lines = bar.render(testCase.width).map(plain);
+			const chipRows = lines.slice(0, -1).join("\n");
+			const fullHomePrefix = home ? ` ${home.label} `.length + 1 : 0;
+			const abbreviated = home !== undefined && ` ${home.label} `.length / Math.max(1, testCase.width) > 0.15;
+			const prefix = home ? (abbreviated ? " H ".length + 1 : fullHomePrefix) : 0;
+			const expected = bruteForceVisibleRange(titles, testCase.preferred, testCase.width, testCase.maxRows, prefix)!;
+
+			expect(chipRows).toContain(`- ${titles[expected.start]} `);
+			expect(chipRows).toContain(`- ${titles[expected.end]} `);
+			if (expected.start > 0) expect(chipRows).toContain(`+${expected.start} …`);
+			if (expected.end < testCase.count - 1) expect(chipRows).toContain(`… +${testCase.count - 1 - expected.end}`);
+		}
+	});
+
+	it("renders and hit-tests 120 CJK/shimmer tabs within terminal width end to end", () => {
+		const clicked: string[] = [];
+		const tabs = Array.from({ length: 120 }, (_, i) => ({
+			id: `t${i}`,
+			title: i % 3 === 0 ? `任务${i}` : `worker-${i}`,
+			status: i % 5 === 0 ? ("running" as const) : ("idle" as const),
+			unread: i % 4 === 0,
+			recentRank: i === 59 ? 0 : -1,
+			color: i % 7 === 0 ? ("cyan" as const) : undefined,
+			activatedAt: i === 60 ? Date.now() - 400 : undefined,
+		}));
+		const bar = new TabBar(
+			() => ({
+				tabs,
+				activeId: "t60",
+				home: { id: "home", label: "MixCode Home" },
+				rulePainter: (text) => text,
+				maxRows: 2,
+			}),
+			(id) => clicked.push(id),
+		);
+
+		const width = 90;
+		const lines = bar.render(width);
+		expect(lines.length).toBe(3); // 2 chip rows + rule row
+		for (const line of lines) {
+			expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+		}
+		const row0Plain = plain(lines[0]!);
+		// Home chip sits at x=0..2 (" H "), clicking it selects "home".
+		bar.handleMouse({ ...click(1, 0), type: "press" });
+		bar.handleMouse(click(1, 0));
+		// Clicking inside the active chip's rendered title selects "t60".
+		const activeRow = lines.slice(0, -1).findIndex((line) => plain(line).includes("任务60"));
+		expect(activeRow).toBeGreaterThanOrEqual(0);
+		const activePlain = plain(lines[activeRow]!);
+		const beforeActive = activePlain.slice(0, activePlain.indexOf("任务60"));
+		const activeX = visibleWidth(beforeActive);
+		bar.handleMouse({ ...click(activeX, activeRow), type: "press" });
+		bar.handleMouse(click(activeX, activeRow));
+
+		expect(row0Plain).toContain(" H ");
+		expect(clicked).toEqual(["home", "t60"]);
 	});
 });

@@ -61,6 +61,8 @@ export interface AgentTab {
 	compactionReason?: Extract<AgentSessionEvent, { type: "compaction_start" }>["reason"];
 	/** True when a background tab finished a turn the user has not viewed yet. */
 	unread: boolean;
+	/** Distinguishes a local read from an unchanged badge when a turn finishes and is read within one debounce window. */
+	readRevision?: number;
 	/**
 	 * True from the moment the tab exists until its runtime is bound and it can run a
 	 * turn. The chip shows a spinner while it holds, and `status` is left untouched.
@@ -173,6 +175,9 @@ function assertTabIdle(tab: AgentTab, action: "close" | "delete"): void {
 	if (phrase) throw new Error(`Cannot ${action} a session while ${phrase}`);
 }
 
+/** Whether a layout change needs immediate disk publication or can coalesce asynchronously. */
+export type LayoutChangeReason = "immediate" | "deferred";
+
 export interface TabManagerOptions {
 	initialRuntime: AgentSessionRuntime;
 	initialTitle: string;
@@ -182,8 +187,8 @@ export interface TabManagerOptions {
 	agentDir: string;
 	/** Called after any tab/status mutation so the UI can re-render the bar. */
 	onTabsChanged: () => void;
-	/** Called only when the tab set/order/title/color changes (not on status changes). */
-	onLayoutChanged?: () => void;
+	/** Called only when the tab set/order/title/color/unread changes (not on status changes). */
+	onLayoutChanged?: (reason: LayoutChangeReason) => void;
 	/** Attach host callbacks (rebind/invalidate) to each newly attached runtime. */
 	configureRuntime: (runtime: AgentSessionRuntime) => void;
 	/** Called after a tab has recorded its deferred output, even when its transcript is parked. */
@@ -203,7 +208,7 @@ export class TabManager {
 	private readonly agentDir: string;
 	private readonly customSessionDir: string | undefined;
 	private readonly onTabsChanged: () => void;
-	private readonly onLayoutChanged: (() => void) | undefined;
+	private readonly onLayoutChanged: ((reason: LayoutChangeReason) => void) | undefined;
 	private readonly configureRuntime: (runtime: AgentSessionRuntime) => void;
 	private readonly onTabSettled: ((tabId: string) => void) | undefined;
 	private readonly onBackgroundCompletion: (() => void) | undefined;
@@ -278,6 +283,7 @@ export class TabManager {
 		const tab = this.get(id);
 		if (!tab) throw new Error(`Unknown tab: ${id}`);
 		const wasUnread = tab.unread;
+		if (wasUnread) tab.readRevision = (tab.readRevision ?? 0) + 1;
 		tab.unread = false;
 		if (tab.status === "done") tab.status = "idle";
 		const focused = this.focus(tab);
@@ -772,6 +778,7 @@ export class TabManager {
 	setColor(id: string, color: TabColorName | undefined): void {
 		const tab = this.get(id);
 		if (!tab) throw new Error(`Unknown tab: ${id}`);
+		if (tab.color === color) return;
 		tab.color = color;
 		this.notifyLayoutChanged();
 		this.onTabsChanged();
@@ -875,7 +882,7 @@ export class TabManager {
 	 */
 	setUnread(id: string, unread: boolean): void {
 		const tab = this.get(id);
-		if (!tab) return;
+		if (!tab || tab.unread === unread) return;
 		tab.unread = unread;
 		this.onTabsChanged();
 	}
@@ -993,11 +1000,11 @@ export class TabManager {
 	}
 
 	/** Adopt a session name as the tab title, uniquified against the other tabs. */
-	private applySessionTitle(tab: AgentTab, name: string): void {
+	private applySessionTitle(tab: AgentTab, name: string, reason: LayoutChangeReason = "immediate"): void {
 		const others = this.tabs.filter((item) => item.id !== tab.id).map((item) => item.title);
 		tab.title = uniquifyTitle(name, others);
 		tab.autoTitle = false;
-		this.notifyLayoutChanged();
+		this.notifyLayoutChanged(reason);
 		this.onTabsChanged();
 	}
 
@@ -1016,8 +1023,8 @@ export class TabManager {
 		this.onTabsChanged();
 	}
 
-	private notifyLayoutChanged(): void {
-		this.onLayoutChanged?.();
+	private notifyLayoutChanged(reason: LayoutChangeReason = "immediate"): void {
+		this.onLayoutChanged?.(reason);
 	}
 
 	private handleTabEvent(tab: AgentTab, event: AgentSessionEvent): void {
@@ -1072,7 +1079,7 @@ export class TabManager {
 				tab.unread = !isWatched;
 				// The badge is persisted state, so report the set the way `markDone` does;
 				// otherwise the peer layout sync adopts the stale disk value and drops it.
-				if (tab.unread !== wasUnread) this.notifyLayoutChanged();
+				if (tab.unread !== wasUnread) this.notifyLayoutChanged("deferred");
 				break;
 			}
 			case "compaction_start":
@@ -1092,7 +1099,7 @@ export class TabManager {
 				if (tab.titleLocked) return;
 				const name = event.name?.trim();
 				if (!name) return;
-				this.applySessionTitle(tab, name);
+				this.applySessionTitle(tab, name, "deferred");
 				return;
 			}
 			default:

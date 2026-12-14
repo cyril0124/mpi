@@ -1,22 +1,34 @@
 import { getDefaultSessionDir } from "../../session-manager.ts";
 import {
 	forgetOpenTabs,
+	isStateLockHeldAsync,
 	mutateOpenTabs,
 	readTabMeta,
 	replaceOpenTabSessionIds,
 	resolveSessionPath,
 	saveTabMeta,
+	saveTabMetaAsync,
+	stateFilePath,
 	type TabLayoutEntry,
+	type TabMetaUpdate,
+	waitForStateLockAsync,
 	writeOpenTabs,
 } from "./mixcode-state.ts";
 import { type PeerTabSync, startPeerTabSync } from "./peer-tab-sync.ts";
 import { ensureTabSessionPersisted } from "./tab-layout-file.ts";
 import { type AgentTab, type TabManager, tabBusyPhrase, tabSessionId, tabWorkdir } from "./tab-manager.ts";
 
+/** Coalescing window for background metadata updates (e.g. unread badges on `agent_settled`). */
+const DEFAULT_DEFERRED_PUBLISH_DEBOUNCE_MS = 150;
+
+interface TabMetaSnapshot extends TabLayoutEntry {
+	readRevision: number;
+}
+
 interface TabSnapshot {
 	id: string;
 	tab: AgentTab;
-	meta: TabLayoutEntry;
+	meta: TabMetaSnapshot;
 }
 
 export interface SharedTabLayoutOptions {
@@ -29,6 +41,40 @@ export interface SharedTabLayoutOptions {
 	/** Bind a tab opened for a peer in the background, so its chip leaves the loading state. */
 	onTabOpened: (tab: AgentTab) => void;
 	onError: (error: unknown) => void;
+	/** Debounce window in milliseconds for deferred metadata flushes. Default: 150. */
+	deferredDebounceMs?: number;
+}
+
+function sameBadge(previous: TabMetaSnapshot, next: TabMetaSnapshot): boolean {
+	return previous.unread === next.unread && previous.readRevision === next.readRevision;
+}
+
+function sameTabMeta(previous: TabMetaSnapshot | undefined, next: TabMetaSnapshot): boolean {
+	if (!previous) return false;
+	return (
+		previous.sessionId === next.sessionId &&
+		previous.title === next.title &&
+		previous.autoTitle === next.autoTitle &&
+		previous.titleLocked === next.titleLocked &&
+		previous.workdir === next.workdir &&
+		previous.color === next.color &&
+		sameBadge(previous, next)
+	);
+}
+
+function buildMetaPatch(previous: TabMetaSnapshot | undefined, meta: TabMetaSnapshot, full: boolean): TabMetaUpdate {
+	if (!previous || full || previous.sessionId !== meta.sessionId) return meta;
+	return {
+		sessionId: meta.sessionId,
+		...(meta.title !== previous.title ||
+		meta.autoTitle !== previous.autoTitle ||
+		meta.titleLocked !== previous.titleLocked
+			? { title: meta.title, autoTitle: meta.autoTitle, titleLocked: meta.titleLocked }
+			: {}),
+		...(meta.color !== previous.color ? { color: meta.color } : {}),
+		...(meta.workdir !== previous.workdir ? { workdir: meta.workdir } : {}),
+		...(!sameBadge(previous, meta) ? { unread: meta.unread } : {}),
+	};
 }
 
 /**
@@ -58,15 +104,23 @@ function keepLocalPlacementOfAddedTabs(
 /** Publish local layout changes and reconcile remote changes through the same tab queue. */
 export class SharedTabLayout {
 	private readonly options: SharedTabLayoutOptions;
+	private readonly deferredDebounceMs: number;
 	private baseline: TabSnapshot[] = [];
+	private metaBaseline = new Map<string, TabMetaSnapshot>();
+	private inFlightMeta = new Map<string, TabMetaSnapshot>();
 	private activeSessionId: string | undefined;
 	private suspensionDepth = 0;
 	private sync: PeerTabSync | undefined;
+	private deferredTimer: ReturnType<typeof setTimeout> | undefined;
+	private activeMetaWrite: Promise<void> | undefined;
+	private pendingMetaFlush = false;
+	private pendingMetaReplace = false;
 	private started = false;
 	private disposed = false;
 
 	constructor(options: SharedTabLayoutOptions) {
 		this.options = options;
+		this.deferredDebounceMs = options.deferredDebounceMs ?? DEFAULT_DEFERRED_PUBLISH_DEBOUNCE_MS;
 	}
 
 	/** Seed local sessions without replacing peer entries, then begin polling. */
@@ -83,6 +137,10 @@ export class SharedTabLayout {
 			getLocalSessionIds: () => this.snapshot().map((tab) => tab.meta.sessionId),
 			execute: (operation) =>
 				this.options.enqueue(async () => {
+					if (this.disposed) return;
+					// Flush any coalesced local metadata before peer reconciliation reads disk,
+					// so `adoptStoredTabMeta()` cannot overwrite a freshly set unread badge.
+					await this.flush();
 					if (this.disposed) return;
 					this.suspensionDepth++;
 					try {
@@ -106,6 +164,8 @@ export class SharedTabLayout {
 				// for the stale one again and opens another tab.
 				const actualId = tabSessionId(tab);
 				if (actualId !== sessionId) {
+					await waitForStateLockAsync(`${stateFilePath(this.options.workdir)}.lock`);
+					if (this.disposed) return;
 					try {
 						replaceOpenTabSessionIds(this.options.workdir, [{ from: sessionId, to: actualId }]);
 					} catch (error) {
@@ -164,10 +224,56 @@ export class SharedTabLayout {
 	/** Persist only the deltas since the previous local mutation; report failures for retry. */
 	publish(): void {
 		if (!this.started || this.disposed || this.suspensionDepth > 0) return;
+		this.clearDeferredTimer();
 		try {
 			this.publishChanges(false);
 		} catch (error) {
 			this.options.onError(error);
+		}
+	}
+
+	/**
+	 * Coalesce background metadata changes (such as unread badges when many tabs
+	 * finish turns together) and flush them asynchronously so high-latency
+	 * filesystems never block the TUI event loop.
+	 */
+	schedulePublish(): void {
+		if (!this.started || this.disposed || this.suspensionDepth > 0) return;
+		if (this.activeMetaWrite) {
+			this.pendingMetaFlush = true;
+			return;
+		}
+		this.clearDeferredTimer();
+		this.deferredTimer = setTimeout(() => {
+			this.deferredTimer = undefined;
+			void this.runDeferredPublish();
+		}, this.deferredDebounceMs);
+		this.deferredTimer.unref?.();
+	}
+
+	/** Await any scheduled or in-flight deferred metadata write. */
+	async flush(): Promise<void> {
+		if (!this.started || this.disposed) return;
+		while (!this.disposed) {
+			if (this.activeMetaWrite) {
+				await this.activeMetaWrite;
+				continue;
+			}
+			// While suspended (inside a transaction or peer reconciliation), drain any
+			// in-flight async write above so sync callers cannot collide with it, but
+			// leave scheduled work intact for the enclosing scope to settle.
+			if (this.suspensionDepth > 0) return;
+			if (this.deferredTimer) {
+				this.clearDeferredTimer();
+				await this.runDeferredPublish();
+				continue;
+			}
+			if (this.pendingMetaFlush) {
+				this.pendingMetaFlush = false;
+				await this.runDeferredPublish();
+				continue;
+			}
+			break;
 		}
 	}
 
@@ -219,6 +325,7 @@ export class SharedTabLayout {
 		} finally {
 			this.suspensionDepth--;
 			if (this.suspensionDepth === 0 && this.started && !this.disposed) {
+				this.clearDeferredTimer();
 				try {
 					this.publishChanges(options.replace ?? false);
 				} catch (error) {
@@ -235,9 +342,19 @@ export class SharedTabLayout {
 
 	/** Stop polling before the host tears down runtimes. */
 	dispose(): void {
+		this.clearDeferredTimer();
+		this.inFlightMeta.clear();
+		this.pendingMetaFlush = false;
+		this.pendingMetaReplace = false;
 		this.disposed = true;
 		this.sync?.dispose();
 		this.sync = undefined;
+	}
+
+	private clearDeferredTimer(): void {
+		if (!this.deferredTimer) return;
+		clearTimeout(this.deferredTimer);
+		this.deferredTimer = undefined;
 	}
 
 	private snapshot(): TabSnapshot[] {
@@ -252,19 +369,19 @@ export class SharedTabLayout {
 				workdir: tabWorkdir(tab),
 				color: tab.color,
 				unread: tab.unread,
+				readRevision: tab.readRevision ?? 0,
 			},
 		}));
 	}
 
 	private remember(): void {
 		this.baseline = this.snapshot();
+		this.metaBaseline = new Map(this.baseline.map((tab) => [tab.id, tab.meta]));
 		const active = this.options.manager.activeTab();
 		this.activeSessionId = active ? tabSessionId(active) : undefined;
 	}
 
-	/** Write the membership and metadata that changed since the last publish. */
-	private publishChanges(replace: boolean): void {
-		const next = this.snapshot();
+	private publishMembership(next: readonly TabSnapshot[], replace: boolean): void {
 		const previousById = new Map(this.baseline.map((tab) => [tab.id, tab]));
 		const nextById = new Map(next.map((tab) => [tab.id, tab]));
 		const added = next.filter((tab) => !previousById.has(tab.id));
@@ -278,9 +395,6 @@ export class SharedTabLayout {
 		const activeTab = this.options.manager.activeTab();
 		const active = activeTab ? tabSessionId(activeTab) : undefined;
 		const activeChanged = active !== this.activeSessionId;
-		const changedMeta = next.filter(
-			(tab) => JSON.stringify(previousById.get(tab.id)?.meta) !== JSON.stringify(tab.meta),
-		);
 
 		for (const tab of next) {
 			if (added.includes(tab) || replace || rebound.some((entry) => entry.tab === tab)) {
@@ -321,25 +435,97 @@ export class SharedTabLayout {
 				activeChanged ? active : undefined,
 			);
 		}
-		if (changedMeta.length || replace) {
-			const patches = (replace ? next : changedMeta).map((tab) => {
-				const previous = previousById.get(tab.id)?.meta;
-				const meta = tab.meta;
-				if (!previous || replace || previous.sessionId !== meta.sessionId) return meta;
-				return {
-					sessionId: meta.sessionId,
-					...(meta.title !== previous.title ||
-					meta.autoTitle !== previous.autoTitle ||
-					meta.titleLocked !== previous.titleLocked
-						? { title: meta.title, autoTitle: meta.autoTitle, titleLocked: meta.titleLocked }
-						: {}),
-					...(meta.color !== previous.color ? { color: meta.color } : {}),
-					...(meta.workdir !== previous.workdir ? { workdir: meta.workdir } : {}),
-					...(meta.unread !== previous.unread ? { unread: meta.unread } : {}),
-				};
-			});
-			saveTabMeta(this.options.workdir, patches);
+		this.baseline = [...next];
+		this.activeSessionId = active;
+	}
+
+	/** Write the membership and metadata that changed since the last publish. */
+	private publishChanges(replace: boolean): void {
+		const next = this.snapshot();
+		this.publishMembership(next, replace);
+
+		const effectiveReplace = replace || this.pendingMetaReplace;
+		const changedMeta = next.filter(
+			(tab) => !sameTabMeta(this.inFlightMeta.get(tab.id) ?? this.metaBaseline.get(tab.id), tab.meta),
+		);
+		if (changedMeta.length === 0 && !effectiveReplace) {
+			this.pruneMetaBaseline(next);
+			return;
 		}
-		this.remember();
+		if (this.activeMetaWrite || isStateLockHeldAsync(`${stateFilePath(this.options.workdir)}.lock`)) {
+			// An async metadata write in this same process may currently hold
+			// `mixcode_state.json.lock`. Deferring instead of calling sync `saveTabMeta`
+			// avoids self-deadlocking on `Atomics.wait`.
+			if (effectiveReplace) this.pendingMetaReplace = true;
+			if (this.activeMetaWrite) {
+				this.pendingMetaFlush = true;
+			} else {
+				void this.runDeferredPublish();
+			}
+			return;
+		}
+		const patches = (effectiveReplace ? next : changedMeta).map((tab) =>
+			buildMetaPatch(this.metaBaseline.get(tab.id), tab.meta, effectiveReplace),
+		);
+		try {
+			saveTabMeta(this.options.workdir, patches);
+		} catch (error) {
+			if (effectiveReplace) this.pendingMetaReplace = true;
+			throw error;
+		}
+		this.pendingMetaFlush = false;
+		this.pendingMetaReplace = false;
+		this.metaBaseline = new Map(next.map((tab) => [tab.id, tab.meta]));
+	}
+
+	private async runDeferredPublish(): Promise<void> {
+		if (!this.started || this.disposed || this.suspensionDepth > 0) return;
+		if (this.activeMetaWrite) {
+			this.pendingMetaFlush = true;
+			return;
+		}
+		const replace = this.pendingMetaReplace;
+		this.pendingMetaReplace = false;
+		// Leave membership to the rename so it can migrate the saved focus from the old session id.
+		const next = this.snapshot();
+		const changedMeta = next.filter((tab) => !sameTabMeta(this.metaBaseline.get(tab.id), tab.meta));
+		if (changedMeta.length === 0 && !replace) {
+			this.pruneMetaBaseline(next);
+			return;
+		}
+		const target = replace ? next : changedMeta;
+		const patches = target.map((tab) => buildMetaPatch(this.metaBaseline.get(tab.id), tab.meta, replace));
+		const committed = target.map((tab) => [tab.id, tab.meta] as const);
+		this.inFlightMeta = new Map(committed);
+
+		const writePromise = saveTabMetaAsync(this.options.workdir, patches)
+			.then(() => {
+				if (this.disposed) return;
+				for (const [id, meta] of committed) this.metaBaseline.set(id, meta);
+				this.pruneMetaBaseline(this.snapshot());
+			})
+			.catch((error) => {
+				if (this.disposed) return;
+				if (replace) this.pendingMetaReplace = true;
+				this.options.onError(error);
+			})
+			.finally(() => {
+				this.inFlightMeta.clear();
+				this.activeMetaWrite = undefined;
+				if (this.pendingMetaFlush && !this.disposed && this.started && this.suspensionDepth === 0) {
+					this.pendingMetaFlush = false;
+					void this.runDeferredPublish();
+				}
+			});
+		this.activeMetaWrite = writePromise;
+		await writePromise;
+	}
+
+	private pruneMetaBaseline(live: readonly TabSnapshot[]): void {
+		if (this.metaBaseline.size === live.length) return;
+		const liveIds = new Set(live.map((tab) => tab.id));
+		for (const id of this.metaBaseline.keys()) {
+			if (!liveIds.has(id)) this.metaBaseline.delete(id);
+		}
 	}
 }

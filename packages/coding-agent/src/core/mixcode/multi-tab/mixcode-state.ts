@@ -14,8 +14,10 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import {
+	type BigIntStats,
 	closeSync,
 	existsSync,
+	fstatSync,
 	linkSync,
 	mkdirSync,
 	openSync,
@@ -23,10 +25,11 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
+	statSync,
 	writeFileSync,
-	writeSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { link, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { getAgentDir } from "../../../config.ts";
 import { stripBom } from "../../../utils/text.ts";
 import { isTabColorName, type TabColorName } from "./types.ts";
@@ -70,6 +73,19 @@ export function atomicWrite(filePath: string, contents: string): void {
 	renameSync(temp, filePath);
 }
 
+/** Non-blocking equivalent of {@link atomicWrite} for background metadata flushes. */
+export async function atomicWriteAsync(filePath: string, contents: string): Promise<void> {
+	await mkdir(dirname(filePath), { recursive: true });
+	const temp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+	try {
+		await writeFile(temp, contents, "utf-8");
+		await rename(temp, filePath);
+	} catch (error) {
+		await rm(temp, { force: true }).catch(() => {});
+		throw error;
+	}
+}
+
 // ---------------------------------------------------------------------------
 // open_tabs.json
 // ---------------------------------------------------------------------------
@@ -87,13 +103,10 @@ export type OpenTabsReadResult =
 	| { kind: "ok"; snapshot: OpenTabsSnapshot }
 	| { kind: "invalid"; error: string };
 
-/** Ordered open session ids, distinguishing "no file yet" from "file is unreadable". */
-export function readOpenTabs(workdir: string): OpenTabsReadResult {
-	const filePath = openTabsFilePath(workdir);
-	if (!existsSync(filePath)) return { kind: "missing" };
+function parseOpenTabsSnapshot(raw: string, filePath: string): OpenTabsReadResult {
 	let parsed: Partial<OpenTabsSnapshot>;
 	try {
-		parsed = JSON.parse(stripBom(readFileSync(filePath, "utf-8"))) as Partial<OpenTabsSnapshot>;
+		parsed = JSON.parse(stripBom(raw)) as Partial<OpenTabsSnapshot>;
 	} catch (error) {
 		return { kind: "invalid", error: `${filePath}: ${error instanceof Error ? error.message : String(error)}` };
 	}
@@ -116,6 +129,27 @@ export function readOpenTabs(workdir: string): OpenTabsReadResult {
 				: {}),
 		},
 	};
+}
+
+/** Ordered open session ids, distinguishing "no file yet" from "file is unreadable". */
+export function readOpenTabs(workdir: string): OpenTabsReadResult {
+	const filePath = openTabsFilePath(workdir);
+	if (!existsSync(filePath)) return { kind: "missing" };
+	try {
+		return parseOpenTabsSnapshot(readFileSync(filePath, "utf-8"), filePath);
+	} catch (error) {
+		return { kind: "invalid", error: `${filePath}: ${error instanceof Error ? error.message : String(error)}` };
+	}
+}
+
+async function readOpenTabsAsync(workdir: string): Promise<OpenTabsReadResult> {
+	const filePath = openTabsFilePath(workdir);
+	try {
+		return parseOpenTabsSnapshot(await readFile(filePath, "utf-8"), filePath);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { kind: "missing" };
+		return { kind: "invalid", error: `${filePath}: ${error instanceof Error ? error.message : String(error)}` };
+	}
 }
 
 /**
@@ -328,13 +362,30 @@ export interface MixcodeTabMeta {
  * `readOpenTabs` guards data the user would notice losing, so it reports
  * corruption rather than reading as `{}`.
  */
+function parseStateJson(raw: string): Record<string, unknown> {
+	try {
+		const parsed = JSON.parse(stripBom(raw)) as unknown;
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+		return parsed as Record<string, unknown>;
+	} catch {
+		return {};
+	}
+}
+
 function readStateJson(workdir: string): Record<string, unknown> {
 	const filePath = stateFilePath(workdir);
 	if (!existsSync(filePath)) return {};
 	try {
-		const parsed = JSON.parse(stripBom(readFileSync(filePath, "utf-8"))) as unknown;
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-		return parsed as Record<string, unknown>;
+		return parseStateJson(readFileSync(filePath, "utf-8"));
+	} catch {
+		return {};
+	}
+}
+
+async function readStateJsonAsync(workdir: string): Promise<Record<string, unknown>> {
+	const filePath = stateFilePath(workdir);
+	try {
+		return parseStateJson(await readFile(filePath, "utf-8"));
 	} catch {
 		return {};
 	}
@@ -400,6 +451,60 @@ export type TabLayoutEntry = Omit<MixcodeTabMeta, "workdir" | "unread"> & {
 /** A metadata patch: omitted fields are preserved, explicit undefined clears a value. */
 export type TabMetaUpdate = Pick<TabLayoutEntry, "sessionId"> & Partial<Omit<TabLayoutEntry, "sessionId">>;
 
+function mergeTabMetaState(
+	existing: Record<string, unknown>,
+	shared: OpenTabsReadResult,
+	workdir: string,
+	tabs: readonly TabMetaUpdate[],
+): Record<string, unknown> {
+	if (shared.kind === "invalid") throw new Error(shared.error);
+	const mergedTitles = { ...asRecord(existing.tab_titles) };
+	const mergedColors = { ...asRecord(existing.tab_colors) };
+	const mergedWorkdirs = { ...asRecord(existing.workdirs) };
+	const mergedTitleLocks = { ...asRecord(existing.tab_title_locked) };
+	for (const tab of tabs) {
+		if ("title" in tab || "autoTitle" in tab) {
+			if (tab.title?.trim() && !tab.autoTitle) mergedTitles[tab.sessionId] = tab.title.trim();
+			else delete mergedTitles[tab.sessionId];
+		}
+		if ("titleLocked" in tab) {
+			if (tab.titleLocked) mergedTitleLocks[tab.sessionId] = true;
+			else delete mergedTitleLocks[tab.sessionId];
+		}
+		if ("color" in tab) {
+			if (tab.color) mergedColors[tab.sessionId] = tab.color;
+			else delete mergedColors[tab.sessionId];
+		}
+		if (tab.workdir !== undefined) mergedWorkdirs[tab.sessionId] = tab.workdir;
+	}
+	const unseen = new Set(Array.isArray(existing.unseen_done) ? existing.unseen_done.map(String) : []);
+	for (const tab of tabs) {
+		if (!("unread" in tab)) continue;
+		if (tab.unread) unseen.add(tab.sessionId);
+		else unseen.delete(tab.sessionId);
+	}
+	const children =
+		shared.kind === "ok"
+			? shared.snapshot.sessionIds
+			: [
+					...new Set([
+						...(Array.isArray(existing.children) ? existing.children.map(String) : []),
+						...tabs.map((tab) => tab.sessionId),
+					]),
+				];
+	const childrenSet = new Set(children);
+	return {
+		...existing,
+		children,
+		workdirs: mergedWorkdirs,
+		tab_titles: mergedTitles,
+		tab_colors: mergedColors,
+		tab_title_locked: mergedTitleLocks,
+		startup_workdir: normalizeWorkdir(workdir),
+		unseen_done: [...unseen].filter((id) => childrenSet.has(id)),
+	};
+}
+
 /**
  * Write the given tabs' cosmetic metadata: titles, colors, workdirs, and unread
  * badges. A field absent from an entry keeps whatever another writer left, and
@@ -408,54 +513,22 @@ export type TabMetaUpdate = Pick<TabLayoutEntry, "sessionId"> & Partial<Omit<Tab
 export function saveTabMeta(workdir: string, tabs: readonly TabMetaUpdate[]): void {
 	const stateFile = stateFilePath(workdir);
 	withStateLock(`${stateFile}.lock`, () => {
-		const existing = readStateJson(workdir);
-		const mergedTitles = { ...asRecord(existing.tab_titles) };
-		const mergedColors = { ...asRecord(existing.tab_colors) };
-		const mergedWorkdirs = { ...asRecord(existing.workdirs) };
-		const mergedTitleLocks = { ...asRecord(existing.tab_title_locked) };
-		for (const tab of tabs) {
-			if ("title" in tab || "autoTitle" in tab) {
-				if (tab.title?.trim() && !tab.autoTitle) mergedTitles[tab.sessionId] = tab.title.trim();
-				else delete mergedTitles[tab.sessionId];
-			}
-			if ("titleLocked" in tab) {
-				if (tab.titleLocked) mergedTitleLocks[tab.sessionId] = true;
-				else delete mergedTitleLocks[tab.sessionId];
-			}
-			if ("color" in tab) {
-				if (tab.color) mergedColors[tab.sessionId] = tab.color;
-				else delete mergedColors[tab.sessionId];
-			}
-			if (tab.workdir !== undefined) mergedWorkdirs[tab.sessionId] = tab.workdir;
-		}
-		const unseen = new Set(Array.isArray(existing.unseen_done) ? existing.unseen_done.map(String) : []);
-		for (const tab of tabs) {
-			if (!("unread" in tab)) continue;
-			if (tab.unread) unseen.add(tab.sessionId);
-			else unseen.delete(tab.sessionId);
-		}
-		const shared = readOpenTabs(workdir);
-		if (shared.kind === "invalid") throw new Error(shared.error);
-		const children =
-			shared.kind === "ok"
-				? shared.snapshot.sessionIds
-				: [
-						...new Set([
-							...(Array.isArray(existing.children) ? existing.children.map(String) : []),
-							...tabs.map((tab) => tab.sessionId),
-						]),
-					];
-		const next: Record<string, unknown> = {
-			...existing,
-			children,
-			workdirs: mergedWorkdirs,
-			tab_titles: mergedTitles,
-			tab_colors: mergedColors,
-			tab_title_locked: mergedTitleLocks,
-			startup_workdir: normalizeWorkdir(workdir),
-			unseen_done: [...unseen].filter((id) => children.includes(id)),
-		};
+		const next = mergeTabMetaState(readStateJson(workdir), readOpenTabs(workdir), workdir, tabs);
 		atomicWrite(stateFile, `${JSON.stringify(next, null, 2)}\n`);
+	});
+}
+
+/**
+ * Non-blocking equivalent of {@link saveTabMeta} using async file I/O and timer
+ * backoff on lock contention so background tab completions never stall the TUI
+ * event loop on network filesystems.
+ */
+export async function saveTabMetaAsync(workdir: string, tabs: readonly TabMetaUpdate[]): Promise<void> {
+	const stateFile = stateFilePath(workdir);
+	await withStateLockAsync(`${stateFile}.lock`, async () => {
+		const [existing, shared] = await Promise.all([readStateJsonAsync(workdir), readOpenTabsAsync(workdir)]);
+		const next = mergeTabMetaState(existing, shared, workdir, tabs);
+		await atomicWriteAsync(stateFile, `${JSON.stringify(next, null, 2)}\n`);
 	});
 }
 
@@ -502,20 +575,65 @@ function isProcessAlive(pid: number): boolean {
 	}
 }
 
+type LockResult = "locked" | "busy" | "degraded";
+
+type LockWait = {
+	unreadable?: { file: BigIntStats; since: number };
+};
+
+function sameFile(file: BigIntStats, current: BigIntStats | undefined): boolean {
+	return current !== undefined && file.dev === current.dev && file.ino === current.ino;
+}
+
+// Exclusive create exposes an empty lock. Measure locally because the filesystem clock can differ.
+const LOCK_INIT_GRACE_MS = 500;
+
+function isAbandoned(wait: LockWait, file: BigIntStats | undefined): boolean {
+	if (!file) {
+		wait.unreadable = undefined;
+		return false;
+	}
+	const now = performance.now();
+	if (!wait.unreadable || !sameFile(wait.unreadable.file, file)) {
+		wait.unreadable = { file, since: now };
+		return false;
+	}
+	return now - wait.unreadable.since >= LOCK_INIT_GRACE_MS;
+}
+
+function statLock(lockPath: string): BigIntStats | undefined {
+	return statSync(lockPath, { bigint: true, throwIfNoEntry: false });
+}
+
+async function statLockAsync(lockPath: string): Promise<BigIntStats | undefined> {
+	try {
+		return await stat(lockPath, { bigint: true });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+}
+
+function isStaleLock(lockPath: string, wait: LockWait): boolean {
+	const holder = readLockPid(lockPath);
+	if (holder === undefined) return isAbandoned(wait, statLock(lockPath));
+	wait.unreadable = undefined;
+	return !isProcessAlive(holder);
+}
+
 /**
  * Take a suspected-stale lock aside by rename, re-check it, and drop it only when
  * it is still stale. Renaming (not unlinking) keeps two reclaimers from deleting
  * each other's freshly published lock.
  */
-function tryReclaimStaleLock(lockPath: string): boolean {
+function tryReclaimStaleLock(lockPath: string, wait: LockWait): boolean {
 	const quarantine = `${lockPath}.reclaim.${process.pid}.${randomUUID()}`;
 	try {
 		renameSync(lockPath, quarantine);
 	} catch {
 		return false;
 	}
-	const holder = readLockPid(quarantine);
-	if (holder !== undefined && isProcessAlive(holder)) {
+	if (!isStaleLock(quarantine, wait)) {
 		try {
 			renameSync(quarantine, lockPath);
 		} catch {
@@ -543,7 +661,7 @@ function linkUnsupported(error: unknown): boolean {
  * the caller proceed unlocked: a single write stays atomic there, so only
  * concurrent merges are lost.
  */
-function acquireExclusive(lockPath: string, payload: string): "locked" | "busy" | "degraded" {
+function acquireExclusive(lockPath: string, payload: string): LockResult {
 	let fd: number;
 	try {
 		fd = openSync(lockPath, "wx");
@@ -553,31 +671,33 @@ function acquireExclusive(lockPath: string, payload: string): "locked" | "busy" 
 		throw error;
 	}
 	try {
-		writeSync(fd, payload);
+		writeFileSync(fd, payload);
+		const created = fstatSync(fd, { bigint: true });
+		return sameFile(created, statLock(lockPath)) ? "locked" : "busy";
 	} finally {
 		closeSync(fd);
 	}
-	return "locked";
 }
 
 /** Publish the lock through a temp file plus `link`, so the path is never seen empty. */
-function tryAcquireLock(lockPath: string, payload: string): boolean {
+function tryAcquireLock(lockPath: string, payload: string, wait: LockWait): LockResult {
 	const temp = `${lockPath}.${process.pid}.${randomUUID()}.tmp`;
 	try {
 		writeFileSync(temp, payload, "utf-8");
 		try {
 			linkSync(temp, lockPath);
-			return true;
+			return "locked";
 		} catch (error) {
 			if (linkUnsupported(error)) {
-				// Locked or degraded both let this section proceed; only a peer holding it blocks.
-				if (acquireExclusive(lockPath, payload) !== "busy") return true;
+				const result = acquireExclusive(lockPath, payload);
+				if (result !== "busy") return result;
 			} else if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
 				throw error;
 			}
-			const holder = readLockPid(lockPath);
-			if (holder === undefined || !isProcessAlive(holder)) tryReclaimStaleLock(lockPath);
-			return false;
+			if (isStaleLock(lockPath, wait)) {
+				tryReclaimStaleLock(lockPath, wait);
+			}
+			return "busy";
 		}
 	} finally {
 		rmSync(temp, { force: true });
@@ -595,25 +715,181 @@ export function withStateLock<T>(lockPath: string, fn: () => T): T {
 	return withStateLockUntil(lockPath, fn);
 }
 
+/** Tail promises serializing same-process `withStateLockAsync` callers per lock path. */
+const asyncLockTails = new Map<string, Promise<void>>();
+
+/** Whether an async lock in this process currently holds or has queued `lockPath`. */
+export function isStateLockHeldAsync(lockPath: string): boolean {
+	return asyncLockTails.has(resolve(lockPath));
+}
+
+/** Wait until all in-process `withStateLockAsync` callers queued on `lockPath` have settled. */
+export async function waitForStateLockAsync(lockPath: string): Promise<void> {
+	const key = resolve(lockPath);
+	while (true) {
+		const tail = asyncLockTails.get(key);
+		if (!tail) return;
+		await tail;
+	}
+}
+
 /** Share an existing wait deadline when acquiring another lock for the same operation. */
 function withStateLockUntil<T>(lockPath: string, fn: () => T, sharedDeadline?: number): T {
+	// Waiting synchronously via Atomics.wait while this same process holds the lock
+	// asynchronously would freeze the single JS event loop until timeout because the
+	// async holder could never resume to release it.
+	if (isStateLockHeldAsync(lockPath)) {
+		throw new Error(`State lock is already held by an in-process async operation: ${lockPath}`);
+	}
 	ensureDir(lockPath);
 	const payload = `${JSON.stringify({ pid: process.pid })}\n`;
 	const deadline = sharedDeadline ?? Date.now() + LOCK_WAIT_TIMEOUT_MS;
-	while (!tryAcquireLock(lockPath, payload)) {
+	const wait: LockWait = {};
+	while (true) {
+		const result = tryAcquireLock(lockPath, payload, wait);
+		if (result === "degraded") return fn();
+		if (result === "locked") break;
 		if (Date.now() >= deadline) throw new Error(`Timed out waiting for state lock: ${lockPath}`);
 		sleepMs(20);
 	}
 	try {
 		return fn();
 	} finally {
-		const holder = readLockPid(lockPath);
-		if (holder === undefined || holder === process.pid) {
+		if (readLockPid(lockPath) === process.pid) {
 			try {
 				rmSync(lockPath, { force: true });
 			} catch {
 				// Already gone.
 			}
 		}
+	}
+}
+
+async function readLockPidAsync(lockPath: string): Promise<number | undefined> {
+	try {
+		const parsed = JSON.parse(await readFile(lockPath, "utf-8")) as { pid?: unknown };
+		return typeof parsed.pid === "number" ? parsed.pid : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+async function isStaleLockAsync(lockPath: string, wait: LockWait): Promise<boolean> {
+	const holder = await readLockPidAsync(lockPath);
+	if (holder === undefined) return isAbandoned(wait, await statLockAsync(lockPath));
+	wait.unreadable = undefined;
+	return !isProcessAlive(holder);
+}
+
+async function tryReclaimStaleLockAsync(lockPath: string, wait: LockWait): Promise<boolean> {
+	const quarantine = `${lockPath}.reclaim.${process.pid}.${randomUUID()}`;
+	try {
+		await rename(lockPath, quarantine);
+	} catch {
+		return false;
+	}
+	if (!(await isStaleLockAsync(quarantine, wait))) {
+		try {
+			await rename(quarantine, lockPath);
+		} catch {
+			try {
+				await link(quarantine, lockPath);
+				await rm(quarantine, { force: true });
+			} catch {
+				// Path occupied; keep the quarantined record rather than destroy it.
+			}
+		}
+		return false;
+	}
+	await rm(quarantine, { force: true });
+	return true;
+}
+
+async function acquireExclusiveAsync(lockPath: string, payload: string): Promise<LockResult> {
+	let handle: Awaited<ReturnType<typeof open>>;
+	try {
+		handle = await open(lockPath, "wx");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "EEXIST") return "busy";
+		if (linkUnsupported(error)) return "degraded";
+		throw error;
+	}
+	try {
+		await handle.writeFile(payload, "utf-8");
+		const created = await handle.stat({ bigint: true });
+		return sameFile(created, await statLockAsync(lockPath)) ? "locked" : "busy";
+	} finally {
+		await handle.close();
+	}
+}
+
+async function tryAcquireLockAsync(lockPath: string, payload: string, wait: LockWait): Promise<LockResult> {
+	const temp = `${lockPath}.${process.pid}.${randomUUID()}.tmp`;
+	try {
+		await writeFile(temp, payload, "utf-8");
+		try {
+			await link(temp, lockPath);
+			return "locked";
+		} catch (error) {
+			if (linkUnsupported(error)) {
+				const result = await acquireExclusiveAsync(lockPath, payload);
+				if (result !== "busy") return result;
+			} else if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+				throw error;
+			}
+			if (await isStaleLockAsync(lockPath, wait)) {
+				await tryReclaimStaleLockAsync(lockPath, wait);
+			}
+			return "busy";
+		}
+	} finally {
+		await rm(temp, { force: true }).catch(() => {});
+	}
+}
+
+/**
+ * Non-blocking exclusive lock on `<file>.lock`, using timer backoff instead of
+ * `Atomics.wait` so contention never freezes the main thread.
+ */
+export async function withStateLockAsync<T>(lockPath: string, fn: () => Promise<T>): Promise<T> {
+	const key = resolve(lockPath);
+	const previous = asyncLockTails.get(key) ?? Promise.resolve();
+	let releaseQueue!: () => void;
+	const queued = new Promise<void>((resolveQueue) => {
+		releaseQueue = resolveQueue;
+	});
+	const tail = previous.then(() => queued);
+	asyncLockTails.set(key, tail);
+
+	await previous;
+	let acquired = false;
+	try {
+		await mkdir(dirname(lockPath), { recursive: true });
+		const payload = `${JSON.stringify({ pid: process.pid })}\n`;
+		const deadline = Date.now() + LOCK_WAIT_TIMEOUT_MS;
+		const wait: LockWait = {};
+		while (true) {
+			const result = await tryAcquireLockAsync(lockPath, payload, wait);
+			if (result === "degraded") return await fn();
+			if (result === "locked") break;
+			if (Date.now() >= deadline) throw new Error(`Timed out waiting for state lock: ${lockPath}`);
+			// Keep the retry timer ref'd (bounded by LOCK_WAIT_TIMEOUT_MS) so shutdown
+			// flushes after TUI stop() cannot exit prematurely while waiting on a peer lock.
+			await new Promise<void>((resolveTimer) => {
+				setTimeout(resolveTimer, 20);
+			});
+		}
+		acquired = true;
+		return await fn();
+	} finally {
+		if (acquired && (await readLockPidAsync(lockPath)) === process.pid) {
+			try {
+				await rm(lockPath, { force: true });
+			} catch {
+				// Already gone.
+			}
+		}
+		if (asyncLockTails.get(key) === tail) asyncLockTails.delete(key);
+		releaseQueue();
 	}
 }
