@@ -10,17 +10,21 @@
  * Wide lines wrap instead of truncating, because every row stays reachable
  * through the scroll.
  *
- * Mouse: the panel owns the wheel over its rows (the chat keeps its own), a
- * left-border drag resizes the column (double-clicking the border resets it to
- * the default share), and a drag over the body selects within the panel's
- * column only — points clamp to the panel's body cells, so chat and panel never
- * select into each other. Releasing a selection copies it, ANSI-clean, without
- * the frame.
+ * Mouse: the panel owns the wheel over its rows when no widget claims it (the
+ * chat keeps its own), a left-border drag resizes the column (double-clicking
+ * the border resets it to the default share), mouse events over widget rows
+ * forward to the widget in its own body coordinates (supporting hover, clicks,
+ * and wheel), and an unclaimed left-press drag over the body selects within the
+ * panel's column only — points clamp to the panel's body cells, so chat and
+ * panel never select into each other. Releasing a dragged selection copies it,
+ * ANSI-clean, without the frame.
  */
 import {
 	type Component,
+	dispatchMouseEvent,
 	sliceByColumn,
 	stripTerminalSequences,
+	type TuiMouseDispatchResult,
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 	truncateToWidth,
@@ -98,6 +102,27 @@ interface PanelSelectionPoint {
 interface PanelSelection {
 	anchor: PanelSelectionPoint;
 	focus: PanelSelectionPoint;
+	/** Terminal cell where the press began; keeps a click from copying a single character. */
+	startScreenX: number;
+	startScreenY: number;
+	/** True once the pointer moved to another cell during the drag. */
+	moved: boolean;
+}
+
+/** Widget ownership of one painted panel row, in that widget's logical row space. */
+interface PanelRowHit {
+	component: Component;
+	/** Logical row inside the widget's `render(bodyWidth)` output. */
+	row: number;
+	/** Total rows in the widget's `render(bodyWidth)` output. */
+	height: number;
+}
+
+/** One painted panel row, its body cells for selection, and its widget hit target if any. */
+interface PaintedPanelRow {
+	row: string;
+	body: string;
+	hit?: PanelRowHit;
 }
 
 export interface WidgetPanelOptions {
@@ -125,6 +150,8 @@ export class WidgetPanelComponent implements Component {
 	private borderHovered = false;
 	/** Body cell text of the last painted rows, ANSI included: the selection's source. */
 	private renderedBodies: string[] = [];
+	/** Widget hit target per painted row; undefined on chrome rows (title, headers, markers, hint). */
+	private renderedHits: Array<PanelRowHit | undefined> = [];
 	/** Window offset of the last paint; a change moves every row, dropping the selection. */
 	private lastOffset = 0;
 	/** Column width of the last paint; a change reflows wrapped rows, dropping the selection. */
@@ -164,6 +191,7 @@ export class WidgetPanelComponent implements Component {
 			this.resizeDrag = undefined;
 			this.borderHovered = false;
 			this.renderedBodies = [];
+			this.renderedHits = [];
 			return [];
 		}
 
@@ -177,21 +205,24 @@ export class WidgetPanelComponent implements Component {
 		const hasTitle = height >= 3;
 		const contentHeight = height - (hasHint ? 1 : 0) - (hasTitle ? 1 : 0);
 		// Each painted row keeps its body cells (border and padding aside) so the
-		// selection can highlight and copy exactly what the row shows.
-		const content: Array<{ row: string; body: string }> = [];
+		// selection can highlight and copy exactly what the row shows, plus the
+		// owning widget row for mouse dispatch.
+		const content: PaintedPanelRow[] = [];
 		const ordered = [...this.options.widgets().above.entries(), ...this.options.widgets().below.entries()];
 		for (const [index, [key, component]] of ordered.entries()) {
 			if (index > 0) content.push(frameRow(border, "", panelWidth));
 			content.push(frameRow(border, sectionHeader(key, bodyWidth), panelWidth));
-			for (const line of component.render(bodyWidth)) {
+			const widgetLines = component.render(bodyWidth);
+			for (const [lineIndex, line] of widgetLines.entries()) {
+				const hit: PanelRowHit = { component, row: lineIndex, height: widgetLines.length };
 				// Wrap rather than truncate: every row stays reachable through the
 				// panel's own scroll. An empty line keeps its row as a border blank.
 				const wrapped = wrapTextWithAnsi(sanitizePanelLine(line), bodyWidth);
 				if (wrapped.length === 0) {
-					content.push(frameRow(border, "", panelWidth));
+					content.push(frameRow(border, "", panelWidth, hit));
 					continue;
 				}
-				for (const part of wrapped) content.push(frameRow(border, part, panelWidth));
+				for (const part of wrapped) content.push(frameRow(border, part, panelWidth, hit));
 			}
 		}
 
@@ -223,19 +254,27 @@ export class WidgetPanelComponent implements Component {
 		this.lastWidth = panelWidth;
 		if (this.selection && this.selection.focus.row >= visible.length) this.selection = undefined;
 		this.renderedBodies = visible.map((entry) => entry.body);
+		this.renderedHits = visible.map((entry) => entry.hit);
 		return visible.map((entry, row) => this.highlightRow(entry, row, bodyWidth));
 	}
 
 	/**
-	 * The panel owns its column's mouse input: the wheel scrolls it, a drag on
-	 * the left border resizes the column (double-clicking resets to default),
-	 * and a left-press drag on the body selects within the panel only. Capturing
-	 * the press keeps drag and release coming here even outside the column.
+	 * The panel owns its column's mouse input: left-border drag resizes the
+	 * column (double-clicking resets to default), widget rows forward events
+	 * (hover, click, press, wheel) to the widget in body coordinates, the wheel
+	 * falls back to scrolling the panel, and an unclaimed left-press drag on the
+	 * body selects within the panel only. Capturing the press keeps drag,
+	 * release, and un-dragged click coming here.
 	 */
-	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+	handleMouse(event: TuiMouseEvent): TuiMouseDispatchResult | TuiMouseEventResult | undefined {
 		if (event.type === "wheel" && event.wheelDelta !== undefined) {
 			const state = this.options.state();
 			if (!state || !this.options.interactive()) return undefined;
+			const widgetResult = this.dispatchToWidget(event);
+			if (widgetResult) {
+				this.selection = undefined;
+				return widgetResult;
+			}
 			this.selection = undefined;
 			state.scrollOffset = Math.max(0, state.scrollOffset + event.wheelDelta * WHEEL_SCROLL_ROWS);
 			return { handled: true };
@@ -246,22 +285,28 @@ export class WidgetPanelComponent implements Component {
 			const clearedDrag = this.resizeDrag !== undefined;
 			this.resizeDrag = undefined;
 			const hovering = this.options.interactive() && this.isBorderHit(event);
-			if (!clearedDrag && hovering === this.borderHovered) {
-				return hovering ? { handled: true, render: false } : undefined;
-			}
+			const borderChanged = hovering !== this.borderHovered;
 			this.borderHovered = hovering;
-			return { handled: true, render: true };
+			if (hovering) return { handled: true, render: clearedDrag || borderChanged };
+			if (this.options.interactive()) {
+				const widgetResult = this.dispatchToWidget(event);
+				if (widgetResult) {
+					return clearedDrag || borderChanged ? { ...widgetResult, render: true } : widgetResult;
+				}
+			}
+			return clearedDrag || borderChanged ? { handled: true, render: true } : undefined;
 		}
 
 		if (!this.options.interactive()) {
 			const hadDrag = this.resizeDrag !== undefined;
 			this.resizeDrag = undefined;
+			this.selection = undefined;
 			this.borderHovered = false;
 			return hadDrag ? { handled: true, render: true } : undefined;
 		}
 
-		if (event.type === "press" && event.button === "left") {
-			if (this.isBorderHit(event)) {
+		if (event.type === "press") {
+			if (event.button === "left" && this.isBorderHit(event)) {
 				this.selection = undefined;
 				this.resizeDrag = {
 					startScreenX: Math.floor(event.screenX),
@@ -270,39 +315,91 @@ export class WidgetPanelComponent implements Component {
 				};
 				return { handled: true, capture: true, render: true };
 			}
-			this.selection = { anchor: this.clampPoint(event), focus: this.clampPoint(event) };
-			return { handled: true, capture: true };
+			const hadSelection = this.selection?.moved === true;
+			const widgetResult = this.dispatchToWidget(event);
+			if (widgetResult) {
+				this.selection = undefined;
+				return hadSelection ? { ...widgetResult, render: true } : widgetResult;
+			}
+			if (event.button !== "left") return undefined;
+			const point = this.clampPoint(event);
+			this.selection = {
+				anchor: point,
+				focus: point,
+				startScreenX: Math.floor(event.screenX),
+				startScreenY: Math.floor(event.screenY),
+				moved: false,
+			};
+			return { handled: true, capture: true, render: hadSelection };
 		}
 
-		if (event.type === "drag" && this.resizeDrag) {
-			const changed = this.applyResizeDrag(event.screenX);
-			return { handled: true, render: changed };
+		if (event.type === "drag") {
+			if (this.resizeDrag) {
+				const changed = this.applyResizeDrag(event.screenX);
+				return { handled: true, render: changed };
+			}
+			if (this.selection) {
+				if (
+					!this.selection.moved &&
+					Math.floor(event.screenX) === this.selection.startScreenX &&
+					Math.floor(event.screenY) === this.selection.startScreenY
+				) {
+					return { handled: true, render: false };
+				}
+				this.selection.moved = true;
+				this.selection.focus = this.clampPoint(event);
+				return { handled: true };
+			}
+			return this.dispatchToWidget(event);
 		}
-		if (event.type === "release" && this.resizeDrag) {
-			this.applyResizeDrag(event.screenX);
-			this.resizeDrag = undefined;
-			return { handled: true, render: true };
+		if (event.type === "release") {
+			if (this.resizeDrag) {
+				this.applyResizeDrag(event.screenX);
+				this.resizeDrag = undefined;
+				return { handled: true, render: true };
+			}
+			if (this.selection) {
+				if (!this.selection.moved) {
+					this.selection = undefined;
+					return { handled: true, render: false };
+				}
+				this.selection.focus = this.clampPoint(event);
+				const text = this.selectedText();
+				if (text) this.options.copySelection(text);
+				return { handled: true };
+			}
+			return this.dispatchToWidget(event);
 		}
-		if (event.type === "click" && event.button === "left" && event.clickCount === 2 && this.isBorderHit(event)) {
-			const state = this.options.state();
-			if (!state || state.width === undefined) return { handled: true, render: false };
-			state.width = undefined;
-			this.selection = undefined;
-			return { handled: true, render: true };
-		}
-
-		if (event.type === "drag" && this.selection) {
-			this.selection.focus = this.clampPoint(event);
-			return { handled: true };
-		}
-		if (event.type === "release" && this.selection) {
-			this.selection.focus = this.clampPoint(event);
-			const text = this.selectedText();
-			if (text) this.options.copySelection(text);
-			return { handled: true };
+		if (event.type === "click") {
+			if (event.button === "left" && event.clickCount === 2 && this.isBorderHit(event)) {
+				const state = this.options.state();
+				if (!state || state.width === undefined) return { handled: true, render: false };
+				state.width = undefined;
+				this.selection = undefined;
+				return { handled: true, render: true };
+			}
+			return this.dispatchToWidget(event);
 		}
 
 		return undefined;
+	}
+
+	/** Forward a mouse event landing inside widget body cells to that widget. */
+	private dispatchToWidget(event: TuiMouseEvent): TuiMouseDispatchResult | undefined {
+		const row = Math.floor(event.y);
+		if (row < 0 || row >= this.renderedHits.length) return undefined;
+		const hit = this.renderedHits[row];
+		if (!hit) return undefined;
+		const bodyWidth = Math.max(1, this.lastWidth - 2);
+		const bodyX = Math.floor(event.x) - 2;
+		if (bodyX < 0 || bodyX >= bodyWidth) return undefined;
+		return dispatchMouseEvent(hit.component, {
+			...event,
+			x: bodyX,
+			y: hit.row,
+			width: bodyWidth,
+			height: hit.height,
+		});
 	}
 
 	/** Current effective panel width for the active tab and terminal width. */
@@ -366,7 +463,7 @@ export class WidgetPanelComponent implements Component {
 	/** One painted row with the selection's cells inverted. */
 	private highlightRow(entry: { row: string; body: string }, row: number, bodyWidth: number): string {
 		const selection = this.selection;
-		if (!selection) return entry.row;
+		if (!selection || !selection.moved) return entry.row;
 		const [start, end] = orderPoints(selection);
 		if (row < start.row || row > end.row) return entry.row;
 		const from = row === start.row ? start.col : 0;
@@ -410,10 +507,10 @@ function reverseVideo(text: string): string {
 }
 
 /** One bordered panel row plus its body cells, padded to the full column width. */
-function frameRow(border: string, body: string, panelWidth: number): { row: string; body: string } {
+function frameRow(border: string, body: string, panelWidth: number, hit?: PanelRowHit): PaintedPanelRow {
 	const row = `${border} ${body}`;
 	const padding = panelWidth - visibleWidth(row);
-	return { row: padding > 0 ? row + " ".repeat(padding) : row, body };
+	return { row: padding > 0 ? row + " ".repeat(padding) : row, body, ...(hit === undefined ? {} : { hit }) };
 }
 
 /** `─ <key> ───` rule heading one panel section. */

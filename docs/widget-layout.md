@@ -68,11 +68,14 @@ border, a pinned dim `Widgets` title, a dim `─ key ─` rule heading each widg
 panel and the chat keep a minimum width); double-clicking the border resets it to the default width. Wide widget lines
 wrap instead of truncating, and content taller than the panel
 scrolls at the wheel (3 rows per event) with `↑ more` / `↓ more` marking hidden rows; the wheel
-over the chat keeps scrolling the chat. A drag that starts on the panel selects within the panel
-only — points clamp to its body cells, and releasing copies the selected text without the frame,
-like any other copy.
+over the chat keeps scrolling the chat. Mouse events over widget body rows (hover, clicks, press,
+and wheel) reach the widget under the pointer in its own body coordinates. When no widget claims
+the event, the wheel scrolls the panel and a left-button drag selects within the panel only, clamping
+points to its body cells and copying the selected text without the frame on release, like any other
+copy.
 
 While an extension interaction (a selector, input, editor, or custom component) owns the
-composer, the panel stays open but leaves the wheel to the chat, and its toggle key goes to the
+composer, the panel stays open, ignores pointer input on its border and widgets, leaves the wheel to
+the chat, and passes its toggle key to the
 focused component instead. In [inline mode](inline-widgets.md) the chat-tail widget block stands
 down while the panel is open; the tail and its collapse state return when it closes.

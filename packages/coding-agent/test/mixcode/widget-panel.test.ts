@@ -1,7 +1,16 @@
-import { type Component, Container, Text, type TuiAltScreen, visibleWidth } from "@earendil-works/pi-tui";
+import {
+	type Component,
+	Container,
+	Text,
+	type TuiAltScreen,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import { createChatViewport } from "../../src/modes/interactive/chat-viewport.ts";
+import { HoverRegion } from "../../src/modes/interactive/components/mixcode/hover/hover-region.ts";
 import {
 	createWidgetPanelTabState,
 	WIDGET_PANEL_MIN_WIDTH,
@@ -13,7 +22,7 @@ import {
 import { createInteractiveTui, InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../src/utils/ansi.ts";
-import { WidgetBody } from "./test-utils.ts";
+import { hoverBackgroundOpen, WidgetBody } from "./test-utils.ts";
 
 /** Tab id the panel wiring falls back to when there is no tab manager. */
 const SESSION_KEY = "session";
@@ -62,6 +71,8 @@ async function bootPanel(options: {
 	rows?: number;
 	above?: string[];
 	below?: string[];
+	aboveWidgets?: Record<string, Component>;
+	belowWidgets?: Record<string, Component>;
 	open?: boolean;
 	messages?: number;
 }) {
@@ -71,6 +82,8 @@ async function bootPanel(options: {
 	const below = new Map<string, Component>();
 	if (options.above) above.set("todos", WidgetBody.lines(options.above));
 	if (options.below) below.set("fleet", WidgetBody.lines(options.below));
+	for (const [key, component] of Object.entries(options.aboveWidgets ?? {})) above.set(key, component);
+	for (const [key, component] of Object.entries(options.belowWidgets ?? {})) below.set(key, component);
 
 	const document = new Container();
 	for (let index = 1; index <= (options.messages ?? 2); index += 1) {
@@ -434,7 +447,251 @@ describe("widget side panel", () => {
 		await frame.painted();
 		expect(frame.state.width).toBe(60);
 	});
+
+	it("forwards hover and click to click-only widgets while keeping drag-to-select", async () => {
+		const clicks: Array<{ x: number; y: number; width: number; height: number }> = [];
+		const card = new InteractiveWidget(["item-alpha", "item-beta"], {
+			onClick: (event) => {
+				clicks.push({ x: event.x, y: event.y, width: event.width, height: event.height });
+			},
+		});
+		const second = new InteractiveWidget(["second-row"]);
+		const frame = await bootPanel({
+			aboveWidgets: { card },
+			belowWidgets: { second },
+			open: true,
+			columns: 100,
+		});
+		const lines = await frame.painted();
+		const panelWidth = widgetPanelWidth(100);
+		const borderX = 100 - panelWidth;
+		const bodyStartX = borderX + 2;
+		const bodyWidth = panelWidth - 2;
+		const alphaRow = lines.findIndex((line) => line.includes("item-alpha"));
+		const betaRow = lines.findIndex((line) => line.includes("item-beta"));
+		const headerRow = lines.findIndex((line) => /─ card ─/.test(line));
+		const secondRow = lines.findIndex((line) => line.includes("second-row"));
+		expect(alphaRow).toBeGreaterThan(headerRow);
+		expect(betaRow).toBe(alphaRow + 1);
+		expect(secondRow).toBeGreaterThan(betaRow);
+
+		// Moving onto the widget hovers it and repaints its hovered state.
+		sendMouse(frame, SGR_POINTER_MOVE, bodyStartX + 3, betaRow);
+		await frame.terminal.waitForRender();
+		expect(card.hovered).toBe(true);
+		expect(card.lastHover).toEqual({ x: 3, y: 1, width: bodyWidth, height: 2 });
+		expect(plainViewport(frame)[betaRow]).toContain("[HOVER] item-beta");
+
+		// Moving from the widget to the left border un-hovers the widget and highlights the border.
+		sendMouse(frame, SGR_POINTER_MOVE, borderX, betaRow);
+		await frame.terminal.waitForRender();
+		expect(card.hovered).toBe(false);
+		expect(plainViewport(frame)[0]).toContain("┃");
+
+		// Moving directly from the border back onto the widget clears the border highlight and hovers the widget.
+		sendMouse(frame, SGR_POINTER_MOVE, bodyStartX + 1, alphaRow);
+		await frame.terminal.waitForRender();
+		expect(card.hovered).toBe(true);
+		expect(plainViewport(frame)[0]).toContain("│");
+		expect(plainViewport(frame)[0]).not.toContain("┃");
+
+		// Moving to another widget transfers hover cleanly.
+		sendMouse(frame, SGR_POINTER_MOVE, bodyStartX + 2, secondRow);
+		await frame.terminal.waitForRender();
+		expect(card.hovered).toBe(false);
+		expect(second.hovered).toBe(true);
+
+		// Moving onto panel chrome (section header or padding column) clears widget hover.
+		sendMouse(frame, SGR_POINTER_MOVE, bodyStartX + 2, headerRow);
+		await frame.terminal.waitForRender();
+		expect(second.hovered).toBe(false);
+		sendMouse(frame, SGR_POINTER_MOVE, borderX + 1, alphaRow);
+		await frame.painted();
+		expect(card.hovered).toBe(false);
+
+		// Clicking a click-only widget delivers body-local coordinates without copying text.
+		clickAt(frame, bodyStartX + 4, betaRow);
+		await frame.painted();
+		expect(clicks).toEqual([{ x: 4, y: 1, width: bodyWidth, height: 2 }]);
+		expect(frame.panelCopies).toEqual([]);
+
+		// Dragging across the same click-only widget selects and copies text without firing click.
+		const startX = (lines[alphaRow] ?? "").indexOf("item-alpha");
+		dragHorizontal(frame, startX, startX + "item-alpha".length - 1, alphaRow);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(clicks).toHaveLength(1);
+		expect(frame.panelCopies).toEqual(["item-alpha"]);
+	});
+
+	it("forwards press, HoverRegion hover, scrolled rows, and wrapped lines accurately", async () => {
+		const events: Array<{ type: string; x: number; y: number; height: number }> = [];
+		const pressWidget = new PressWidget(["press-target"], (event) => {
+			events.push({ type: event.type, x: event.x, y: event.y, height: event.height });
+		});
+		const regionClicks: Array<{ x: number; y: number }> = [];
+		const hoverCard = new HoverRegion(new Text("hover-card", 0, 0), (event) => {
+			if (event.type !== "click" || event.button !== "left") return undefined;
+			regionClicks.push({ x: event.x, y: event.y });
+			return { handled: true };
+		});
+		const frame = await bootPanel({
+			aboveWidgets: { press: pressWidget, hover: hoverCard },
+			open: true,
+			columns: 100,
+		});
+		const lines = await frame.painted();
+		const borderX = 100 - widgetPanelWidth(100);
+		const bodyStartX = borderX + 2;
+		const pressRow = lines.findIndex((line) => line.includes("press-target"));
+		const hoverRow = lines.findIndex((line) => line.includes("hover-card"));
+
+		// A widget that handles press receives press, release, and click without triggering selection copy.
+		clickAt(frame, bodyStartX + 2, pressRow);
+		await frame.painted();
+		expect(events).toEqual([
+			{ type: "press", x: 2, y: 0, height: 1 },
+			{ type: "release", x: 2, y: 0, height: 1 },
+			{ type: "click", x: 2, y: 0, height: 1 },
+		]);
+		expect(frame.panelCopies).toEqual([]);
+
+		// HoverRegion paints its hover cue on move, clears it on leave, and handles click.
+		const bgAt = (row: number, col: number) =>
+			(
+				frame.terminal as unknown as {
+					xterm: {
+						buffer: {
+							active: { getLine: (r: number) => { getCell: (c: number) => { getBgColor: () => number } } };
+						};
+					};
+				}
+			).xterm.buffer.active
+				.getLine(row)
+				.getCell(col)
+				.getBgColor();
+		const plainBg = bgAt(hoverRow, bodyStartX + 1);
+		expect(frame.widgetPanel.render(100)[hoverRow]).not.toContain(hoverBackgroundOpen());
+
+		sendMouse(frame, SGR_POINTER_MOVE, bodyStartX + 1, hoverRow);
+		await frame.terminal.waitForRender();
+		expect(frame.widgetPanel.render(100)[hoverRow]).toContain(hoverBackgroundOpen());
+		expect(bgAt(hoverRow, bodyStartX + 1)).not.toBe(plainBg);
+
+		sendMouse(frame, SGR_POINTER_MOVE, 2, hoverRow);
+		await frame.terminal.waitForRender();
+		expect(frame.widgetPanel.render(100)[hoverRow]).not.toContain(hoverBackgroundOpen());
+		expect(bgAt(hoverRow, bodyStartX + 1)).toBe(plainBg);
+
+		clickAt(frame, bodyStartX + 3, hoverRow);
+		await frame.painted();
+		expect(regionClicks).toEqual([{ x: 3, y: 0 }]);
+
+		// Non-interactive mode suppresses widget hover and clicks.
+		frame.setPanelInteractive(false);
+		clickAt(frame, bodyStartX + 3, hoverRow);
+		await frame.painted();
+		expect(regionClicks).toHaveLength(1);
+	});
+
+	it("maps scrolled rows and wrapped continuation lines to the widget's logical rows and ignores edge markers", async () => {
+		const clickedRows: number[] = [];
+		const longRow = "wrap-start-0123456789abcdefghijklmnopqrstuvwxyz-wrap-tail";
+		const rows = Array.from({ length: 25 }, (_, index) => (index === 6 ? longRow : `scroll-item-${index}`));
+		const tall = new InteractiveWidget(rows, {
+			onClick: (event) => {
+				clickedRows.push(event.y);
+			},
+		});
+		const frame = await bootPanel({
+			aboveWidgets: { tall },
+			open: true,
+			columns: 100,
+			rows: 20,
+		});
+		frame.state.scrollOffset = 5;
+		const lines = await frame.painted();
+		const borderX = 100 - widgetPanelWidth(100);
+		const bodyStartX = borderX + 2;
+
+		const upMoreRow = lines.findIndex((line) => line.includes("↑ more"));
+		const downMoreRow = lines.findIndex((line) => line.includes("↓ more"));
+		const item7Row = lines.findIndex((line) => line.includes("scroll-item-7"));
+		const wrappedTailRow = lines.findIndex((line) => line.includes("wrap-tail"));
+		expect(upMoreRow).toBeGreaterThan(0);
+		expect(downMoreRow).toBeGreaterThan(upMoreRow);
+		expect(item7Row).toBeGreaterThan(upMoreRow);
+		expect(wrappedTailRow).toBeGreaterThan(upMoreRow);
+
+		// Edge markers replace the widget row underneath: clicking them must not hit the widget.
+		clickAt(frame, bodyStartX + 1, upMoreRow);
+		clickAt(frame, bodyStartX + 1, downMoreRow);
+		await frame.painted();
+		expect(clickedRows).toEqual([]);
+
+		// Clicking a scrolled row and a wrapped continuation row delivers their real logical row indices.
+		clickAt(frame, bodyStartX + 2, wrappedTailRow);
+		clickAt(frame, bodyStartX + 2, item7Row);
+		await frame.painted();
+		expect(clickedRows).toEqual([6, 7]);
+	});
 });
+
+class InteractiveWidget implements Component {
+	hovered = false;
+	lastHover: { x: number; y: number; width: number; height: number } | undefined;
+	private readonly rows: readonly string[];
+	private readonly onClick: ((event: TuiMouseEvent) => void) | undefined;
+
+	constructor(rows: readonly string[], options?: { onClick?: (event: TuiMouseEvent) => void }) {
+		this.rows = rows;
+		this.onClick = options?.onClick;
+	}
+
+	render(_width: number): string[] {
+		return this.rows.map((line) => (this.hovered ? `[HOVER] ${line}` : line));
+	}
+
+	invalidate(): void {}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (event.type === "move" && event.button === "none") {
+			const inside = event.x >= 0 && event.x < event.width && event.y >= 0 && event.y < event.height;
+			const changed = inside !== this.hovered;
+			this.hovered = inside;
+			if (inside) this.lastHover = { x: event.x, y: event.y, width: event.width, height: event.height };
+			return { handled: true, render: changed };
+		}
+		if (event.type === "click" && event.button === "left" && this.onClick) {
+			this.onClick(event);
+			return { handled: true };
+		}
+		return undefined;
+	}
+}
+
+class PressWidget implements Component {
+	private readonly rows: readonly string[];
+	private readonly onEvent: (event: TuiMouseEvent) => void;
+
+	constructor(rows: readonly string[], onEvent: (event: TuiMouseEvent) => void) {
+		this.rows = rows;
+		this.onEvent = onEvent;
+	}
+
+	render(_width: number): string[] {
+		return [...this.rows];
+	}
+
+	invalidate(): void {}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (event.type === "press" || event.type === "release" || event.type === "click") {
+			this.onEvent(event);
+			return { handled: true };
+		}
+		return undefined;
+	}
+}
 
 const SGR_LEFT_BUTTON = 0;
 const SGR_LEFT_DRAG = 32;
@@ -451,6 +708,11 @@ function sendMouse(
 ): void {
 	const suffix = action === "release" ? "m" : "M";
 	frame.terminal.sendInput(`\x1b[<${button};${x + 1};${y + 1}${suffix}`);
+}
+
+function clickAt(frame: PanelFrame, x: number, y: number): void {
+	sendMouse(frame, SGR_LEFT_BUTTON, x, y);
+	sendMouse(frame, SGR_LEFT_BUTTON, x, y, "release");
 }
 
 function dragHorizontal(frame: PanelFrame, fromX: number, toX: number, y: number): void {
