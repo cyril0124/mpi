@@ -54,6 +54,8 @@ start-up instructions do not name the toggle, and `/hotkeys` reports it with a n
 | `/mark-done` | Flag the current tab as finished in the tab bar. |
 | `/toggle-zen-mode` | Hide the focused tab's tab-bar chips so the transcript gets the row; the separator stays and reports the other agents. `tab` and `shift+tab` stop switching while it is on. See [Zen Mode](zen-mode.md). |
 
+When a tab's working directory is gone, confirm to open the original conversation in the launch directory or cancel. `/delete-session <title>` works without opening the tab: it looks up a displaced transcript by session ID in the default session directories, and if both directory and file are missing, it removes only the tab.
+
 The session confirmations (`/close-session` and `/delete-session`) take `y` to confirm and `n` or
 `esc` to cancel, in addition to the arrow-key selector. The two all-sessions commands are the
 exception: their panels run only once the word `DELETE` (`/delete-all-sessions`) or `CLOSE`

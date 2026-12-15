@@ -26,6 +26,7 @@
 | `/editor` | 无此命令；草稿只能通过 `app.editor.external` 按键交给外部编辑器 | `/editor` 从斜杠输入与命令面板打开同一个编辑器，并保留它写入的内容（清空成空草稿也算） | 编辑器槽位里是面板的命令文本时，草稿也需要能编辑 |
 | 会话删除 | 直接删除所选会话文件 | 所属标签页有对话或 `!` 命令进行中时拒绝 | 可能还有另一个标签页在写该文件 |
 | 已删除会话 | 直接 unlink 文件 | 文件移入 `<agent dir>/mixcode-pi/trash/` 并记入 `trash-index.jsonl`（上限 2 GiB，先淘汰最旧），`/resume-trash` 可把选中的一条还原回原路径；移动失败则退回系统 `trash` CLI、再退回 unlink | 误按 `/delete-session` 应当可撤销，不必依赖备份；该 trash 目录与 mixcode-pi 共用 |
+| 丢失工作目录的分页 | 无共享分页 | 按 ID 找回错位会话，激活时可确认改用启动目录，无文件孤儿分页可直接移除而不加载 | 避免原目录删除后分页卡死无法清理 |
 | `app.model.cycleForward` 默认键 | `ctrl+p` | 无默认键 | `ctrl+p` 改作打开命令面板 |
 | `app.tab.jump` 默认键 | 无此动作；`ctrl+t` 切换 thinking 块显示 | `ctrl+t` 打开 Tab Jump 切换浮层，`app.thinking.toggle` 保留 `ctrl+t` 默认值但在 composer 中按注册顺序把该键让给跳转 | 有多个 agent 时应当直接跳过去，而不是逐个循环；见 [Agent 标签页](tabs.zh.md#标签页跳转) |
 | 运行中按 `Escape` | 第一次按下即中断运行 | 第一次按下只武装 1 秒确认窗口并提示 `<中断键> again: stop`，第二次按下才中断；本轮还没有可见输出时改为回撤：分支 leaf 回到本轮自己的用户消息之前，文本回到输入框 | 一次误按不应丢掉还没开始回答的提示，回撤出来的文本可以直接改完再发；见[按键绑定](keybindings.zh.md#escape) |

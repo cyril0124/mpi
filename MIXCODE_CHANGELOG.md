@@ -15,6 +15,8 @@ point `## [Unreleased]` at the new tag.
 
 ### Fixed
 
+- Recover displaced tab transcripts by ID, offer the launch directory when the old workdir is missing, and allow removing orphan tabs without loading them.
+
 ### Removed
 
 ## base pi v1.9.1 — 2026-12-13

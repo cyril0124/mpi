@@ -160,6 +160,64 @@ describe("/delete-session target and lifecycle behavior", () => {
 		expect(client.manager.getActive().id).toBe(activeTab.id);
 	});
 
+	it("recovers a displaced session file across directories even after a missing-cwd failure", async () => {
+		const { client, host, confirms } = await createActionHarness();
+		const original = SessionManager.create(workdir);
+		const file = persistTabSession(original, "saved");
+		const id = original.getSessionId();
+		const tab = client.manager.registerDeferredTab({
+			id,
+			sessionId: id,
+			workdir: join(root, "gone"),
+			title: "marx",
+		});
+		await expect(client.manager.materializeTab(id)).rejects.toThrow("working directory does not exist");
+		expect(tabSessionFile(tab)).toBe(file);
+
+		await handleDeleteSession(host, "marx");
+		expect(confirms[0]?.message).toContain(file);
+		expect(client.manager.get(id)).toBeUndefined();
+		expect((await listTrash()).map((entry) => entry.originalPath)).toContain(file);
+	});
+
+	it("allows retrying materializeTab after updating a missing deferred workdir", async () => {
+		const { client } = await createActionHarness();
+		const original = SessionManager.create(workdir);
+		const file = persistTabSession(original, "recovered");
+		const id = original.getSessionId();
+		const tab = client.manager.registerDeferredTab({
+			id,
+			sessionId: id,
+			workdir: join(root, "gone"),
+			title: "RetryTab",
+		});
+		await expect(client.manager.materializeTab(id)).rejects.toThrow("working directory does not exist");
+
+		tab.deferred = { ...tab.deferred!, workdir };
+		const result = await client.manager.materializeTab(id);
+		expect(result.tab.runtime.session.sessionManager.getSessionFile()).toBe(file);
+		expect(result.tab.runtime.cwd).toBe(workdir);
+	});
+
+	it("can cancel or remove an orphan deferred tab without deleting a file", async () => {
+		const { client, host, confirms, setConfirmAnswer } = await createActionHarness({ confirm: false });
+		const tab = client.manager.registerDeferredTab({
+			id: "lost",
+			sessionId: "lost",
+			workdir: join(root, "gone"),
+			title: "Lost",
+		});
+		await handleDeleteSession(host, "Lost");
+		expect(confirms[0]?.message).toContain("Remove only the tab");
+		expect(client.manager.get(tab.id)).toBe(tab);
+
+		setConfirmAnswer(true);
+		await handleDeleteSession(host, "Lost");
+		expect(client.manager.get(tab.id)).toBeUndefined();
+		expect(client.closedUi).toContain(tab.id);
+		expect(await listTrash()).toHaveLength(0);
+	});
+
 	it("deletes a deferred background tab without materializing its runtime", async () => {
 		const { client, host } = await createActionHarness();
 		const activeTab = client.manager.getActive();

@@ -18,12 +18,13 @@ import {
 } from "../../agent-session-runtime.ts";
 import type { ProjectTrustContext } from "../../extensions/index.ts";
 import { assertSessionCwdExists } from "../../session-cwd.ts";
-import { SessionManager } from "../../session-manager.ts";
+import { getDefaultSessionDirPath, SessionManager } from "../../session-manager.ts";
 import { type ContextLimitOverride, reconcileContextLimit } from "../context-limit.ts";
 import { unregisterExtensionEventBus } from "../extension-event-bus.ts";
 import { deleteSessionFile } from "../session-delete.ts";
 import type { ToastNotification } from "../toast/toast.ts";
 import { createVimTabState, transferVimMode, type VimTabState } from "../vim/vim-mode.ts";
+import { SessionDirIndex } from "./startup-restore-plan.ts";
 import { setTabStatus } from "./tab-state.ts";
 import {
 	isWorkingStatus,
@@ -555,6 +556,20 @@ export class TabManager {
 		return tab;
 	}
 
+	/** Refresh a deferred tab's session file on demand, not while rendering the tab bar. */
+	resolveDeferredFile(tab: AgentTab): string | undefined {
+		const spec = tab.deferred;
+		if (!spec || tab.runtime) return tabSessionFile(tab);
+		if (spec.sessionPath && existsSync(spec.sessionPath)) return spec.sessionPath;
+		const index = new SessionDirIndex();
+		const sessionPath =
+			(this.customSessionDir && index.resolve(this.customSessionDir, spec.sessionId)) ??
+			index.resolve(getDefaultSessionDirPath(spec.workdir, this.agentDir), spec.sessionId) ??
+			index.resolveElsewhere(spec.sessionId, this.agentDir);
+		tab.deferred = { ...spec, sessionPath };
+		return sessionPath;
+	}
+
 	/**
 	 * Build and attach the `AgentSessionRuntime` for a deferred tab. Concurrent
 	 * callers share one in-flight creation; already-loaded tabs resolve immediately.
@@ -584,7 +599,7 @@ export class TabManager {
 			if (tab.status === "error") tab.status = "idle";
 			this.onTabsChanged();
 			try {
-				const sessionPath = spec.sessionPath && existsSync(spec.sessionPath) ? spec.sessionPath : undefined;
+				const sessionPath = this.resolveDeferredFile(tab);
 				const sessionManager = sessionPath
 					? SessionManager.open(sessionPath, this.customSessionDir, spec.workdir)
 					: SessionManager.create(spec.workdir, this.customSessionDir, { id: spec.sessionId });
@@ -620,10 +635,8 @@ export class TabManager {
 					this.onTabsChanged();
 				}
 				throw error;
-			} finally {
-				this.materializing.delete(id);
 			}
-		})();
+		})().finally(() => this.materializing.delete(id));
 		this.materializing.set(id, task);
 		return task;
 	}

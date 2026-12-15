@@ -6,7 +6,7 @@
  * boot directly into the active restored tab instead of building and discarding
  * a transient startup session.
  */
-import { existsSync, readdirSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readSync } from "node:fs";
 import * as path from "node:path";
 import type { Args } from "../../../cli/args.ts";
 import { getDefaultSessionDir, getDefaultSessionDirPath, SessionManager } from "../../session-manager.ts";
@@ -32,6 +32,39 @@ export interface StartupRestoreContext {
  */
 export class SessionDirIndex {
 	private readonly dirs = new Map<string, { sortedNames: readonly string[]; byTailId: ReadonlyMap<string, string> }>();
+	private readonly bucketsByRoot = new Map<string, readonly string[]>();
+
+	/** A workdir change does not move the transcript. Only accept a unique, verified original. */
+	resolveElsewhere(sessionId: string, agentDir?: string): string | undefined {
+		const root = path.dirname(getDefaultSessionDirPath(process.cwd(), agentDir));
+		if (!existsSync(root)) return undefined;
+		let buckets = this.bucketsByRoot.get(root);
+		if (!buckets) {
+			buckets = readdirSync(root, { withFileTypes: true })
+				.filter((item) => item.isDirectory() && item.name.startsWith("--") && item.name.endsWith("--"))
+				.map((item) => path.join(root, item.name));
+			this.bucketsByRoot.set(root, buckets);
+		}
+		let match: string | undefined;
+		for (const dir of buckets) {
+			const file = this.resolve(dir, sessionId);
+			if (!file) continue;
+			if (match) throw new Error(`Multiple session files for ${sessionId}; refusing to guess.`);
+			const fd = openSync(file, "r");
+			try {
+				const buffer = Buffer.alloc(65536);
+				const bytes = readSync(fd, buffer, 0, buffer.length, 0);
+				const header = JSON.parse(buffer.toString("utf8", 0, bytes).split("\n", 1)[0]!);
+				if (header?.type !== "session" || header.id !== sessionId) {
+					throw new Error(`Session header does not match ${sessionId}: ${file}`);
+				}
+				match = file;
+			} finally {
+				closeSync(fd);
+			}
+		}
+		return match;
+	}
 
 	resolve(sessionDir: string, sessionId: string): string | undefined {
 		const trimmed = sessionId.trim();
@@ -144,10 +177,11 @@ export async function resolveStartupRestoreSession(
 		const tabMeta = meta.get(recordedSessionId);
 		const workdir = tabMeta?.workdir ?? cwd;
 		if (!existsSync(workdir)) continue;
-		const sessionPath =
-			dirIndex.resolve(effectiveSessionDir, recordedSessionId) ??
-			dirIndex.resolve(getDefaultSessionDir(workdir), recordedSessionId);
 		try {
+			const sessionPath =
+				dirIndex.resolve(effectiveSessionDir, recordedSessionId) ??
+				dirIndex.resolve(getDefaultSessionDir(workdir), recordedSessionId) ??
+				dirIndex.resolveElsewhere(recordedSessionId);
 			const sessionManager = sessionPath
 				? SessionManager.open(sessionPath, sessionDir, tabMeta?.workdir)
 				: SessionManager.create(workdir, sessionDir, { id: recordedSessionId });

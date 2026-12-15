@@ -6,6 +6,7 @@
  * tab lifecycle module, which owns the shared-layout transaction.
  */
 
+import { existsSync } from "node:fs";
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import type { SharedTabLayout } from "../../../../core/mixcode/multi-tab/shared-tab-layout.ts";
 import { canPersistTabLayout } from "../../../../core/mixcode/multi-tab/tab-layout-file.ts";
@@ -154,7 +155,46 @@ export async function handleDeleteSession(host: SessionActionHost, args: string)
 		}
 	}
 
-	const filePath = targetTab ? tabSessionFile(targetTab) : host.session.sessionFile;
+	let filePath: string | undefined;
+	if (targetTab?.deferred && host.tabManager) {
+		const manager = host.tabManager;
+		const tab = targetTab;
+		const spec = targetTab.deferred;
+		try {
+			filePath = manager.resolveDeferredFile(tab);
+			if (!filePath && (spec.sessionPath || !existsSync(spec.workdir) || tab.status === "error")) {
+				if (
+					parsed.confirm &&
+					!(await host.showExtensionConfirm(
+						"Remove missing session",
+						`No session file found for "${tab.title}". Remove only the tab from the layout?`,
+					))
+				) {
+					return;
+				}
+				const close = async () => {
+					if (manager.get(tab.id) !== tab || tab.runtime || tab.loading || manager.resolveDeferredFile(tab)) {
+						throw new Error("Tab changed; retry /delete-session.");
+					}
+					const wasActive = tab.id === manager.getActive().id;
+					if (!(await manager.closeTab(tab.id))) throw new Error("Cannot close the last tab.");
+					if (wasActive) {
+						await host.enqueueTabSwitch(() => host.switchActiveTab(manager.getActive()));
+					}
+					host.disposeTabUi(tab.id);
+				};
+				await (host.sharedTabLayout?.transaction(close) ?? close());
+				host.sharedTabLayout?.forgetSessions([spec.sessionId]);
+				host.showStatus("Removed tab; no session file was deleted.");
+				return;
+			}
+		} catch (error) {
+			host.showError(error instanceof Error ? error.message : String(error));
+			return;
+		}
+	} else {
+		filePath = targetTab ? tabSessionFile(targetTab) : host.session.sessionFile;
+	}
 	if (!filePath) {
 		host.showError(
 			parsed.target !== undefined && targetTab

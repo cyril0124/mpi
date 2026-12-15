@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { OverlayHandle, TUI } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../../core/agent-session.ts";
@@ -29,7 +30,7 @@ import { waitForTabBindOrPark } from "../../../../core/mixcode/multi-tab/tab-res
 import { defaultAgentTitle, nextAvailableAgentTitle } from "../../../../core/mixcode/multi-tab/types.ts";
 import { sessionFileHasConversation } from "../../../../core/mixcode/session-file-conversation.ts";
 import { moveToTrash } from "../../../../core/mixcode/session-trash.ts";
-import { getDefaultSessionDir, getDefaultSessionDirPath } from "../../../../core/session-manager.ts";
+import { getDefaultSessionDirPath } from "../../../../core/session-manager.ts";
 import { TypedWordConfirmComponent } from "../../components/mixcode/typed-word-confirm/typed-word-confirm.ts";
 import type { BlockedStatus } from "../../program-status-reporter.ts";
 import { theme } from "../../theme/theme.ts";
@@ -183,6 +184,32 @@ export class TabRestoreController {
 		if (!manager) return;
 		await this.host.enqueueTabSwitch(async () => {
 			if (manager.get(tab.id) !== tab) return;
+			const spec = tab.deferred;
+			if (spec && !existsSync(spec.workdir)) {
+				const cwd = this.host.tabsWorkdir;
+				try {
+					if (!manager.resolveDeferredFile(tab)) {
+						this.host.showError(
+							`Missing directory: ${spec.workdir}. No session file found. Use /delete-session ${tab.title} to remove the tab.`,
+						);
+						return;
+					}
+				} catch (error) {
+					this.host.showError(error instanceof Error ? error.message : String(error));
+					return;
+				}
+				// A tab-scoped dialog would park behind Home while this switch owns the queue.
+				const confirmed = await this.showTypedWordConfirm({
+					title: "Missing working directory",
+					word: "use",
+					body: [
+						theme.fg("text", `Directory no longer exists: ${spec.workdir}`),
+						theme.fg("text", `Open "${tab.title}" in ${cwd} instead?`),
+					],
+				});
+				if (!confirmed || manager.get(tab.id) !== tab || !tab.deferred || tab.runtime) return;
+				tab.deferred = { ...tab.deferred, workdir: cwd };
+			}
 			if (!(await this.ensureTabLoaded(tab))) return;
 			if (manager.get(tab.id) !== tab || !tab.runtime) return;
 			await mountLoadedTab(tab);
@@ -303,7 +330,9 @@ export class TabRestoreController {
 		const dirIndex = new SessionDirIndex();
 
 		const resolveEntryPath = (sessionId: string, workdir: string): string | undefined =>
-			dirIndex.resolve(sessionDir, sessionId) ?? dirIndex.resolve(getDefaultSessionDir(workdir), sessionId);
+			dirIndex.resolve(sessionDir, sessionId) ??
+			dirIndex.resolve(getDefaultSessionDirPath(this.host.tabsWorkdir), sessionId) ??
+			dirIndex.resolve(getDefaultSessionDirPath(workdir), sessionId);
 
 		const recordRename = (fromId: string, toId: string): void => {
 			if (toId === fromId || renamedSessionIds.has(fromId)) return;
@@ -333,6 +362,7 @@ export class TabRestoreController {
 				if (
 					isTrashedSessionInDirs(trashedDirsBySessionId.get(sessionId), [
 						sessionDir,
+						getDefaultSessionDirPath(this.host.tabsWorkdir),
 						getDefaultSessionDirPath(workdir),
 					])
 				) {

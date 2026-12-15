@@ -47,6 +47,8 @@
 | `/mark-done` | 在标签栏把当前标签页标记为已完成。 |
 | `/toggle-zen-mode` | 隐藏当前聚焦标签页的标签块，把这行让给对话区；分隔线保留并汇报其他 agent。开启期间 `tab` 与 `shift+tab` 不再切换。见 [Zen 专注模式](zen-mode.zh.md)。 |
 
+切换到原工作目录已丢失的分页时，可确认改用启动目录打开原会话，也可取消。`/delete-session <标题>` 无需先打开分页：若文件留在其他默认会话目录，会按会话 ID 查找；若目录和文件都已丢失，只移除分页记录。
+
 会话确认框（`/close-session`、`/delete-session`）除方向键选择器外，也可以按 `y` 确认、按 `n`
 或 `esc` 取消。两个“全部”命令是例外：只有把 `DELETE`（`/delete-all-sessions`）或 `CLOSE`
 （`/close-all-sessions`）逐字打完才会执行。
