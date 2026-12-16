@@ -60,11 +60,20 @@ export interface WindowedTranscriptOptions {
 	blocks: () => readonly Component[];
 	/** Rows assumed for an unmeasured block. Defaults to `ESTIMATED_BLOCK_HEIGHT`. */
 	estimatedBlockHeight?: number;
+	/** Optional header block marking where earlier deferred blocks are inserted. */
+	earlierTriggerBlock?: () => Component | undefined;
+	/** Load one earlier history batch when scrolling near the top. Returns true if blocks were prepended. */
+	onLoadEarlier?: () => boolean;
+	/** Materialize all deferred history before whole-document operations (search, jump, full render). */
+	onLoadAll?: () => boolean;
 }
 
 export class WindowedTranscript extends Container {
 	private readonly blocksSource: () => readonly Component[];
 	private readonly estimatedBlockHeight: number;
+	private readonly earlierTriggerBlock: (() => Component | undefined) | undefined;
+	private readonly onLoadEarlier: (() => boolean) | undefined;
+	private readonly onLoadAll: (() => boolean) | undefined;
 	/** Measured block height, valid for `measuredWidth`. Weak so transcript blocks
 	 * swapped out by a tab switch are not kept alive by this table. */
 	private measuredHeights = new WeakMap<Component, number>();
@@ -92,6 +101,9 @@ export class WindowedTranscript extends Container {
 		super();
 		this.blocksSource = options.blocks;
 		this.estimatedBlockHeight = Math.max(1, Math.floor(options.estimatedBlockHeight ?? ESTIMATED_BLOCK_HEIGHT));
+		this.earlierTriggerBlock = options.earlierTriggerBlock;
+		this.onLoadEarlier = options.onLoadEarlier;
+		this.onLoadAll = options.onLoadAll;
 	}
 
 	/** The live block list, read fresh so messages can be added and removed. */
@@ -171,6 +183,7 @@ export class WindowedTranscript extends Container {
 	 * container. It exists because a window is still a `Component`.
 	 */
 	override render(width: number): string[] {
+		this.onLoadAll?.();
 		const safeWidth = this.safeWidth(width);
 		this.ensureWidth(safeWidth);
 		this.passLines.clear();
@@ -250,6 +263,7 @@ export class WindowedTranscript extends Container {
 	matchingBlocks<T extends Component>(matches: (block: Component) => block is T): Array<{ block: T; row: number }>;
 	matchingBlocks(matches: (block: Component) => boolean): Array<{ block: Component; row: number }>;
 	matchingBlocks(matches: (block: Component) => boolean): Array<{ block: Component; row: number }> {
+		this.onLoadAll?.();
 		const width = this.measuredWidth;
 		if (width <= 0) return [];
 		this.ensureWidth(width);
@@ -344,6 +358,59 @@ export class WindowedTranscript extends Container {
 		const anchoredTop = placeAnchor(false);
 		if (anchoredTop !== undefined) top = anchoredTop;
 		let atContentEnd = !honorOffset && top + viewportHeight >= this.totalHeight();
+		const triggerBlock = this.earlierTriggerBlock?.();
+		const hasEarlierTrigger = !this.earlierTriggerBlock || triggerBlock !== undefined;
+		if (atContentEnd && hasEarlierTrigger && this.onLoadEarlier && this.totalHeight() <= viewportHeight) {
+			while (this.totalHeight() <= viewportHeight && this.onLoadEarlier()) {
+				// Keep the viewport pinned at the end while backfilling an underfilled tail.
+			}
+		}
+		const triggerRow = triggerBlock ? (this.blockTopUnderTable(triggerBlock) ?? 0) : 0;
+		const wantsEarlier =
+			!atContentEnd &&
+			hasEarlierTrigger &&
+			(top <= triggerRow + margin ||
+				(relativeDelta !== undefined && relativeDelta < 0 && top + relativeDelta <= triggerRow + margin));
+		if (wantsEarlier && this.onLoadEarlier) {
+			const blocksBefore = [...this.blockList()];
+			const reusingAnchor = relativeDelta !== undefined || anchorRowAtStart === requestedTop;
+			const prevAnchor = reusingAnchor ? this.scrollAnchor : undefined;
+			const prevAnchorIndex = prevAnchor ? blocksBefore.indexOf(prevAnchor.block) : -1;
+			if (this.onLoadEarlier()) {
+				const blocksAfter = this.blockList();
+				const delta = relativeDelta ?? 0;
+				const afterAnchorIndex = prevAnchor ? blocksAfter.indexOf(prevAnchor.block) : -1;
+				let nextAnchor =
+					prevAnchor && prevAnchorIndex >= 0 && afterAnchorIndex > prevAnchorIndex ? prevAnchor : undefined;
+				if (!nextAnchor) {
+					// Blocks before the insertion point (headers, resources, or the indicator) do not move down
+					// on prepend; anchor on the first surviving block that shifted down so the view stays stable.
+					for (let i = 0; i < blocksBefore.length; i += 1) {
+						const candidate = blocksBefore[i]!;
+						if (blocksAfter.indexOf(candidate) > i) {
+							nextAnchor = {
+								block: candidate,
+								rowInBlock: 0,
+								blockProgress: 0,
+								blockHeight: this.heightOf(candidate),
+								width: safeWidth,
+							};
+							break;
+						}
+					}
+				}
+				if (nextAnchor) {
+					this.scrollAnchor = nextAnchor;
+					this.measureRowsAroundAnchor(safeWidth, delta, viewportHeight, margin);
+					const anchorRow = this.anchorRowUnderTable();
+					if (anchorRow !== undefined) {
+						const max = Math.max(0, this.totalHeight() - viewportHeight);
+						top = Math.max(0, Math.min(max, anchorRow + delta));
+					}
+				}
+				atContentEnd = false;
+			}
+		}
 		let window = this.collectWindow(safeWidth, top, viewportHeight, margin, atContentEnd);
 		// Each walk measures the blocks it paints, which moves the total and the row the window ends
 		// at. When already at the content end, `collectFromEnd` placed the window against the final
@@ -372,6 +439,16 @@ export class WindowedTranscript extends Container {
 			scrollTop: Math.max(0, effectiveScrollTop),
 			total,
 		};
+	}
+
+	/** Content row where `target` starts under the current height table, without rendering. */
+	private blockTopUnderTable(target: Component): number | undefined {
+		let offset = 0;
+		for (const block of this.blockList()) {
+			if (block === target) return offset;
+			offset += this.heightOf(block);
+		}
+		return undefined;
 	}
 
 	/**

@@ -130,8 +130,9 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
   Command recognition and displaced draft ownership live in `ForkCommands`; retract markers and
   failure/settle reactions live in `TurnController` at explicit event checkpoints. `TabUiHandover`
   owns transcript caching/warming, serialized switching, bind deduplication and deferred resource
-  mounting. `TabExtensionLoader` owns per-tab temporary extension loading, turn-boundary queueing,
-  and rollback. Home/transcript rendering, session extension setup and core status rendering retain
+  mounting (with bounded LRU retention and `DeferredTranscriptHistory` tail-first materialization
+  wired into `WindowedTranscript`). `TabExtensionLoader` owns per-tab temporary extension loading,
+  turn-boundary queueing, and rollback. Home/transcript rendering, session extension setup and core status rendering retain
   host integration. `ExtensionUiController` owns per-tab dialogs, chrome, widgets, custom editors,
   input subscriptions, and the process-wide waiting-for-input count. The `--batch` startup wire
   (`initialBatch`, plus the abort that fails the command when the script cannot load) and the thin

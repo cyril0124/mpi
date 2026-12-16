@@ -11,7 +11,11 @@ import type { ScrollAnchor } from "../../components/mixcode/windowed-chat/window
 import type { ToolExecutionComponent } from "../../components/tool-execution.ts";
 import { setRegisteredThemes } from "../../theme/theme.ts";
 import type { ExtensionUiController } from "../extensions/extension-ui-controller.ts";
+import type { DeferredTranscriptSnapshot } from "./deferred-transcript-history.ts";
 import { chronologicalTranscriptEntries } from "./transcript-entries.ts";
+
+/** Maximum parked idle tab component trees retained in memory (LRU). */
+export const MAX_CACHED_TRANSCRIPTS = 5;
 
 /** Session and subscription replacements are read through these live ports. */
 export interface TabUiRuntimePort {
@@ -32,13 +36,17 @@ export interface TabUiTranscriptPort {
 	beforeCapture(): void;
 	rebuild(): void;
 	showCompactionHistory(): void;
-	renderEntries(entries: SessionEntry[], options: { updateFooter: false }): void;
+	renderEntries(entries: SessionEntry[], options: { updateFooter: false; deferHistory?: boolean }): void;
 	resyncQueues(): void;
 	updatePending(): void;
 	/** The row the mounted transcript's viewport top sits on, or undefined at its end. */
 	scrollAnchor(): ScrollAnchor | undefined;
 	/** Put the mounted transcript's viewport back on a remembered row. */
 	restoreScrollAnchor(anchor: ScrollAnchor | undefined): void;
+	/** Capture unmaterialized earlier-history state for the mounted transcript. */
+	snapshotDeferredHistory?(): DeferredTranscriptSnapshot | undefined;
+	/** Restore unmaterialized earlier-history state when mounting a cached transcript. */
+	restoreDeferredHistory?(snapshot: DeferredTranscriptSnapshot | undefined): void;
 }
 
 /** A switch drops the previous session's interrupt window and visible-run markers. */
@@ -92,11 +100,13 @@ interface CachedTranscript {
 	readonly signature: string;
 	readonly chat: readonly Component[];
 	readonly loaded: readonly Component[];
+	readonly deferred: DeferredTranscriptSnapshot | undefined;
 }
 
 /** Own transcript reuse, serialized tab transitions and session-scoped background binding. */
 export class TabUiHandover {
 	private readonly ports: TabUiHandoverPorts;
+	private readonly maxCachedTranscripts: number;
 	private readonly transcripts = new Map<string, CachedTranscript>();
 	/** The row each parked tab was showing, so its next visit resumes there instead of inheriting. */
 	private readonly scrollAnchors = new Map<string, ScrollAnchor>();
@@ -112,8 +122,9 @@ export class TabUiHandover {
 	private bindWorkerRunning = false;
 	private switchQueue: Promise<void> = Promise.resolve();
 
-	constructor(ports: TabUiHandoverPorts) {
+	constructor(ports: TabUiHandoverPorts, maxCachedTranscripts = MAX_CACHED_TRANSCRIPTS) {
 		this.ports = ports;
+		this.maxCachedTranscripts = Math.max(1, Math.floor(maxCachedTranscripts));
 	}
 
 	/** Serialize surface changes and report failures without poisoning the next transition. */
@@ -224,15 +235,32 @@ export class TabUiHandover {
 	/** Park component instances without disposing their rendered rows. */
 	captureTranscript(tabId: string): void {
 		const { transcript } = this.ports;
+		const session = this.ports.runtime.current.session;
 		transcript.beforeCapture();
-		this.transcripts.set(tabId, {
-			session: this.ports.runtime.current.session,
-			signature: this.transcriptSignature(),
-			chat: [...transcript.chat.children],
-			loaded: [...transcript.loaded.children],
-		});
+		// Streaming tabs always miss restoreTranscript() and cachedTranscriptComponents();
+		// skip caching their volatile trees so they neither bloat memory nor evict idle tabs.
+		if (session.isStreaming) {
+			this.transcripts.delete(tabId);
+			this.scrollAnchors.delete(tabId);
+		} else {
+			this.transcripts.delete(tabId);
+			this.transcripts.set(tabId, {
+				session,
+				signature: this.transcriptSignature(),
+				chat: [...transcript.chat.children],
+				loaded: [...transcript.loaded.children],
+				deferred: transcript.snapshotDeferredHistory?.(),
+			});
+			while (this.transcripts.size > this.maxCachedTranscripts) {
+				const oldestTabId = this.transcripts.keys().next().value;
+				if (oldestTabId === undefined) break;
+				this.transcripts.delete(oldestTabId);
+				this.scrollAnchors.delete(oldestTabId);
+			}
+		}
 		transcript.chat.clear();
 		transcript.loaded.clear();
+		transcript.restoreDeferredHistory?.(undefined);
 	}
 
 	/** Restore a current, idle transcript and resync queues consumed while it was backgrounded. */
@@ -240,13 +268,18 @@ export class TabUiHandover {
 		const session = this.ports.runtime.current.session;
 		const cached = this.transcripts.get(tabId);
 		if (session.isStreaming || cached?.session !== session || cached.signature !== this.transcriptSignature()) {
+			if (cached) this.transcripts.delete(tabId);
 			return false;
 		}
+		// Touch LRU order so recently visited tabs stay warm.
+		this.transcripts.delete(tabId);
+		this.transcripts.set(tabId, cached);
 		const { transcript } = this.ports;
 		transcript.chat.clear();
 		for (const child of cached.chat) transcript.chat.addChild(child);
 		transcript.loaded.clear();
 		for (const child of cached.loaded) transcript.loaded.addChild(child);
+		transcript.restoreDeferredHistory?.(cached.deferred);
 		transcript.pending.clear();
 		transcript.pendingTools.clear();
 		transcript.streamingComponent = undefined;
@@ -258,7 +291,7 @@ export class TabUiHandover {
 
 	/** Warm a background tab while Home covers the mounted transcript. */
 	warmTabTranscript(tab: AgentTab): void {
-		if (!tab.runtime) return;
+		if (!tab.runtime || tab.runtime.session.isStreaming) return;
 		const { runtime, transcript, extensions, view } = this.ports;
 		if (!view.homeActive) return;
 		const controller = extensions.controller;
@@ -270,10 +303,12 @@ export class TabUiHandover {
 		const previousChat = transcript.chat.children;
 		const previousLoaded = transcript.loaded.children;
 		const previousPendingTools = [...transcript.pendingTools];
+		const previousDeferred = transcript.snapshotDeferredHistory?.();
 		try {
 			// While Home is visible, these blocks still belong to the mounted tab.
 			transcript.chat.clear();
 			transcript.loaded.clear();
+			transcript.restoreDeferredHistory?.(undefined);
 			runtime.current = tab.runtime;
 			controller.activeTabIdForUi = tab.id;
 			const target = controller.tabUi.get(tab.id);
@@ -282,9 +317,15 @@ export class TabUiHandover {
 			const manager = runtime.current.session.sessionManager;
 			transcript.renderEntries(chronologicalTranscriptEntries(manager.buildContextEntries(), manager.getBranch()), {
 				updateFooter: false,
+				deferHistory: true,
 			});
+			// Pre-render only the tail viewport; WindowedTranscript renders older blocks on demand.
 			const width = Math.max(1, view.ui.terminal.columns);
-			for (const block of transcript.chat.children) block.render(width);
+			const warmBlocks = Math.max(16, view.ui.terminal.rows || 0);
+			const warmStart = Math.max(0, transcript.chat.children.length - warmBlocks);
+			for (let i = warmStart; i < transcript.chat.children.length; i += 1) {
+				transcript.chat.children[i]!.render(width);
+			}
 			this.captureTranscript(tab.id);
 		} catch {
 			// Warming is best effort; focus rebuilds a transcript that could not be prepared.
@@ -295,6 +336,7 @@ export class TabUiHandover {
 			view.toolOutputExpanded = previousExpansion;
 			transcript.chat.children = previousChat;
 			transcript.loaded.children = previousLoaded;
+			transcript.restoreDeferredHistory?.(previousDeferred);
 			transcript.pendingTools.clear();
 			for (const [id, tool] of previousPendingTools) transcript.pendingTools.set(id, tool);
 		}
@@ -468,7 +510,8 @@ export class TabUiHandover {
 		if (
 			session.isStreaming ||
 			cached?.session !== session ||
-			cached.signature !== this.transcriptSignature(session)
+			cached.signature !== this.transcriptSignature(session) ||
+			cached.deferred !== undefined
 		) {
 			return undefined;
 		}

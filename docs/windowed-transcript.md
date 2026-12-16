@@ -18,7 +18,11 @@ renders only the rows near the viewport. Long conversations scroll at a bounded 
    (`packages/tui/src/mixcode/windowed-node.ts`, `WindowedLayoutState`).
 3. Blocks the user has already scrolled past keep their last measured height; blocks that were
    never rendered contribute an estimate (4 rows). The sum is the scroll range, so the scrollbar
-   and vim mode's `G` / `End` still reach the newest output.
+   and vim mode's `G` / `End` still reach the newest output. When a fullscreen conversation has
+   more than 200 session entries, `DeferredTranscriptHistory` materializes only the newest 200
+   entries first behind an `↑ N earlier entries (scroll up to load)` indicator and prepends
+   earlier 200-entry batches on demand as the viewport approaches the indicator, keeping the
+   current anchor stable.
 4. The window is rendered with 20 rows of overscan above and below (`WINDOW_OVERSCAN_LINES`), so a
    one-row scroll does not re-render the neighbouring block.
 5. Rows are counted from the top and only blocks inside the window are measured, so appending output
@@ -43,8 +47,10 @@ renders only the rows near the viewport. Long conversations scroll at a bounded 
    for another offset (search, a prompt jump, vim's message jumps) keeps the offset it asked for.
 9. Clipboard selection reads the selected rows. Search and prompt jumps (`ctrl+shift+up/down`) read
    the whole transcript on demand. An open search refreshes its snapshot on a content redraw,
-   including edits that preserve the line count. Scrolling, dragging a selection and moving the search
-   cursor reuse the snapshot. Vim's user-message jumps
+   including edits that preserve the line count. Both `materialize` (search, prompt jumps, full
+   render) and `matchingBlocks` (vim user-message jumps) materialize any remaining deferred entries
+   first, and switching to regular mode does the same. Scrolling, dragging a selection and moving
+   the search cursor reuse the snapshot. Vim's user-message jumps
    read the matched blocks and their exact rows through `matchingBlocks`, since the preview panel
    lists every match; one jump measures the whole document once, and both prompt jumps and vim's
    user-message jumps sync the measured height onto the scroll view before calling `scrollTo` so

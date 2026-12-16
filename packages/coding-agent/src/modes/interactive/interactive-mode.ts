@@ -229,6 +229,7 @@ import {
 	DEFAULT_ICON_MODE,
 	DEFAULT_INLINE_WIDGETS,
 	DEFAULT_SHOW_RESPONSE_MODEL_NOTICES,
+	DeferredTranscriptHistory,
 	DockWidgetBudget,
 	defaultTabLayoutsDir,
 	discardFollowUps,
@@ -814,6 +815,7 @@ export class InteractiveMode {
 	// MixCode state and controllers
 	private extensionUiController: ExtensionUiController | undefined;
 	private tabHandover: TabUiHandover | undefined;
+	private readonly deferredHistory = new DeferredTranscriptHistory();
 	private turnController: TurnController | undefined;
 	private forkCommands: ForkCommands | undefined;
 	private homeController: HomeController | undefined;
@@ -1010,6 +1012,9 @@ export class InteractiveMode {
 		// estimated height so the scroll range still spans the whole conversation.
 		this.windowedTranscript = new WindowedTranscript({
 			blocks: () => this.transcriptBlocks(),
+			earlierTriggerBlock: () => (this.isChatMountedInDocument() ? this.deferredHistory.indicator : undefined),
+			onLoadEarlier: () => (this.isChatMountedInDocument() ? this.prependDeferredHistory("batch") : false),
+			onLoadAll: () => (this.isChatMountedInDocument() ? this.prependDeferredHistory("all") : false),
 		});
 		this.pendingMessagesContainer = new Container();
 		this.statusContainer = new Container();
@@ -1250,6 +1255,10 @@ export class InteractiveMode {
 		}
 		this.renderer = nextUi;
 		this.options.tuiMode = mode;
+		if (mode === "regular") {
+			this.prependDeferredHistory("all");
+			this.tabHandover?.clearTranscripts();
+		}
 		this.mountInteractiveTui(nextUi, components);
 		nextUi.invalidate();
 		nextUi.setFocus(focus);
@@ -4005,7 +4014,7 @@ export class InteractiveMode {
 	private renderSessionItems(
 		items: readonly RenderSessionItem[],
 		messageMeta?: Map<AgentMessage, { id: string; timestamp: string }>,
-		options: { updateFooter?: boolean } = {},
+		options: { updateFooter?: boolean; requestRender?: boolean } = {},
 	): void {
 		this.pendingTools.clear();
 		const renderedPendingTools = new Map<string, ToolExecutionComponent>();
@@ -4103,7 +4112,9 @@ export class InteractiveMode {
 		for (const [toolCallId, component] of renderedPendingTools) {
 			this.pendingTools.set(toolCallId, component);
 		}
-		this.ui.requestRender();
+		if (options.requestRender !== false) {
+			this.ui.requestRender();
+		}
 	}
 
 	/**
@@ -4113,12 +4124,24 @@ export class InteractiveMode {
 	 */
 	private renderSessionEntries(
 		entries: SessionEntry[],
-		options: { updateFooter?: boolean; populateHistory?: boolean } = {},
+		options: {
+			updateFooter?: boolean;
+			populateHistory?: boolean;
+			deferHistory?: boolean;
+			preserveDeferredHistory?: boolean;
+			requestRender?: boolean;
+		} = {},
 	): void {
 		// Selection coordinates point into the transcript being replaced (#9311).
 		if (this.renderer instanceof TuiAltScreen) this.renderer.resetTextSelection();
+		let visibleEntries = entries;
+		if (options.deferHistory && TuiLayouts.isViewportTUI(this.renderer)) {
+			visibleEntries = this.deferredHistory.beginRender(entries, this.chatContainer);
+		} else if (!options.preserveDeferredHistory) {
+			this.deferredHistory.clear();
+		}
 		const messageMeta = new Map<AgentMessage, { id: string; timestamp: string }>();
-		const items = entries.flatMap((entry): RenderSessionItem[] => {
+		const items = visibleEntries.flatMap((entry): RenderSessionItem[] => {
 			if (entry.type === "custom" || (entry.type === "usage" && entry.kind === "cache_warm")) {
 				return [entry];
 			}
@@ -4232,6 +4255,7 @@ export class InteractiveMode {
 		const entries = this.sessionManager.buildContextEntries();
 		this.renderSessionEntries(chronologicalTranscriptEntries(entries, this.sessionManager.getBranch()), {
 			updateFooter: true,
+			deferHistory: true,
 		});
 		this.syncEditorHistory();
 		this.renderProjectTrustWarningIfNeeded();
@@ -4275,7 +4299,7 @@ export class InteractiveMode {
 
 	private rebuildChatFromMessages(): void {
 		this.chatContainer.clear();
-		this.renderSessionEntries(this.sessionManager.buildContextEntries());
+		this.renderSessionEntries(this.sessionManager.buildContextEntries(), { deferHistory: true });
 	}
 
 	// =========================================================================
@@ -7647,6 +7671,8 @@ export class InteractiveMode {
 				updatePending: () => mode.updatePendingMessagesDisplay(),
 				scrollAnchor: () => mode.windowedTranscript?.scrollAnchorSnapshot(),
 				restoreScrollAnchor: (anchor) => mode.windowedTranscript?.restoreScrollAnchor(anchor),
+				snapshotDeferredHistory: () => mode.deferredHistory.snapshot(),
+				restoreDeferredHistory: (snapshot) => mode.deferredHistory.restore(snapshot),
 			},
 			turn: {
 				endInterruptArm: () => mode.endInterruptArm(),
@@ -7697,6 +7723,29 @@ export class InteractiveMode {
 		};
 		mode.tabHandover = new TabUiHandover(ports);
 		return mode.tabHandover;
+	}
+
+	private isChatMountedInDocument(): boolean {
+		return !this.homeSelection.active && this.documentContainer.children.includes(this.chatContainer);
+	}
+
+	private prependDeferredHistory(mode: "batch" | "all"): boolean {
+		return this.deferredHistory.prependInto(
+			{
+				getChat: () => this.chatContainer,
+				setChat: (container) => {
+					this.chatContainer = container;
+				},
+				pendingTools: this.pendingTools,
+				renderEntries: (entries) =>
+					this.renderSessionEntries(entries, {
+						updateFooter: false,
+						preserveDeferredHistory: true,
+						requestRender: false,
+					}),
+			},
+			mode,
+		);
 	}
 
 	private setWorkingMessage(message?: string): void {

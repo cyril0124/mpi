@@ -123,7 +123,8 @@
   `TabExtensionLoader` 以及标签页布局保存/恢复（`/save-tabs`、`/load-tabs` 与 `/close-all-sessions` 关闭前保存询问）的接线。
   命令识别与被命令挤走的草稿归属 `ForkCommands`；撤回用的 run markers 与失败/settle
   反应位于 `TurnController`，在明确的事件位置调用。`TabUiHandover` 持有对话区缓存与预热、
-  串行切换、绑定去重及延迟资源挂载。`TabExtensionLoader` 持有标签页级临时扩展加载、回合
+  串行切换、绑定去重及延迟资源挂载（含有界 LRU 保留策略，以及接入 `WindowedTranscript` 的
+  `DeferredTranscriptHistory` 尾部优先渲染）。`TabExtensionLoader` 持有标签页级临时扩展加载、回合
   边界排队与失败回滚。Home/对话区渲染、会话扩展绑定与核心状态渲染保留
   宿主接线。`ExtensionUiController` 持有每标签页的对话框、chrome、widget、自定义编辑器、
   输入订阅与进程级 waiting-for-input 计数。`--batch` 的启动接线（`initialBatch`，以及脚本无法加载时

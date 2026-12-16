@@ -246,6 +246,7 @@ export {
 	type TranscriptBlocksCache,
 } from "./interactive-helpers.ts";
 export { responseModelNoticeText } from "./model-mismatch/notice.ts";
+export { DeferredTranscriptHistory } from "./multi-tab/deferred-transcript-history.ts";
 export { rememberTabPrompt } from "./multi-tab/prompt-history.ts";
 export { TabController } from "./multi-tab/tab-controller.ts";
 export {
