@@ -70,6 +70,10 @@ export {
 	writeShowResponseModelNoticesSetting,
 } from "../../../core/mixcode/mixcode-settings.ts";
 export {
+	notifySessionBashEnd,
+	notifySessionBashStart,
+} from "../../../core/mixcode/multi-tab/bash-activity.ts";
+export {
 	type MixcodeTabMeta,
 	readOpenTabs,
 	readTabMeta,

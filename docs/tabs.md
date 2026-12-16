@@ -145,7 +145,7 @@ their glyphs:
 | Status | Glyph | Meaning |
 | --- | --- | --- |
 | `idle` | `-` | Open, not working |
-| `running` | `●` | A turn is running or compaction is in progress |
+| `running` | `●` | A turn, compaction, or a `!` / `!!` bash command is running |
 | `thinking` | `●` | Reasoning before output, same glyph as running |
 | `error` | `x` | Last turn failed |
 | `done` | `✓` | Flagged finished, or unread output |

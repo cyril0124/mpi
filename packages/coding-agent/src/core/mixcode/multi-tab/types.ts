@@ -20,7 +20,7 @@ export const TAB_COLOR_NAMES = ["red", "green", "yellow", "blue", "magenta", "cy
 
 export type TabColorName = (typeof TAB_COLOR_NAMES)[number];
 
-/** True while a tab's agent is working: streaming a reply or compacting. */
+/** True while a tab is working: streaming a reply, compacting, or running a `!` command. */
 export function isWorkingStatus(status: TabStatus): boolean {
 	return status === "running" || status === "thinking";
 }

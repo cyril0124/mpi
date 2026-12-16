@@ -289,6 +289,8 @@ import {
 	MixcodePromptEditor,
 	mixcodeSettingsFilePath,
 	nextTabId,
+	notifySessionBashEnd,
+	notifySessionBashStart,
 	OverlayPickerController,
 	parseFollowUpArgs,
 	pauseFollowUps,
@@ -7330,89 +7332,94 @@ export class InteractiveMode {
 		const owningBashTabId = this.activeTabIdForUi;
 		const extensionRunner = owningBashSession.extensionRunner;
 
-		// Emit user_bash event to let extensions intercept
-		let eventResult: UserBashEventResult | undefined;
+		notifySessionBashStart(owningBashSession);
 		try {
-			eventResult = await extensionRunner.emitUserBash({
-				type: "user_bash",
-				command,
-				excludeFromContext,
-				cwd: owningBashSession.sessionManager.getCwd(),
-			});
-		} catch {
-			// The extension runner already reported the error. Do not fall back to local execution.
-			return;
-		}
+			// Emit user_bash event to let extensions intercept
+			let eventResult: UserBashEventResult | undefined;
+			try {
+				eventResult = await extensionRunner.emitUserBash({
+					type: "user_bash",
+					command,
+					excludeFromContext,
+					cwd: owningBashSession.sessionManager.getCwd(),
+				});
+			} catch {
+				// The extension runner already reported the error. Do not fall back to local execution.
+				return;
+			}
 
-		// The await above accepts input: paint the block only while the submitting tab is still the one
-		// on screen, because a tab behind another one rebuilds it from the recorded result. Per-call
-		// component: the await also lets another tab start its own `!` command, so the output callback
-		// and the completion below must reach the component this call created.
-		const ownsSurface = this.activeTabIdForUi === owningBashTabId;
-		const component = ownsSurface
-			? new BashExecutionComponent(command, this.ui, excludeFromContext, this.outputPad)
-			: undefined;
-		component?.setExpanded(this.toolOutputExpanded);
-		// Park the block above the composer while the owning tab is streaming, else put it in chat.
-		const attachComponent = (): void => {
-			if (!component) return;
-			if (owningBashSession.isStreaming) this.parkPendingBashComponent(component);
-			else this.chatContainer.addChild(component);
-		};
+			// The await above accepts input: paint the block only while the submitting tab is still the one
+			// on screen, because a tab behind another one rebuilds it from the recorded result. Per-call
+			// component: the await also lets another tab start its own `!` command, so the output callback
+			// and the completion below must reach the component this call created.
+			const ownsSurface = this.activeTabIdForUi === owningBashTabId;
+			const component = ownsSurface
+				? new BashExecutionComponent(command, this.ui, excludeFromContext, this.outputPad)
+				: undefined;
+			component?.setExpanded(this.toolOutputExpanded);
+			// Park the block above the composer while the owning tab is streaming, else put it in chat.
+			const attachComponent = (): void => {
+				if (!component) return;
+				if (owningBashSession.isStreaming) this.parkPendingBashComponent(component);
+				else this.chatContainer.addChild(component);
+			};
 
-		// If extension returned a full result, use it directly
-		if (eventResult?.result) {
-			const result = eventResult.result;
+			// If extension returned a full result, use it directly
+			if (eventResult?.result) {
+				const result = eventResult.result;
 
-			if (component) {
-				attachComponent();
-				// Show output and complete
-				if (result.output) {
-					component.appendOutput(result.output);
+				if (component) {
+					attachComponent();
+					// Show output and complete
+					if (result.output) {
+						component.appendOutput(result.output);
+					}
+					component.setComplete(
+						result.exitCode,
+						result.cancelled,
+						result.truncated ? ({ truncated: true, content: result.output } as TruncationResult) : undefined,
+						result.fullOutputPath,
+						result.fullOutputError,
+					);
 				}
-				component.setComplete(
+
+				// Record the result in session
+				owningBashSession.recordBashResult(command, result, { excludeFromContext });
+				this.ui.requestRender();
+				return;
+			}
+
+			// Normal execution path (possibly with custom operations)
+			attachComponent();
+			this.ui.requestRender();
+
+			try {
+				const result = await owningBashSession.executeBash(
+					command,
+					(chunk) => {
+						if (!component) return;
+						component.appendOutput(chunk);
+						this.ui.requestRender();
+					},
+					{ excludeFromContext, operations: eventResult?.operations },
+				);
+
+				component?.setComplete(
 					result.exitCode,
 					result.cancelled,
 					result.truncated ? ({ truncated: true, content: result.output } as TruncationResult) : undefined,
 					result.fullOutputPath,
 					result.fullOutputError,
 				);
+			} catch (error) {
+				component?.setComplete(undefined, false);
+				this.showError(`Bash command failed: ${error instanceof Error ? error.message : "Unknown error"}`);
 			}
 
-			// Record the result in session
-			owningBashSession.recordBashResult(command, result, { excludeFromContext });
 			this.ui.requestRender();
-			return;
+		} finally {
+			notifySessionBashEnd(owningBashSession);
 		}
-
-		// Normal execution path (possibly with custom operations)
-		attachComponent();
-		this.ui.requestRender();
-
-		try {
-			const result = await owningBashSession.executeBash(
-				command,
-				(chunk) => {
-					if (!component) return;
-					component.appendOutput(chunk);
-					this.ui.requestRender();
-				},
-				{ excludeFromContext, operations: eventResult?.operations },
-			);
-
-			component?.setComplete(
-				result.exitCode,
-				result.cancelled,
-				result.truncated ? ({ truncated: true, content: result.output } as TruncationResult) : undefined,
-				result.fullOutputPath,
-				result.fullOutputError,
-			);
-		} catch (error) {
-			component?.setComplete(undefined, false);
-			this.showError(`Bash command failed: ${error instanceof Error ? error.message : "Unknown error"}`);
-		}
-
-		this.ui.requestRender();
 	}
 
 	private async handleCompactCommand(args = ""): Promise<void> {

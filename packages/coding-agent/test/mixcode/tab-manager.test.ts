@@ -1,7 +1,8 @@
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentSessionEventListener } from "../../src/core/agent-session.ts";
 import type { AgentSessionRuntime, CreateAgentSessionRuntimeFactory } from "../../src/core/agent-session-runtime.ts";
+import { notifySessionBashEnd, notifySessionBashStart } from "../../src/core/mixcode/multi-tab/bash-activity.ts";
 import { TabManager } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
 import { TabBar } from "../../src/modes/interactive/components/mixcode/multi-tab/tab-bar.ts";
 import { initTheme, theme } from "../../src/modes/interactive/theme/theme.ts";
@@ -333,5 +334,122 @@ describe("tab loading state", () => {
 	it("refuses /mark-done while the tab is loading", () => {
 		const { manager } = createManager();
 		expect(() => manager.markDone(manager.getActive().id)).toThrow(/still loading/);
+	});
+});
+
+describe("bash activity status coordination", () => {
+	it("preserves thinking status and timer when `!` starts and ends during an active agent run", () => {
+		const runtime = stubRuntime();
+		let emit: AgentSessionEventListener | undefined;
+		let streaming = false;
+		Object.defineProperty(runtime.session, "isStreaming", { get: () => streaming, configurable: true });
+		runtime.session.subscribe = (listener) => {
+			emit = listener;
+			return () => {};
+		};
+		const { manager } = createManager(runtime);
+		const tab = manager.getActive();
+		manager.markLoaded(tab.id);
+
+		streaming = true;
+		emit?.({ type: "agent_start" } as never);
+		emit?.({ type: "message_update", assistantMessageEvent: { type: "thinking_delta" } } as never);
+		const startedAt = tab.workingStartedAt;
+		expect(tab.status).toBe("thinking");
+
+		notifySessionBashStart(runtime.session);
+		expect(tab.status).toBe("thinking");
+		expect(tab.workingStartedAt).toBe(startedAt);
+
+		notifySessionBashEnd(runtime.session);
+		expect(tab.status).toBe("thinking");
+		expect(tab.unread).toBe(false);
+
+		streaming = false;
+		emit?.({ type: "agent_settled", aborted: false } as never);
+		expect(tab.status).toBe("idle");
+	});
+
+	it("stays working across agent_settled and compaction_end while `!` is still running", async () => {
+		const runtimeA = stubRuntime();
+		let emitA: AgentSessionEventListener | undefined;
+		let streaming = false;
+		let compacting = false;
+		Object.defineProperty(runtimeA.session, "isStreaming", { get: () => streaming, configurable: true });
+		Object.defineProperty(runtimeA.session, "isCompacting", { get: () => compacting, configurable: true });
+		runtimeA.session.subscribe = (listener) => {
+			emitA = listener;
+			return () => {};
+		};
+		const backgroundRunFailed = vi.fn();
+		const backgroundCompletions = vi.fn();
+		const manager = new TabManager({
+			initialRuntime: runtimeA,
+			initialTitle: "Agent-01",
+			createRuntime: (async () => stubRuntime()) as never,
+			agentDir: "/tmp",
+			onTabsChanged: () => {},
+			onBackgroundRunFailed: backgroundRunFailed,
+			onBackgroundCompletion: backgroundCompletions,
+			configureRuntime: () => {},
+		});
+		const tabA = manager.getActive();
+		manager.markLoaded(tabA.id);
+		await manager.createTab({ title: "Agent-02" });
+
+		streaming = true;
+		emitA?.({ type: "agent_start" } as never);
+		notifySessionBashStart(runtimeA.session);
+
+		emitA?.({ type: "message_end", message: { role: "assistant", stopReason: "error" } } as never);
+		streaming = false;
+		emitA?.({ type: "agent_settled", aborted: false } as never);
+		expect(tabA.status).toBe("running");
+		expect(backgroundRunFailed).toHaveBeenCalledWith(tabA.id);
+		expect(backgroundCompletions).not.toHaveBeenCalled();
+
+		compacting = true;
+		emitA?.({ type: "compaction_start", reason: "manual" } as never);
+		compacting = false;
+		emitA?.({
+			type: "compaction_end",
+			reason: "manual",
+			result: undefined,
+			aborted: false,
+			willRetry: false,
+		} as never);
+		expect(tabA.status).toBe("running");
+
+		notifySessionBashEnd(runtimeA.session);
+		expect(tabA.status).toBe("done");
+		expect(tabA.unread).toBe(true);
+		expect(backgroundCompletions).toHaveBeenCalledTimes(1);
+	});
+
+	it("marks `!` finished behind Home as unread done and cleans up on rebind", () => {
+		const { runtime, replaceSession } = replaceableRuntime();
+		const oldSession = runtime.session;
+		const { manager } = createManager(runtime);
+		const tab = manager.getActive();
+		manager.markLoaded(tab.id);
+		manager.setHomeInFront(true);
+
+		notifySessionBashStart(oldSession);
+		expect(tab.status).toBe("running");
+		notifySessionBashEnd(oldSession);
+		expect(tab.status).toBe("done");
+		expect(tab.unread).toBe(true);
+
+		manager.setHomeInFront(false);
+		manager.activate(tab.id);
+		replaceSession(undefined);
+		manager.rebind(runtime);
+		notifySessionBashStart(oldSession);
+		expect(tab.status).toBe("idle");
+
+		notifySessionBashStart(runtime.session);
+		expect(tab.status).toBe("running");
+		notifySessionBashEnd(runtime.session);
+		expect(tab.status).toBe("idle");
 	});
 });

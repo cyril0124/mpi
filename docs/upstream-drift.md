@@ -135,9 +135,10 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
   turn-boundary queueing, and rollback. Home/transcript rendering, session extension setup and core status rendering retain
   host integration. `ExtensionUiController` owns per-tab dialogs, chrome, widgets, custom editors,
   input subscriptions, and the process-wide waiting-for-input count. The `--batch` startup wire
-  (`initialBatch`, plus the abort that fails the command when the script cannot load) and the thin
-  `InteractiveCtlHost` / `registerTabEnvProvider` hooks for `mpi status` and `mpi ctl` also live
-  here.
+  (`initialBatch`, plus the abort that fails the command when the script cannot load), the thin
+  `InteractiveCtlHost` / `registerTabEnvProvider` hooks for `mpi status` and `mpi ctl`, and the
+  `notifySessionBashStart` / `notifySessionBashEnd` calls in `handleBashCommand()` for
+  extension-intercepted `!` / `!!` runs also live here.
 - `packages/coding-agent/src/core/agent-session-runtime.ts`: the runtime factory accepts the
   project trust context that a tab resumed into another workdir supplies
 - `packages/coding-agent/src/config.ts`: `ENV_AGENT_DIR` / `ENV_SESSION_DIR` are pinned to the `PI_*` names instead of following `piConfig.name`
@@ -158,7 +159,7 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
 - `packages/coding-agent/src/main.ts`: the `status`/`ctl` CLI subcommand dispatch before `MIXCODE_PID` is overwritten, the `MIXCODE` host marker, the host pid in `MIXCODE_PID`, direct pre-load of the active persisted tab via `resolveStartupRestoreSession`, the shared `ResourceDiscoveryCache` and `skipModelRuntimeRefresh`, the per-tab `EventBus` registration, and the `--batch` invocation that reaches the interactive mode as `initialBatch` or the dry-run plan
 - `packages/coding-agent/src/core/session-manager.ts`: `getDefaultSessionDirPath` is exported
 - `packages/coding-agent/src/index.ts`: re-exports `getDefaultSessionDirPath` for embedders
-- `packages/coding-agent/src/core/agent-session.ts`: request-scoped manual compaction model, the claim that marks compaction active before it aborts the running turn, the steering and follow-up queue splice, `resetLeafToRoot()` for `/reset`, `syncCacheWarmingMode()` (the warming reconcile without the settings write), and the one-line `applyBashTabEnv` call that brackets per-tab `MIXCODE_TAB_TITLE` / `MIXCODE_FOCUSED_TAB_TITLE` around the winning `bash` tool
+- `packages/coding-agent/src/core/agent-session.ts`: request-scoped manual compaction model, the claim that marks compaction active before it aborts the running turn, the steering and follow-up queue splice, `resetLeafToRoot()` for `/reset`, `syncCacheWarmingMode()` (the warming reconcile without the settings write), the one-line `applyBashTabEnv` call that brackets per-tab `MIXCODE_TAB_TITLE` / `MIXCODE_FOCUSED_TAB_TITLE` around the winning `bash` tool, and the `notifySessionBashStart` / `notifySessionBashEnd` calls in `executeBash()` that feed multi-tab working status without altering `AgentSessionEvent`
 - `packages/coding-agent/src/core/settings-manager.ts`: a retained override layer (`applyOverrides`
   keeps its overrides across scope recompositions, and `clearOverrides` releases named fields)
 - `packages/coding-agent/src/core/extensions/loader.ts`: delegates first-load Bun extension pre-warming and import to `core/mixcode/bun-native-extension-loader.ts`, disables jiti `tryNative` on Bun fallback paths while routing bun-dist imports through `virtualModules`, and hands jiti the fork-owned `resolveJitiCacheDir()` as its `cache` option

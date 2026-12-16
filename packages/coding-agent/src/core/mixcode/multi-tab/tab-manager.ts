@@ -24,6 +24,7 @@ import { unregisterExtensionEventBus } from "../extension-event-bus.ts";
 import { deleteSessionFile } from "../session-delete.ts";
 import type { ToastNotification } from "../toast/toast.ts";
 import { createVimTabState, transferVimMode, type VimTabState } from "../vim/vim-mode.ts";
+import { registerSessionBashActivityListener } from "./bash-activity.ts";
 import { SessionDirIndex } from "./startup-restore-plan.ts";
 import { setTabStatus } from "./tab-state.ts";
 import {
@@ -228,6 +229,8 @@ export class TabManager {
 	private readonly recentIds: string[] = [];
 	/** Tabs whose last assistant message failed, until their run settles. */
 	private readonly tabsWithFailedRun = new Set<string>();
+	/** Nested `!` / `!!` command brackets currently active per tab. */
+	private readonly activeBashCounts = new Map<string, number>();
 
 	constructor(options: TabManagerOptions) {
 		this.createRuntime = options.createRuntime;
@@ -618,7 +621,7 @@ export class TabManager {
 				}
 				tab.runtime = runtime;
 				tab.deferred = undefined;
-				tab.unsubscribe = runtime.session.subscribe((event) => this.handleTabEvent(tab, event));
+				tab.unsubscribe = this.subscribeSession(tab, runtime.session);
 				this.configureRuntime(runtime);
 				tab.loadingPhase = "resources";
 				this.onTabsChanged();
@@ -728,6 +731,7 @@ export class TabManager {
 		const [tab] = this.tabs.splice(index, 1);
 		tab!.unsubscribe();
 		this.tabsWithFailedRun.delete(id);
+		this.activeBashCounts.delete(id);
 		this.forgetRecent(id);
 		this.onTabClosed?.(id, index);
 		const wasActive = this.activeId === id;
@@ -987,8 +991,7 @@ export class TabManager {
 			runtime,
 			unsubscribe: () => {},
 		};
-		const unsubscribe = runtime.session.subscribe((event) => this.handleTabEvent(tab, event));
-		tab.unsubscribe = unsubscribe;
+		tab.unsubscribe = this.subscribeSession(tab, runtime.session);
 		this.configureRuntime(runtime);
 		this.tabs.push(tab);
 		return tab;
@@ -1005,8 +1008,9 @@ export class TabManager {
 		const tab = this.tabs.find((item) => item.runtime === runtime);
 		if (!tab) return;
 		tab.contextLimit = undefined;
+		this.activeBashCounts.delete(tab.id);
 		tab.unsubscribe();
-		tab.unsubscribe = runtime.session.subscribe((event) => this.handleTabEvent(tab, event));
+		tab.unsubscribe = this.subscribeSession(tab, runtime.session);
 		const sessionName = runtime.session.sessionManager.getSessionName()?.trim();
 		if (sessionName && !tab.titleLocked) this.applySessionTitle(tab, sessionName);
 		else if (!tab.titleLocked) this.resetToGeneratedTitle(tab);
@@ -1038,6 +1042,53 @@ export class TabManager {
 
 	private notifyLayoutChanged(reason: LayoutChangeReason = "immediate"): void {
 		this.onLayoutChanged?.(reason);
+	}
+
+	private subscribeSession(tab: AgentTab, session: AgentSession): () => void {
+		const unsubscribeEvents = session.subscribe((event) => this.handleTabEvent(tab, event));
+		const unsubscribeBash = registerSessionBashActivityListener(session, {
+			onStart: () => this.handleBashStart(tab),
+			onEnd: () => this.handleBashEnd(tab),
+		});
+		return () => {
+			unsubscribeEvents();
+			unsubscribeBash();
+		};
+	}
+
+	private hasActiveBash(tab: AgentTab): boolean {
+		return (this.activeBashCounts.get(tab.id) ?? 0) > 0 || Boolean(tab.runtime?.session.isBashRunning);
+	}
+
+	private handleBashStart(tab: AgentTab): void {
+		if (!tab.runtime) return;
+		const next = (this.activeBashCounts.get(tab.id) ?? 0) + 1;
+		this.activeBashCounts.set(tab.id, next);
+		if (isWorkingStatus(tab.status)) return;
+		setTabStatus(tab, "running", { restart: true });
+		this.onTabsChanged();
+	}
+
+	private handleBashEnd(tab: AgentTab): void {
+		const remaining = (this.activeBashCounts.get(tab.id) ?? 0) - 1;
+		if (remaining > 0) {
+			this.activeBashCounts.set(tab.id, remaining);
+			return;
+		}
+		this.activeBashCounts.delete(tab.id);
+		if (!tab.runtime) return;
+		const session = tab.runtime.session;
+		// Keep working while another bash command, an agent run, or compaction still owns the session.
+		if (session.isBashRunning || session.isStreaming || session.isCompacting) return;
+		const isWatched = !this.homeInFront && tab.id === this.activeId;
+		if (tab.status !== "error") setTabStatus(tab, isWatched ? "idle" : "done");
+		if (!isWatched) {
+			this.onBackgroundCompletion?.();
+		}
+		const wasUnread = tab.unread;
+		tab.unread = !isWatched;
+		if (tab.unread !== wasUnread) this.notifyLayoutChanged("deferred");
+		this.onTabsChanged();
 	}
 
 	private handleTabEvent(tab: AgentTab, event: AgentSessionEvent): void {
@@ -1077,8 +1128,9 @@ export class TabManager {
 				// Home covers every tab, so a run settling behind it is a completion nobody watched.
 				const isWatched = !this.homeInFront && tab.id === this.activeId;
 				const runFailed = this.tabsWithFailedRun.delete(tab.id);
-				// Compaction can own the session while the interrupted run settles.
-				if (tab.runtime.session.isCompacting) {
+				// Compaction or a live `!` command can still own the session while the run settles.
+				if (tab.runtime.session.isCompacting || this.hasActiveBash(tab)) {
+					if (!isWatched && runFailed) this.onBackgroundRunFailed?.(tab.id);
 					setTabStatus(tab, "running");
 					break;
 				}
@@ -1101,8 +1153,11 @@ export class TabManager {
 				break;
 			case "compaction_end": {
 				tab.compactionReason = undefined;
-				if (tab.runtime.session.isStreaming || event.willRetry) setTabStatus(tab, "running");
-				else setTabStatus(tab, event.errorMessage ? "error" : "idle");
+				if (tab.runtime.session.isStreaming || event.willRetry || this.hasActiveBash(tab)) {
+					setTabStatus(tab, "running");
+				} else {
+					setTabStatus(tab, event.errorMessage ? "error" : "idle");
+				}
 				// A message parked during this compaction waits for this tab, which may not
 				// be the focused one; the focused tab flushes it from its own event handler.
 				if (tab.id !== this.activeId) this.onCompactionEnd?.(tab.id, event.willRetry);
