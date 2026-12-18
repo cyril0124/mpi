@@ -3,7 +3,7 @@ import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import { getHighlightLanguageCount } from "../../../utils/syntax-highlight.ts";
 import { getGlobalTheme, getMarkdownTheme, type Theme, theme } from "../theme/theme.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
-import { ClockedMessageBody, formatMessageClock } from "./mixcode/message-clock.ts";
+import { ClockedMessageBody, formatMessageClock, isMessageClockHidden } from "./mixcode/message-clock.ts";
 
 /**
  * Lines a message block may hold before it is split into several blocks.
@@ -80,6 +80,7 @@ export class UserMessageComponent extends Container {
 	private renderedWidth = -1;
 	private renderedTheme: Theme | undefined;
 	private renderedLanguageCount = -1;
+	private renderedClockHidden = false;
 	/** Set while `invalidate` has dropped the memo but the next paint has not rebuilt it yet. */
 	private rebuildPending = false;
 
@@ -171,7 +172,13 @@ export class UserMessageComponent extends Container {
 	override render(width: number): readonly string[] {
 		const currentTheme = getGlobalTheme();
 		const languageCount = getHighlightLanguageCount();
-		if (this.rebuildPending || this.renderedTheme !== currentTheme || this.renderedLanguageCount !== languageCount) {
+		const clockHidden = isMessageClockHidden();
+		if (
+			this.rebuildPending ||
+			this.renderedTheme !== currentTheme ||
+			this.renderedLanguageCount !== languageCount ||
+			this.renderedClockHidden !== clockHidden
+		) {
 			this.rebuild();
 		}
 		if (this.renderedLines && this.renderedWidth === width) {
@@ -192,6 +199,7 @@ export class UserMessageComponent extends Container {
 		this.renderedWidth = width;
 		this.renderedTheme = currentTheme;
 		this.renderedLanguageCount = languageCount;
+		this.renderedClockHidden = clockHidden;
 		return this.renderedLines;
 	}
 }

@@ -11,6 +11,8 @@ point `## [Unreleased]` at the new tag.
 
 ### Added
 
+- `/toggle-compact-mode` hides the tab bar, the dock footer and the message send clocks, and turns the composer into a borderless one-row bar with a right-aligned status strip, so narrow and mobile terminals keep more rows for the transcript.
+
 ### Changed
 
 ### Fixed

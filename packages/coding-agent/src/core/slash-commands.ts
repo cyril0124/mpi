@@ -67,6 +67,10 @@ export const BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 	{ name: "mark-done", description: "Flag the active tab as finished" },
 	{ name: "vim", description: "Enter Vim mode for transcript navigation" },
 	{ name: "toggle-zen-mode", description: "Toggle Zen mode (hide the tab bar; Tab stops switching agents)" },
+	{
+		name: "toggle-compact-mode",
+		description: "Toggle Compact mode (hide tab bar, footer, and editor borders; show right-aligned status)",
+	},
 	{ name: "toggle-inline-widgets", description: "Show extension widgets in the chat tail or in the dock" },
 	{ name: "widgets", description: "Expand or collapse widgets", argumentHint: "[expand|collapse|toggle] [key]" },
 	{

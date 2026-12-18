@@ -59,6 +59,7 @@ export interface ForkCommandHost {
 		workdir(target: string): Promise<void>;
 		vim(): void;
 		toggleZen(): void;
+		toggleCompact(): void;
 		toggleInlineWidgets(): void;
 		widgets(args: string): void;
 		reset(): Promise<void>;
@@ -301,6 +302,11 @@ export class ForkCommands {
 		if (text === "/toggle-zen-mode") {
 			this.consumeCommandText();
 			this.host.actions.toggleZen();
+			return true;
+		}
+		if (text === "/toggle-compact-mode") {
+			this.consumeCommandText();
+			this.host.actions.toggleCompact();
 			return true;
 		}
 		if (text === "/toggle-inline-widgets") {

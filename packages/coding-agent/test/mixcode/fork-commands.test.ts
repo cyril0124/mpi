@@ -84,6 +84,7 @@ function commandHost() {
 			workdir: vi.fn(async () => {}),
 			vim: vi.fn(),
 			toggleZen: vi.fn(),
+			toggleCompact: vi.fn(),
 			toggleInlineWidgets: vi.fn(),
 			widgets: vi.fn(),
 			reset: vi.fn(async () => {}),
@@ -244,5 +245,13 @@ describe("fork command workflows", () => {
 		expect(trace).toContain("save-tabs:./custom/layout.tabs.json");
 		expect(trace).toContain("load-tabs:");
 		expect(trace).toContain("load-tabs:dev.tabs.json");
+	});
+
+	it("dispatches /toggle-compact-mode and clears the command text", async () => {
+		const { commands, host, editor } = commandHost();
+		expect(await commands.dispatch("/toggle-compact-mode")).toBe(true);
+		expect(host.actions.toggleCompact).toHaveBeenCalledTimes(1);
+		expect(host.actions.toggleZen).not.toHaveBeenCalled();
+		expect(editor.getText()).toBe("");
 	});
 });

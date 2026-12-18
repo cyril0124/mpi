@@ -171,6 +171,7 @@ export {
 	InlineWidgetsComponent,
 	type InlineWidgetTabState,
 } from "../components/mixcode/inline-widgets/inline-widgets.ts";
+export { formatCompactTabSwitchToast } from "../components/mixcode/input-dock/compact-status.ts";
 export {
 	type ComposerContext,
 	composerPlaceholder,
@@ -180,12 +181,13 @@ export { MixcodeDockFooter } from "../components/mixcode/input-dock/dock-footer.
 export type { InputMetaData, MetaAction } from "../components/mixcode/input-dock/input-meta.ts";
 export { MixcodePromptEditor } from "../components/mixcode/input-dock/prompt-editor.ts";
 export { primaryKeyGlyphText } from "../components/mixcode/key-hints.ts";
+export { setMessageClockHidden } from "../components/mixcode/message-clock.ts";
 export { TabBar, type TabBarItem, type TabBarModel } from "../components/mixcode/multi-tab/tab-bar.ts";
 export { bindWorkingIndicatorRedraw } from "../components/mixcode/multi-tab/tab-glyphs.ts";
 export { TabJumpComponent, type TabJumpEntry } from "../components/mixcode/multi-tab/tab-jump.ts";
 export { bindTabLoadingRedraw } from "../components/mixcode/multi-tab/tab-loading.ts";
 export type { TabRuleChrome } from "../components/mixcode/multi-tab/tab-rule-chrome.ts";
-export { zenStatusMarkers } from "../components/mixcode/multi-tab/zen-status.ts";
+export { type ZenStatusMarker, zenStatusMarkers } from "../components/mixcode/multi-tab/zen-status.ts";
 export { QuitConfirmComponent } from "../components/mixcode/quit-confirm/quit-confirm.ts";
 export {
 	SETTINGS_PANEL_HEIGHT_PERCENT,

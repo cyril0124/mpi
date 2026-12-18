@@ -9,6 +9,18 @@
 import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { theme } from "../../theme/theme.ts";
 
+let messageClockHidden = false;
+
+/** Whether message send-time clocks are suppressed (e.g. in compact mode). */
+export function isMessageClockHidden(): boolean {
+	return messageClockHidden;
+}
+
+/** Suppress or restore message send-time clocks across rendered message blocks. */
+export function setMessageClockHidden(hidden: boolean): void {
+	messageClockHidden = hidden;
+}
+
 /**
  * Short month and day plus the local clock, e.g. `Aug 9, 5:07 PM`. Empty for a
  * missing or unusable value, which leaves the block exactly as it was.
@@ -81,7 +93,7 @@ export class ClockedMessageBody implements Component {
 	}
 
 	render(width: number): readonly string[] {
-		if (this.clock === "") return this.body.render(width);
+		if (this.clock === "" || messageClockHidden) return this.body.render(width);
 		// The body keeps one column, so the clock's cells and the body's always add up to `width`.
 		const clockText = truncateToWidth(` ${this.clock}`, Math.max(0, width - 1));
 		const clockCells = visibleWidth(clockText);

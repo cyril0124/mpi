@@ -13,7 +13,8 @@ export interface StackLayoutEntry {
 	basis?: number | "auto";
 	grow?: number;
 	shrink?: number;
-	minSize?: number;
+	/** A function is read at every layout pass, so the floor can follow live state. */
+	minSize?: number | (() => number);
 	maxSize?: number;
 	visible?: (viewport: LayoutViewport) => boolean;
 }

@@ -74,6 +74,32 @@ export function zenStatusMarkers(
 }
 
 /**
+ * Compact `<dots> [+N]` marker strip without leading rule dashes, at most
+ * `maxWidth` cells wide. Shared by the zen separator rule and the borderless
+ * compact composer's right-aligned status.
+ */
+export function zenStatusDots(
+	markers: readonly ZenStatusMarker[],
+	maxWidth: number,
+	now = Date.now(),
+): { painted: string; width: number } | undefined {
+	if (markers.length === 0 || maxWidth <= 0) return undefined;
+
+	const shown = markers.slice(0, MARKER_CAP);
+	const overflow = markers.length - shown.length;
+	// Every marker done reads as one group, so its count keeps the done colour.
+	const overflowColor = markers.every((marker) => marker === "done") ? "success" : "dim";
+	const dots = shown.map((marker) => MARKER_PAINT[marker](now)).join(" ");
+	// Richest fit first: the dots with the overflow count, then the dots alone.
+	const candidates = overflow > 0 ? [`${dots} ${theme.fg(overflowColor, `[+${overflow}]`)}`, dots] : [dots];
+	for (const painted of candidates) {
+		const width = visibleWidth(painted);
+		if (width <= maxWidth) return { painted, width };
+	}
+	return undefined;
+}
+
+/**
  * Left cluster `── <dots> [+N] ` of the zen rule, at most `maxWidth` cells wide.
  *
  * `undefined` when there are no markers, or when even the bare dots do not fit.
@@ -86,21 +112,12 @@ export function zenStatusCluster(
 	maxWidth: number,
 	now = Date.now(),
 ): { painted: string; width: number } | undefined {
-	if (markers.length === 0) return undefined;
-
-	const shown = markers.slice(0, MARKER_CAP);
-	const overflow = markers.length - shown.length;
-	// Every marker done reads as one group, so its count keeps the done colour.
-	const overflowColor = markers.every((marker) => marker === "done") ? "success" : "dim";
-	const dots = shown.map((marker) => MARKER_PAINT[marker](now)).join(" ");
-	// Richest fit first: the dots with the overflow count, then the dots alone.
-	const candidates = overflow > 0 ? [`${dots} ${theme.fg(overflowColor, `[+${overflow}]`)}`, dots] : [dots];
-	for (const painted of candidates) {
-		const text = `${frame(CLUSTER_LEAD)} ${painted} `;
-		const width = visibleWidth(text);
-		if (width <= maxWidth) return { painted: text, width };
-	}
-	return undefined;
+	// Lead dashes plus the two framing spaces around the dots.
+	const chromeWidth = visibleWidth(CLUSTER_LEAD) + 2;
+	const dots = zenStatusDots(markers, maxWidth - chromeWidth, now);
+	if (!dots) return undefined;
+	const painted = `${frame(CLUSTER_LEAD)} ${dots.painted} `;
+	return { painted, width: dots.width + chromeWidth };
 }
 
 /**

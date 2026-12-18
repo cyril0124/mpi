@@ -5,7 +5,8 @@ export interface StackEntryOptions {
 	basis?: number | "auto";
 	grow?: number;
 	shrink?: number;
-	minSize?: number;
+	/** A function is read at every layout pass, so the floor can follow live state. */
+	minSize?: number | (() => number);
 	maxSize?: number;
 	visible?: (viewport: LayoutViewport) => boolean;
 }
@@ -52,7 +53,9 @@ export abstract class Stack extends Container {
 			...(options.basis === undefined ? {} : { basis: options.basis }),
 			...(options.grow === undefined ? {} : { grow: normalizeSize(options.grow, 0) }),
 			...(options.shrink === undefined ? {} : { shrink: normalizeSize(options.shrink, 1) }),
-			...(options.minSize === undefined ? {} : { minSize: normalizeSize(options.minSize, 0) }),
+			...(options.minSize === undefined
+				? {}
+				: { minSize: typeof options.minSize === "function" ? options.minSize : normalizeSize(options.minSize, 0) }),
 			...(options.maxSize === undefined ? {} : { maxSize: normalizeSize(options.maxSize, Number.MAX_SAFE_INTEGER) }),
 			...(options.visible === undefined ? {} : { visible: options.visible }),
 		});
@@ -86,8 +89,12 @@ export function visibleStackEntries(
 	return entries.filter((entry) => entry.visible?.(viewport) ?? true);
 }
 
+function resolveMinSize(entry: StackLayoutEntry): number {
+	return typeof entry.minSize === "function" ? entry.minSize() : (entry.minSize ?? 0);
+}
+
 function clampSize(size: number, entry: StackLayoutEntry): number {
-	const min = Math.max(0, Math.floor(entry.minSize ?? 0));
+	const min = Math.max(0, Math.floor(resolveMinSize(entry)));
 	const max = Math.max(min, Math.floor(entry.maxSize ?? Number.MAX_SAFE_INTEGER));
 	return Math.max(min, Math.min(max, Math.max(0, Math.floor(size))));
 }
@@ -106,7 +113,7 @@ function distribute(
 				if (mode === "grow") {
 					return (entry.grow ?? 0) > 0 && sizes[index]! < (entry.maxSize ?? Number.MAX_SAFE_INTEGER);
 				}
-				return (entry.shrink ?? 1) > 0 && sizes[index]! > (entry.minSize ?? 0);
+				return (entry.shrink ?? 1) > 0 && sizes[index]! > resolveMinSize(entry);
 			});
 		if (candidates.length === 0) return;
 
@@ -121,7 +128,7 @@ function distribute(
 			const capacity =
 				mode === "grow"
 					? (entry.maxSize ?? Number.MAX_SAFE_INTEGER) - sizes[index]!
-					: sizes[index]! - (entry.minSize ?? 0);
+					: sizes[index]! - resolveMinSize(entry);
 			const delta = Math.min(remaining, proposed, capacity);
 			if (delta <= 0) continue;
 			sizes[index] = sizes[index]! + (mode === "grow" ? delta : -delta);

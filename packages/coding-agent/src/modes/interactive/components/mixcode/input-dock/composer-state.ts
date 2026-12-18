@@ -3,6 +3,7 @@
  * hints at, and the input card's title and context reading.
  */
 
+import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { ContextUsage } from "../../../../../core/extensions/types.ts";
 import type { AppKeybinding } from "../../../../../core/keybindings.ts";
 import {
@@ -10,10 +11,12 @@ import {
 	homeSelectedTab,
 	isHomeLauncherActive,
 } from "../../../../../core/mixcode/home/home-state.ts";
+import type { IconMode } from "../../../../../core/mixcode/mixcode-settings.ts";
 import type { AgentTab } from "../../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { theme } from "../../../theme/theme.ts";
 import { keyGlyphText, primaryKeyGlyphText } from "../key-hints.ts";
-import { exactContextUsageText } from "./input-meta.ts";
+import type { ZenStatusMarker } from "../multi-tab/zen-status.ts";
+import { contextBarAndPercentText, exactContextUsageText, shortModelName } from "./input-meta.ts";
 import type { EditorCardChrome } from "./prompt-editor.ts";
 
 /** Composer hint naming the two keys that open a picker. */
@@ -21,6 +24,9 @@ const FILES_COMMANDS_HINT = "  @ files  / commands";
 
 /** Share of the context window past which the card marks the usage as a warning. */
 const CONTEXT_WARNING_RATIO = 0.85;
+
+/** Maximum cells the short model name keeps in the compact right-aligned status. */
+const COMPACT_MODEL_MAX_WIDTH = 20;
 
 /** What the composer chrome needs from the live tab set. */
 export interface ComposerContext {
@@ -34,6 +40,10 @@ export interface ComposerContext {
 	vimActive: boolean;
 	/** True when zen mode hides the tab bar; the card marks it with `[ZEN]`. */
 	zenMode: boolean;
+	/** True when compact mode hides chrome and switches the composer to borderless mode. */
+	compactMode?: boolean;
+	/** Background tab status markers shown in the compact composer's right-aligned status. */
+	compactStatusMarkers?: readonly ZenStatusMarker[];
 	/** True while the draft starts with `!` and runs as a shell command. */
 	shellMode: boolean;
 	/** TUI mode; the widget-panel key hint is left out of the modes that never split. */
@@ -44,6 +54,10 @@ export interface ComposerContext {
 	fallbackContextWindow: number;
 	/** True while the tab in front runs with a `/context-limit` override. */
 	contextLimitOverridden: boolean;
+	/** Active model display name (`provider/id`), used for the compact model label. */
+	model?: string;
+	/** `ui.icons.mode` used for the compact context meter glyphs. */
+	iconMode?: IconMode;
 }
 
 /**
@@ -61,6 +75,8 @@ export function composerPlaceholder(context: ComposerContext): string {
 			`${selected ? `Send to ${selected.title}...` : "Select an agent..."}${FILES_COMMANDS_HINT}`,
 		);
 	}
+	// Borderless compact leaves the empty row clean so the right-aligned status stays visible.
+	if (context.compactMode) return "";
 	if (context.vimActive) {
 		return theme.fg("dim", `Vim: ${vimKeyHints()}`);
 	}
@@ -143,6 +159,16 @@ export function editorCardChrome(context: ComposerContext): EditorCardChrome {
 		vimMode: context.vimActive,
 		// The badge belongs to the agent surface: Home shows the tab bar again.
 		zenMode: context.zenMode,
+		compactMode: context.compactMode,
+		compactModel:
+			!home && context.compactMode && context.model
+				? theme.fg("muted", truncateToWidth(shortModelName(context.model), COMPACT_MODEL_MAX_WIDTH, "…"))
+				: undefined,
+		compactContextMeter:
+			!home && context.compactMode && contextWindow > 0
+				? contextBarAndPercentText(tokens, contextWindow, context.iconMode)
+				: undefined,
+		compactStatusMarkers: context.compactMode ? context.compactStatusMarkers : undefined,
 		shellMode: context.shellMode,
 	};
 }

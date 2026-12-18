@@ -272,6 +272,31 @@ describe("tab bar clicks", () => {
 		expect(bar.render(40)).toEqual([]);
 	});
 
+	it("returns 0 rows in compact mode when the default borderless composer owns status", () => {
+		const bar = new TabBar(
+			() =>
+				model(2, 0, {
+					compact: { statusMarkers: ["waiting", "done", "error"] },
+				}),
+			() => {},
+		);
+		expect(bar.render(60)).toEqual([]);
+	});
+
+	it("renders the 1-row zen separator rule when zen mode is active", () => {
+		const bar = new TabBar(
+			() =>
+				model(2, 0, {
+					zen: { statusMarkers: ["waiting", "done"] },
+				}),
+			() => {},
+		);
+		const lines = bar.render(60);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain(theme.fg("warning", "?"));
+		expect(lines[0]).toContain(theme.fg("success", "✓"));
+	});
+
 	it("renders semantic status glyphs in the zen separator and filled mode badges on agent chrome", () => {
 		const bar = new TabBar(
 			() =>

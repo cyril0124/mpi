@@ -242,6 +242,7 @@ import {
 	type FollowUpQueueState,
 	ForkCommands,
 	flushSteerQueue,
+	formatCompactTabSwitchToast,
 	getConsoleHistory,
 	HOME_BACKDROP_MIN_HEIGHT,
 	HOME_BACKDROP_MIN_WIDTH,
@@ -325,6 +326,7 @@ import {
 	type SessionActionHost,
 	type SharedTabLayout,
 	SINGLE_SESSION_TAB_ID,
+	setMessageClockHidden,
 	showSaveLayoutBeforeClosePrompt,
 	splitCompactArguments,
 	submitFollowUps,
@@ -370,6 +372,7 @@ import {
 	writeIconModeSetting,
 	writeInlineWidgetsSetting,
 	writeShowResponseModelNoticesSetting,
+	type ZenStatusMarker,
 	zenStatusMarkers,
 } from "./mixcode/interactive-imports.ts";
 import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
@@ -829,6 +832,8 @@ export class InteractiveMode {
 	private tabManager: TabManager | undefined;
 	private readonly tabs: TabController;
 	private tabBarContainer: Container | undefined;
+	/** Compact UI mode (`/toggle-compact-mode`): hides chrome outside Home. */
+	private compactMode = false;
 	/** MixCode Home selection and filter; `active` means Home is the rendered surface. */
 	private readonly homeSelection = createHomeSelection();
 	/** Extension packages the startup check found outdated; Home lists them above the roster. */
@@ -1057,6 +1062,7 @@ export class InteractiveMode {
 			this.footerDataProvider,
 			() => this.dockMetaData(),
 			(action) => this.openMetaPicker(action),
+			() => this.compactActive(),
 		);
 		this.footer.setAutoCompactEnabled(this.session.autoCompactionEnabled);
 		this.footerContainer = new Container();
@@ -1306,6 +1312,8 @@ export class InteractiveMode {
 			status: this.statusContainer,
 			widgetsAbove: this.dockWidgets.above,
 			editor: this.chatEditorSlot,
+			// The borderless compact composer is 1 row; a framed editor must keep its 3 rows.
+			editorMinSize: () => (this.compactActive() ? 1 : 3),
 			widgetsBelow: this.dockWidgets.below,
 			footer: this.footerContainer,
 			// The side panel splits the transcript rows while it is visible; the
@@ -7947,6 +7955,7 @@ export class InteractiveMode {
 				workdir: (target) => mode.handleWorkdirCommand(target),
 				vim: () => mode.enterActiveTabVimMode(),
 				toggleZen: () => mode.handleToggleZenMode(),
+				toggleCompact: () => mode.handleToggleCompactMode(),
 				toggleInlineWidgets: () => mode.handleToggleInlineWidgets(),
 				widgets: (args) => mode.handleWidgetsCommand(args),
 				reset: () => mode.handleResetCommand(),
@@ -8471,14 +8480,14 @@ export class InteractiveMode {
 		const activeTab = manager?.activeTab();
 		if (!manager || !activeTab) return { tabs: [], activeId: "" };
 		const zenAgent = this.zenHidesTabBar() ? activeTab : undefined;
+		const compact = this.compactActive();
+		const statusMarkers = zenAgent || compact ? this.backgroundTabStatusMarkers() : undefined;
 		const activeId = this.homeSelection.active ? HOME_TAB_ID : activeTab.id;
 		const tabs =
 			this.restoringTabs.length > 0
 				? this.restoringTabBarItems(activeId)
 				: manager.list().map((tab) => this.tabBarItem(tab, activeId));
 		const agentChrome = this.tabRuleChrome();
-		// The zen dots follow the chips, a waiting `?` included.
-		const waitingTabIds = new Set(this.tabInteractions.keys());
 		return {
 			tabs,
 			activeId,
@@ -8490,11 +8499,27 @@ export class InteractiveMode {
 			// The bar may wrap, but it must not push the transcript out of the
 			// viewport; the surplus collapses into the overflow counts.
 			maxRows: Math.max(1, Math.floor(this.ui.terminal.rows * TAB_BAR_MAX_ROWS_SHARE)),
-			// Home is a different surface and brings the whole bar back, so zen only
-			// applies to the agent whose chrome it hides.
-			...(zenAgent ? { zen: { statusMarkers: zenStatusMarkers(manager.list(), zenAgent.id, waitingTabIds) } } : {}),
+			// Home is a different surface and brings the whole bar back, so zen and
+			// compact only apply while an agent tab is in front.
+			...(compact && statusMarkers ? { compact: { statusMarkers } } : {}),
+			...(zenAgent && statusMarkers ? { zen: { statusMarkers } } : {}),
 			...(agentChrome ? { agentChrome } : {}),
 		};
+	}
+
+	/** Background tab status markers for the non-focused agent tabs. */
+	private backgroundTabStatusMarkers(): ZenStatusMarker[] | undefined {
+		const manager = this.tabManager;
+		const activeTab = manager?.activeTab();
+		if (!manager || !activeTab) return undefined;
+		// The markers follow the chips, a waiting `?` included.
+		const waitingTabIds = new Set(this.tabInteractions.keys());
+		return zenStatusMarkers(manager.list(), activeTab.id, waitingTabIds);
+	}
+
+	/** True while compact mode owns the current agent surface (Home keeps full chrome). */
+	private compactActive(): boolean {
+		return this.compactMode && !this.homeSelection.active;
 	}
 
 	/**
@@ -8583,7 +8608,7 @@ export class InteractiveMode {
 		if (!manager) return false;
 		const tabs = manager.list();
 		if (this.homeSelection.active) return tabs.some((tab) => isWorkingStatus(tab.status));
-		if (!this.zenHidesTabBar()) return false;
+		if (!this.zenHidesTabBar() && !this.compactActive()) return false;
 		const activeId = manager.getActive().id;
 		return tabs.some((tab) => tab.id !== activeId && isWorkingStatus(tab.status));
 	}
@@ -8913,12 +8938,17 @@ export class InteractiveMode {
 			activeTabTitle: this.tabManager?.activeTab()?.title,
 			vimActive: this.vimTabState().active,
 			zenMode: this.zenHidesTabBar(),
+			compactMode: this.compactActive(),
+			compactStatusMarkers: this.compactActive() ? this.backgroundTabStatusMarkers() : undefined,
 			shellMode: this.isBashMode,
 			uiMode: this.ui.mode,
 			// Home composes for a tab it is not attached to, so it shows no context reading.
 			readUsage: () => (this.homeSelection.active ? undefined : this.contextUsage()),
 			fallbackContextWindow: state.model?.contextWindow ?? 0,
 			contextLimitOverridden: this.hasContextLimitOverride(),
+			model:
+				this.displayOverride("model") ?? (state.model ? `${state.model.provider}/${state.model.id}` : undefined),
+			iconMode: this.mixcodeSettings.ui.icons.mode,
 		};
 	}
 
@@ -9118,12 +9148,19 @@ export class InteractiveMode {
 			if (!loaded) return;
 		}
 		if (!tab.runtime) return;
+		const previousTabId = this.activeTabIdForUi;
+		const wasHome = this.homeSelection.active;
 		await InteractiveMode.handoverFor(this).switchActiveTab(tab, homeBehind);
 		if (this.runtimeHost === tab.runtime) {
 			this.programResumeTabId = tab.id;
 			this.programResume?.report();
 			InteractiveMode.handoverFor(this).showPendingNotices(tab.runtime.session);
 			this.showRuntimeDiagnostics(tab.runtime.takeUnreportedDiagnostics());
+			const switchedSurface = (previousTabId !== undefined && previousTabId !== tab.id) || wasHome;
+			if (!homeBehind && switchedSurface && this.compactActive()) {
+				const tabs = this.tabManager?.list() ?? [tab];
+				this.notifyToast("info", formatCompactTabSwitchToast(tabs, tab));
+			}
 		}
 	}
 
@@ -9571,6 +9608,18 @@ export class InteractiveMode {
 			return;
 		}
 		manager.toggleZenMode(tab.id);
+	}
+
+	/** `/toggle-compact-mode`: hide tab bar, footer, editor borders, and message clocks for maximum viewport space. */
+	private handleToggleCompactMode(): void {
+		this.compactMode = !this.compactMode;
+		setMessageClockHidden(this.compactMode);
+		this.tabBarContainer?.invalidate();
+		this.chatContainer.invalidate();
+		this.windowedTranscript?.resetMeasurements();
+		this.footer.invalidate();
+		this.defaultEditor.invalidate();
+		this.ui.requestRender();
 	}
 
 	/** Widget keys registered in the active tab, above-editor widgets first. */
@@ -11025,6 +11074,7 @@ export class InteractiveMode {
 	}
 
 	private stopMixcodeRedrawLoops(): void {
+		if (this.compactMode) setMessageClockHidden(false);
 		this.stopTabShimmerRedraw?.();
 		this.stopTabShimmerRedraw = undefined;
 		this.stopWorkingIndicatorRedraw?.();

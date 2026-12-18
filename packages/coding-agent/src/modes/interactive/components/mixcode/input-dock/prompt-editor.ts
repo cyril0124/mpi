@@ -14,6 +14,8 @@ import { type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleW
 import { theme } from "../../../theme/theme.ts";
 import { CustomEditor } from "../../custom-editor.ts";
 import type { StatusIndicator } from "../../status-indicator.ts";
+import type { ZenStatusMarker } from "../multi-tab/zen-status.ts";
+import { composeCompactRow, resolveCompactStatus } from "./compact-status.ts";
 import {
 	CARD_EDGE_CHROME_COLUMNS,
 	cardInnerWidth,
@@ -29,6 +31,13 @@ import {
  */
 const MIN_CARD_WIDTH = 10;
 
+/** Left bar glyph and 2-cell prefix (`▎ `) for the borderless compact composer. */
+const COMPACT_BAR_GLYPH = "▎";
+const COMPACT_PREFIX_WIDTH = 2;
+const COMPACT_PREFIX_SPACE = " ".repeat(COMPACT_PREFIX_WIDTH);
+/** Narrowest width where the compact bar leaves room for a cursor cell. */
+const MIN_COMPACT_WIDTH = 4;
+
 export interface EditorCardChrome {
 	/** Tab or session name shown on the right of the top edge. */
 	title: string;
@@ -39,9 +48,19 @@ export interface EditorCardChrome {
 	vimMode?: boolean;
 	/** Zen focus mode: the tab bar is hidden behind this agent. */
 	zenMode?: boolean;
+	/** Compact mode: borderless composer with right-aligned status. */
+	compactMode?: boolean;
+	/** Pre-styled short model name for compact mode. */
+	compactModel?: string;
+	/** Pre-styled context meter bar for compact mode; falls back to `contextText` when omitted. */
+	compactContextMeter?: string;
+	/** Background agent tab markers shown in the compact composer's right-aligned status. */
+	compactStatusMarkers?: readonly ZenStatusMarker[];
 	/** The draft starts with `!`, so it runs as a shell command. */
 	shellMode?: boolean;
 }
+
+type PromptRenderLayout = { kind: "plain" } | { kind: "card" } | { kind: "compact"; bodyRows: number };
 
 /** NUL-wrapped sentinel identifying the rendered bottom edge among the body rows. */
 const SENTINEL = "\u0000";
@@ -58,8 +77,10 @@ export class MixcodePromptEditor extends CustomEditor {
 	private hiddenAbove = 0;
 	private hiddenBelow = 0;
 	private bottomSentinel = "";
-	/** True while the carded render is running, so the base top border is skipped. */
+	/** True while the carded or compact render is running, so the base top border is skipped. */
 	private cardRendering = false;
+	/** Layout used by the last render, so mouse clicks translate to the base editor's rows. */
+	private lastRenderLayout: PromptRenderLayout = { kind: "plain" };
 
 	/** Live card labels; read once per frame, so a caller can hand over current state. */
 	setCardChrome(provider: () => EditorCardChrome): void {
@@ -90,23 +111,15 @@ export class MixcodePromptEditor extends CustomEditor {
 		// Vim mode locks the composer to a reading surface: a caret would claim the
 		// typing the modal surface swallows.
 		this.cursorVisible = !chrome.vimMode;
-		if (width < MIN_CARD_WIDTH) return super.render(width).map(withoutSentinel);
+		if (chrome.compactMode) return this.renderCompact(width, chrome);
+		if (width < MIN_CARD_WIDTH) return this.renderPlain(width);
 
 		const innerWidth = cardInnerWidth(width, BODY_INSET);
-		this.cardRendering = true;
-		let lines: string[];
-		try {
-			lines = super.render(innerWidth);
-		} finally {
-			this.cardRendering = false;
-		}
-		const bottomIndex = lines.indexOf(this.bottomSentinel, 1);
-		// No bottom edge means the base editor changed shape; show it unframed
-		// rather than guessing which row is the frame.
-		if (bottomIndex < 0) return lines.map(withoutSentinel);
+		const captured = this.renderInnerLines(innerWidth);
+		if (!captured) return this.renderPlain(width);
 
-		const body = lines.slice(1, bottomIndex);
-		const completion = lines.slice(bottomIndex + 1);
+		this.lastRenderLayout = { kind: "card" };
+		const { body, completion } = captured;
 		const frame = this.borderColor;
 
 		const title = theme.fg("accent", chrome.title);
@@ -130,16 +143,103 @@ export class MixcodePromptEditor extends CustomEditor {
 	}
 
 	/**
-	 * The card insets the editing surface by two columns on the left and three in total,
-	 * so a click has to be translated before the base editor sees it.
+	 * The card and compact bar shift the editing surface right (and compact drops
+	 * the top and bottom border rows), so clicks are translated before the base
+	 * editor sees them.
 	 */
 	override handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-		if (event.width < MIN_CARD_WIDTH) return super.handleMouse(event);
-		return super.handleMouse({
-			...event,
-			x: event.x - 1 - BODY_INSET,
-			width: cardInnerWidth(event.width, BODY_INSET),
+		switch (this.lastRenderLayout.kind) {
+			case "plain":
+				return super.handleMouse(event);
+			case "card":
+				return super.handleMouse({
+					...event,
+					x: event.x - 1 - BODY_INSET,
+					width: cardInnerWidth(event.width, BODY_INSET),
+				});
+			case "compact": {
+				const bodyRows = this.lastRenderLayout.bodyRows;
+				// Base Editor expects row 0 = top border, rows 1..bodyRows = body,
+				// row bodyRows+1 = bottom border, rows bodyRows+2.. = autocomplete.
+				const y = event.y < bodyRows ? event.y + 1 : event.y + 2;
+				return super.handleMouse({
+					...event,
+					x: event.x - COMPACT_PREFIX_WIDTH,
+					y,
+					width: Math.max(1, event.width - COMPACT_PREFIX_WIDTH),
+				});
+			}
+		}
+	}
+
+	/**
+	 * Borderless compact layout: 1-column colored left bar, no top/bottom borders,
+	 * and an auto-yielding right-aligned status on the last visible body row.
+	 */
+	private renderCompact(width: number, chrome: EditorCardChrome): string[] {
+		if (width < MIN_COMPACT_WIDTH) return this.renderPlain(width);
+		const innerWidth = Math.max(1, width - COMPACT_PREFIX_WIDTH);
+		const captured = this.renderInnerLines(innerWidth);
+		if (!captured) return this.renderPlain(width);
+
+		const { body, completion } = captured;
+		this.lastRenderLayout = { kind: "compact", bodyRows: body.length };
+		const prefix = `${this.borderColor(COMPACT_BAR_GLYPH)} `;
+		const paintBody = (text: string) => theme.fg("text", text);
+		const lastRow = body.length - 1;
+		const context =
+			chrome.compactContextMeter ??
+			(chrome.contextText ? theme.fg(chrome.contextWarning ? "warning" : "dim", chrome.contextText) : "");
+		const activeStatus = this.embedWorkingStatus ? this.status : undefined;
+		const statusFull = activeStatus ? activeStatus.renderInBorder(innerWidth) : "";
+		const statusSpinner = activeStatus ? activeStatus.renderSpinnerInBorder(innerWidth) : "";
+		const badges = this.compactBadgeText(chrome);
+
+		const renderedBody = body.map((line, index) => {
+			if (index !== lastRow) return `${prefix}${paintBody(line)}`;
+			return composeCompactRow(prefix, line, innerWidth, paintBody, (maxWidth) =>
+				resolveCompactStatus(maxWidth, {
+					statusFull,
+					statusSpinner,
+					statusMarkers: chrome.compactStatusMarkers,
+					model: chrome.compactModel,
+					context,
+					badges,
+				}),
+			);
 		});
+		return [...renderedBody, ...completion.map((line) => `${COMPACT_PREFIX_SPACE}${line}`)];
+	}
+
+	private renderPlain(width: number): string[] {
+		this.lastRenderLayout = { kind: "plain" };
+		return super.render(width).map(withoutSentinel);
+	}
+
+	/** Render the base editor at `innerWidth` and split out its body and completion rows. */
+	private renderInnerLines(innerWidth: number): { body: string[]; completion: string[] } | undefined {
+		this.cardRendering = true;
+		let lines: string[];
+		try {
+			lines = super.render(innerWidth);
+		} finally {
+			this.cardRendering = false;
+		}
+		const bottomIndex = lines.indexOf(this.bottomSentinel, 1);
+		// No bottom edge means the base editor changed shape; callers fall back unframed.
+		if (bottomIndex < 0) return undefined;
+		return {
+			body: lines.slice(1, bottomIndex),
+			completion: lines.slice(bottomIndex + 1),
+		};
+	}
+
+	/** Mode and scroll badges carried by the compact right-aligned status. */
+	private compactBadgeText(chrome: EditorCardChrome): string {
+		const base = this.badgeText(chrome);
+		if (chrome.vimMode || this.hiddenBelow <= 0) return base;
+		const below = theme.fg("dim", `↓ ${this.hiddenBelow}`);
+		return base ? `${base} ${below}` : below;
 	}
 
 	/**

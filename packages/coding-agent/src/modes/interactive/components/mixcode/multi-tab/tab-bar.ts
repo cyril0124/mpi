@@ -64,6 +64,13 @@ export interface TabBarModel {
 	 */
 	zen?: { statusMarkers: readonly ZenStatusMarker[] };
 	/**
+	 * Compact mode: the tab bar drops to 0 rows while the default borderless
+	 * composer carries background markers in its right-aligned status. When an
+	 * extension replaces the editor (`agentChrome` set), the 1-row separator
+	 * rule stays as a fallback.
+	 */
+	compact?: { statusMarkers: readonly ZenStatusMarker[] };
+	/**
 	 * Agent labels the separator rule carries while an extension's editor skin is
 	 * in front (`setEditorComponent`): the chip that names the agent has no card of
 	 * its own to label, so the rule does it. Absent for the default card editor.
@@ -374,14 +381,16 @@ export class TabBar implements Component {
 		const model = this.getModel();
 		this.hoverRevision = model.activeId;
 		const markPainter = model.rulePainter ?? ((text: string) => theme.fg("borderMuted", text));
-		// Zen keeps one row where the chips were: the separator, carrying what the
-		// chips still had to report. Nothing is hit-testable, so a click falls
-		// through to whatever occupies the freed rows. A replaced editor's labels
-		// join the same row, right-aligned, unless the dots leave them too little
-		// room.
-		if (model.zen) {
-			if (!model.agentChrome) return [renderZenStatusSeparator(width, model.zen.statusMarkers, markPainter)];
-			const cluster = zenStatusCluster(model.zen.statusMarkers, markPainter, width);
+		// Compact and zen both drop the tab chips. Without a replaced editor,
+		// compact returns 0 rows (the borderless composer paints the markers)
+		// and zen keeps the 1-row status separator. With a replaced editor
+		// (`agentChrome`), both share the 1-row separator fallback.
+		const collapsedMarkers = model.compact?.statusMarkers ?? model.zen?.statusMarkers;
+		if (collapsedMarkers !== undefined) {
+			if (!model.agentChrome) {
+				return model.compact ? [] : [renderZenStatusSeparator(width, collapsedMarkers, markPainter)];
+			}
+			const cluster = zenStatusCluster(collapsedMarkers, markPainter, width);
 			if (!cluster || width - cluster.width < ZEN_CHROME_MIN_WIDTH) {
 				return [renderTabRuleChrome(width, model.agentChrome, markPainter)];
 			}

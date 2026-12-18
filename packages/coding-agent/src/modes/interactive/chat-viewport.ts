@@ -15,6 +15,11 @@ export interface ChatViewportOptions {
 	readonly footer: Component;
 	readonly widgetsAbove?: Component;
 	readonly widgetsBelow?: Component;
+	/**
+	 * Minimum rows reserved for the editor in the dock, read at every layout pass;
+	 * defaults to 3 for framed editors.
+	 */
+	readonly editorMinSize?: () => number;
 	/** Optional right-hand panel column beside the transcript. */
 	readonly panel?: ChatViewportPanel;
 	readonly scrollbar?: ScrollViewScrollbar;
@@ -43,7 +48,7 @@ export function createChatViewport(options: ChatViewportOptions): ChatViewport {
 		{ component: options.pendingMessages, shrink: 1, minSize: 0 },
 		{ component: options.status, shrink: 1, minSize: 0 },
 		...(options.widgetsAbove === undefined ? [] : [{ component: options.widgetsAbove, shrink: 1, minSize: 0 }]),
-		{ component: options.editor, shrink: 1, minSize: 3 },
+		{ component: options.editor, shrink: 1, minSize: options.editorMinSize ?? 3 },
 		...(options.widgetsBelow === undefined ? [] : [{ component: options.widgetsBelow, shrink: 1, minSize: 0 }]),
 		{ component: options.footer, shrink: 1, minSize: 0 },
 	]);

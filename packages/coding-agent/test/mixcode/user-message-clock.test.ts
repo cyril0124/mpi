@@ -1,8 +1,9 @@
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { beforeAll, describe, expect, test } from "vitest";
+import { afterEach, beforeAll, describe, expect, test } from "vitest";
 import {
 	ClockedMessageBody,
 	formatMessageClock,
+	setMessageClockHidden,
 } from "../../src/modes/interactive/components/mixcode/message-clock.ts";
 import { UserMessageComponent } from "../../src/modes/interactive/components/user-message.ts";
 import { getMarkdownTheme, initTheme } from "../../src/modes/interactive/theme/theme.ts";
@@ -30,6 +31,9 @@ const recordPainted = (painted: string[]) => (text: string) => {
 };
 
 describe("message send time", () => {
+	afterEach(() => {
+		setMessageClockHidden(false);
+	});
 	test("the clock lands on the first row that carries text", () => {
 		const painted: string[] = [];
 		const rows = new ClockedMessageBody(paddedBody, "5:07 PM", recordPainted(painted), 1).render(20);
@@ -73,5 +77,32 @@ describe("message send time", () => {
 			if (row.trim() === "") expect(row).not.toContain(clock);
 		}
 		expect(new Set(rows.map((row) => visibleWidth(row)))).toEqual(new Set([40]));
+	});
+
+	test("suppresses and restores the user message clock when message clocks are hidden", () => {
+		const timestamp = Date.UTC(2026, 0, 2, 15, 4);
+		const clock = formatMessageClock(timestamp);
+		const component = new UserMessageComponent(
+			"hello world from mobile",
+			getMarkdownTheme(),
+			1,
+			[],
+			undefined,
+			undefined,
+			"both",
+			timestamp,
+		);
+
+		const shown = component.render(40).map(stripAnsi).join("\n");
+		expect(shown).toContain(clock);
+
+		setMessageClockHidden(true);
+		const hiddenRows = component.render(40);
+		expect(hiddenRows.map(stripAnsi).join("\n")).not.toContain(clock);
+		expect(hiddenRows.map(stripAnsi).join("\n")).toContain("hello world from mobile");
+		expect(new Set(hiddenRows.map((row) => visibleWidth(row)))).toEqual(new Set([40]));
+
+		setMessageClockHidden(false);
+		expect(component.render(40).map(stripAnsi).join("\n")).toContain(clock);
 	});
 });

@@ -25,6 +25,7 @@ import { type InputMetaData, type MetaAction, type MetaRegion, renderInputMeta }
 export class MixcodeDockFooter extends FooterComponent {
 	private readonly meta: () => InputMetaData;
 	private readonly onMetaAction: (action: MetaAction) => void;
+	private readonly hidden: () => boolean;
 	private readonly hover = new PointerHover();
 	/** Clickable fields of the row rendered last, in the footer's own coordinates. */
 	private regions: MetaRegion[] = [];
@@ -34,13 +35,20 @@ export class MixcodeDockFooter extends FooterComponent {
 		footerData: ReadonlyFooterDataProvider,
 		meta: () => InputMetaData,
 		onMetaAction: (action: MetaAction) => void,
+		hidden: () => boolean = () => false,
 	) {
 		super(session, footerData);
 		this.meta = meta;
 		this.onMetaAction = onMetaAction;
+		this.hidden = hidden;
 	}
 
 	override render(width: number): string[] {
+		if (this.hidden()) {
+			this.regions = [];
+			this.hover.reset();
+			return [];
+		}
 		const rendered = renderInputMeta(this.meta(), width);
 		this.regions = rendered.regions;
 		this.hover.layout(
