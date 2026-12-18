@@ -12,6 +12,7 @@ point `## [Unreleased]` at the new tag.
 ### Added
 
 - `/toggle-compact-mode` hides the tab bar, the dock footer and the message send clocks, and turns the composer into a borderless one-row bar with a right-aligned status strip, so narrow and mobile terminals keep more rows for the transcript.
+- Fenced `diff` blocks in messages put a tinted background behind the words that changed between removed and added lines, so the changed word no longer has to be found by comparing red and green lines.
 
 ### Changed
 
