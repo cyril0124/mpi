@@ -22,6 +22,7 @@ import {
 } from "../../../../../core/mixcode/home/home-state.ts";
 import { isWorkingStatus } from "../../../../../core/mixcode/multi-tab/types.ts";
 import { theme } from "../../../theme/theme.ts";
+import { PointerHover } from "../hover/pointer-hover.ts";
 import { keyGlyphText } from "../key-hints.ts";
 import { compactWorkdir, padLine, windowStart } from "../layout-text.ts";
 import { tabColorPaint } from "../multi-tab/tab-bar.ts";
@@ -75,6 +76,14 @@ interface ActionRegion {
 	x: number;
 	/** Zero-based row index within this component's rendered lines. */
 	y: number;
+}
+
+interface RosterRowRegion {
+	id: string;
+	agentIndex: number;
+	x: number;
+	y: number;
+	width: number;
 }
 
 type BoardRow = { kind: "group"; group: HomeBoardGroup; count: number } | { kind: "item"; agentIndex: number };
@@ -292,23 +301,41 @@ export class HomeActions {
 export class HomeView implements Component {
 	private lines: string[] = [];
 	private readonly actions = new HomeActions();
+	private readonly rosterHover = new PointerHover();
+	private rosterRegions: RosterRowRegion[] = [];
+	private pressedRosterId: string | undefined;
+	private viewportWidth = 0;
+	private viewportHeight: number | undefined;
+	private viewportOverlayOpen = false;
 	private readonly getModel: () => HomeViewModel;
 	private readonly getHeight: () => number | undefined;
 	private readonly onAction: (action: HomeAction) => void;
+	private readonly onSelectAgent?: (agentIndex: number) => void;
+	private readonly onAttachAgent?: (agentIndex: number) => void;
+	private readonly onWheel?: (delta: number) => boolean;
 
 	constructor(options: {
 		getModel: () => HomeViewModel;
 		getHeight: () => number | undefined;
 		onAction: (action: HomeAction) => void;
+		onSelectAgent?: (agentIndex: number) => void;
+		onAttachAgent?: (agentIndex: number) => void;
+		onWheel?: (delta: number) => boolean;
 	}) {
 		this.getModel = options.getModel;
 		this.getHeight = options.getHeight;
 		this.onAction = options.onAction;
+		this.onSelectAgent = options.onSelectAgent;
+		this.onAttachAgent = options.onAttachAgent;
+		this.onWheel = options.onWheel;
 	}
 
 	/** Drop hover/press capture; used when Home is hidden. */
 	resetCapture(): void {
 		this.actions.reset();
+		this.rosterHover.reset();
+		this.rosterRegions = [];
+		this.pressedRosterId = undefined;
 	}
 
 	/**
@@ -321,28 +348,118 @@ export class HomeView implements Component {
 
 	invalidate(): void {
 		this.lines = [];
+		this.rosterHover.reset();
 	}
 
 	render(width: number): string[] {
 		if (width <= 0) {
+			this.resetCapture();
 			this.lines = [];
 			return [];
 		}
-		this.lines = renderHome(this.getModel(), width, this.getHeight(), this.actions);
+		const model = this.getModel();
+		const height = this.getHeight();
+		if (
+			this.viewportWidth !== width ||
+			this.viewportHeight !== height ||
+			this.viewportOverlayOpen !== model.overlayOpen
+		) {
+			this.pressedRosterId = undefined;
+			this.rosterHover.clear();
+			this.viewportWidth = width;
+			this.viewportHeight = height;
+			this.viewportOverlayOpen = model.overlayOpen;
+		}
+		const rosterRegions: RosterRowRegion[] = [];
+		const rendered = renderHome(model, width, height, this.actions, rosterRegions);
+		if (model.overlayOpen) {
+			this.rosterRegions = [];
+			this.rosterHover.layout([]);
+		} else {
+			this.rosterRegions = rosterRegions;
+			this.rosterHover.layout(
+				rosterRegions.map((region) => ({ id: region.id, x: region.x, y: region.y, width: region.width })),
+			);
+		}
+		this.lines = this.rosterHover.paint(rendered, width);
 		return this.lines;
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-		// Only the action buttons are clickable; the roster itself is keyboard-driven.
+		const passive = event.type === "move" && event.button === "none";
+		if (passive) {
+			const route = this.actions.handleMouse(event);
+			const hoverChanged = this.rosterHover.move(event.x, event.y);
+			const rosterHit = this.findRosterRow(event.x, event.y);
+			if (route.consume || route.changed || hoverChanged || rosterHit) {
+				return { handled: true, render: route.changed || hoverChanged };
+			}
+			return undefined;
+		}
+
+		const hoverCleared = this.rosterHover.clear();
+		if (event.type === "wheel" && event.wheelDelta) {
+			this.pressedRosterId = undefined;
+			const route = this.actions.handleMouse(event);
+			const moved = this.onWheel?.(event.wheelDelta < 0 ? -1 : 1) === true;
+			return { handled: true, render: moved || hoverCleared || route.changed };
+		}
+
 		const route = this.actions.handleMouse(event);
 		if (route.action) {
+			this.pressedRosterId = undefined;
 			this.onAction(route.action);
 			return { handled: true, render: true };
 		}
 		// `render` is only honoured on a result the dispatcher keeps, so a hover
 		// change has to count as handled or the highlight never repaints.
-		if (route.consume || route.changed) return { handled: route.consume || route.changed, render: route.changed };
-		return undefined;
+		if (route.consume) {
+			this.pressedRosterId = undefined;
+			return { handled: true, render: route.changed || hoverCleared };
+		}
+
+		const hit = this.findRosterRow(event.x, event.y);
+		if (event.type === "press" && event.button === "left") {
+			if (hit && !this.actions.pending) {
+				this.pressedRosterId = hit.id;
+				return { handled: true, render: route.changed || hoverCleared };
+			}
+			this.pressedRosterId = undefined;
+			return route.changed || hoverCleared ? { handled: true, render: true } : undefined;
+		}
+		if (event.type === "drag") {
+			if (this.pressedRosterId !== undefined) {
+				this.pressedRosterId = undefined;
+				return { handled: true, render: route.changed || hoverCleared };
+			}
+			return route.changed || hoverCleared ? { handled: true, render: true } : undefined;
+		}
+		if (event.type === "release") {
+			if (this.pressedRosterId !== undefined) {
+				return { handled: true, render: route.changed || hoverCleared };
+			}
+			return route.changed || hoverCleared ? { handled: true, render: true } : undefined;
+		}
+		if (event.type === "click" && event.button === "left") {
+			const pressedId = this.pressedRosterId;
+			this.pressedRosterId = undefined;
+			if (hit && !this.actions.pending && (pressedId === undefined || pressedId === hit.id)) {
+				const alreadySelected = this.getModel().selectedIndex === hit.agentIndex;
+				if (alreadySelected || (event.clickCount ?? 1) >= 2) {
+					this.onAttachAgent?.(hit.agentIndex);
+				} else {
+					this.onSelectAgent?.(hit.agentIndex);
+				}
+				return { handled: true, render: true };
+			}
+			return route.changed || hoverCleared ? { handled: true, render: true } : undefined;
+		}
+		this.pressedRosterId = undefined;
+		return route.changed || hoverCleared ? { handled: true, render: true } : undefined;
+	}
+
+	private findRosterRow(x: number, y: number): RosterRowRegion | undefined {
+		return this.rosterRegions.find((region) => y === region.y && x >= region.x && x < region.x + region.width);
 	}
 }
 
@@ -351,7 +468,13 @@ export class HomeView implements Component {
 // ---------------------------------------------------------------------------
 
 /** Masthead above the rounded Agents frame, padded strictly to `width`. */
-function renderHome(view: HomeViewModel, width: number, height: number | undefined, actions: HomeActions): string[] {
+function renderHome(
+	view: HomeViewModel,
+	width: number,
+	height: number | undefined,
+	actions: HomeActions,
+	rosterRegions: RosterRowRegion[],
+): string[] {
 	const inset = width >= WIDE_INSET_WIDTH ? WIDE_INSET : width >= NARROW_INSET_WIDTH ? NARROW_INSET : 0;
 	const bodyWidth = Math.max(0, width - inset * 2);
 	actions.beginFrame(width, height, view.overlayOpen);
@@ -385,8 +508,24 @@ function renderHome(view: HomeViewModel, width: number, height: number | undefin
 	const useFrame = bodyWidth >= FRAME_MIN_WIDTH && (remainingRows === undefined || remainingRows >= FRAME_MIN_ROWS);
 
 	const boardLines = useFrame
-		? renderFramedBoard(view, width, bodyWidth, remainingRows, actions, { x: inset + 2, y: top.length + 1 })
-		: renderAgentViewTable(view, width, bodyWidth, remainingRows, actions, { x: inset, y: top.length });
+		? renderFramedBoard(
+				view,
+				width,
+				bodyWidth,
+				remainingRows,
+				actions,
+				{ x: inset + 2, y: top.length + 1 },
+				rosterRegions,
+			)
+		: renderAgentViewTable(
+				view,
+				width,
+				bodyWidth,
+				remainingRows,
+				actions,
+				{ x: inset, y: top.length },
+				rosterRegions,
+			);
 
 	return [...top, ...boardLines].map((line) => padLine(`${" ".repeat(inset)}${padLine(line, bodyWidth)}`, width));
 }
@@ -399,10 +538,19 @@ function renderFramedBoard(
 	frameRows: number | undefined,
 	actions: HomeActions,
 	contentOrigin: { x: number; y: number },
+	rosterRegions: RosterRowRegion[],
 ): string[] {
 	const innerWidth = Math.max(1, frameWidth - 4);
 	const innerBudget = frameRows === undefined ? undefined : Math.max(0, frameRows - 2);
-	const innerLines = renderAgentViewTable(view, terminalWidth, innerWidth, innerBudget, actions, contentOrigin);
+	const innerLines = renderAgentViewTable(
+		view,
+		terminalWidth,
+		innerWidth,
+		innerBudget,
+		actions,
+		contentOrigin,
+		rosterRegions,
+	);
 
 	const border = (text: string) => theme.fg("borderMuted", text);
 	const topBorder = renderTopBoardBorder(view, frameWidth);
@@ -453,6 +601,7 @@ function renderAgentViewTable(
 	maxRows: number | undefined,
 	actions: HomeActions,
 	origin: { x: number; y: number },
+	rosterRegions: RosterRowRegion[],
 ): string[] {
 	const budget = maxRows === undefined ? undefined : Math.max(0, Math.floor(maxRows));
 	const visible = visibleIndices(view);
@@ -470,10 +619,25 @@ function renderAgentViewTable(
 	const showFooterRule = budget === undefined || budget >= 5;
 	const footerRows = budget === 0 ? 0 : showFooterRule ? 2 : 1;
 
+	/** Clip recorded roster regions to rows that survive the vertical budget. */
+	const clipRegions = (maxContentRows: number): void => {
+		const maxY = origin.y + maxContentRows;
+		let write = 0;
+		for (let read = 0; read < rosterRegions.length; read++) {
+			const region = rosterRegions[read]!;
+			if (region.y < maxY) rosterRegions[write++] = region;
+		}
+		rosterRegions.length = write;
+	};
+
 	/** Pad to the row budget and place the footer rule + hints on the last rows. */
 	const finish = (lines: string[]): string[] => {
-		if (budget === 0) return [];
+		if (budget === 0) {
+			rosterRegions.length = 0;
+			return [];
+		}
 		const contentCap = budget === undefined ? lines.length : Math.max(0, budget - footerRows);
+		if (budget !== undefined) clipRegions(contentCap);
 		const content = budget === undefined ? [...lines] : lines.slice(0, contentCap);
 		if (budget !== undefined) {
 			while (content.length < contentCap) content.push("");
@@ -484,7 +648,7 @@ function renderAgentViewTable(
 	};
 
 	if (budget !== undefined && budget < TINY_TABLE_ROWS) {
-		return renderTinyTable(view, width, budget, visible, actions, origin, finish);
+		return renderTinyTable(view, width, budget, visible, actions, origin, finish, rosterRegions, clipRegions);
 	}
 
 	const canSplitWidth = terminalWidth >= SPLIT_MIN_WIDTH && width >= SPLIT_MIN_LIST_WIDTH + 3 + SPLIT_MIN_DETAIL_WIDTH;
@@ -512,9 +676,35 @@ function renderAgentViewTable(
 	const bodyRows = contentBudget === undefined ? undefined : Math.max(0, contentBudget - headings.length - 1);
 
 	if (split) {
-		return finish(renderSplitTable(view, visible, selected, selectedIndex, width, listWidth, headings, bodyRows));
+		return finish(
+			renderSplitTable(
+				view,
+				visible,
+				selected,
+				selectedIndex,
+				width,
+				listWidth,
+				headings,
+				bodyRows,
+				origin,
+				rosterRegions,
+			),
+		);
 	}
-	return finish(renderStackedTable(view, width, visible, selected, selectedIndex, headings, bodyRows, contentBudget));
+	return finish(
+		renderStackedTable(
+			view,
+			width,
+			visible,
+			selected,
+			selectedIndex,
+			headings,
+			bodyRows,
+			contentBudget,
+			origin,
+			rosterRegions,
+		),
+	);
 }
 
 function computeSplitListWidth(width: number): number {
@@ -532,9 +722,12 @@ function renderTinyTable(
 	actions: HomeActions,
 	origin: { x: number; y: number },
 	finish: (lines: string[]) => string[],
+	rosterRegions: RosterRowRegion[],
+	clipRegions: (maxContentRows: number) => void,
 ): string[] {
 	if (budget === 0) {
 		actions.clearHeading();
+		rosterRegions.length = 0;
 		return [];
 	}
 	if (visible.length > 0) actions.clearHeading();
@@ -542,8 +735,15 @@ function renderTinyTable(
 	const rows =
 		visible.length === 0
 			? actions.renderHeading("", width, origin, 1, "actions-first")
-			: renderGroupedRoster(view, width, Math.max(1, budget - 1), visible, selectedIndex);
-	return budget === 1 ? rows.slice(0, 1) : finish(rows);
+			: renderGroupedRoster(view, width, Math.max(1, budget - 1), visible, selectedIndex, Date.now(), {
+					origin,
+					regions: rosterRegions,
+				});
+	if (budget === 1) {
+		clipRegions(1);
+		return rows.slice(0, 1);
+	}
+	return finish(rows);
 }
 
 /** Wide layout: grouped roster on the left, Board meter + peek details + conversation on the right. */
@@ -556,10 +756,15 @@ function renderSplitTable(
 	listWidth: number,
 	headings: string[],
 	bodyRows: number | undefined,
+	origin: { x: number; y: number },
+	rosterRegions: RosterRowRegion[],
 ): string[] {
 	const now = Date.now();
 	const previewWidth = width - listWidth - 3;
-	const roster = renderGroupedRoster(view, listWidth, bodyRows, visible, selectedIndex, now);
+	const roster = renderGroupedRoster(view, listWidth, bodyRows, visible, selectedIndex, now, {
+		origin: { x: origin.x, y: origin.y + headings.length + 1 },
+		regions: rosterRegions,
+	});
 	const left = [...headings, theme.fg("borderMuted", "\u2500".repeat(listWidth)), ...roster];
 	const totalRightRows =
 		bodyRows === undefined
@@ -581,6 +786,8 @@ function renderStackedTable(
 	headings: string[],
 	bodyRows: number | undefined,
 	contentBudget: number | undefined,
+	origin: { x: number; y: number },
+	rosterRegions: RosterRowRegion[],
 ): string[] {
 	const now = Date.now();
 	const showBoardMeter = view.agents.length > 0 && (bodyRows === undefined || bodyRows >= 6);
@@ -589,7 +796,10 @@ function renderStackedTable(
 	const panelRows = previewSlotRows(remainingForListAndPanel);
 	const rosterRows =
 		remainingForListAndPanel === undefined ? undefined : Math.max(0, remainingForListAndPanel - panelRows);
-	const roster = renderGroupedRoster(view, width, rosterRows, visible, selectedIndex, now);
+	const roster = renderGroupedRoster(view, width, rosterRows, visible, selectedIndex, now, {
+		origin: { x: origin.x, y: origin.y + headings.length + 1 + meterRows },
+		regions: rosterRegions,
+	});
 
 	const lines = [...headings, theme.fg("borderMuted", "\u2500".repeat(width))];
 	if (showBoardMeter) {
@@ -651,6 +861,7 @@ function renderGroupedRoster(
 	visible: readonly number[],
 	selectedIndex: number,
 	now = Date.now(),
+	hitTest?: { origin: { x: number; y: number }; regions: RosterRowRegion[] },
 ): string[] {
 	if (budget === 0) return [];
 	const rows = buildBoardRows(view, visible);
@@ -677,7 +888,18 @@ function renderGroupedRoster(
 		if (row.kind === "group") {
 			lines.push(renderGroupHeader(row.group, row.count, width));
 		} else {
-			lines.push(renderCompactAgentRow(view.agents[row.agentIndex]!, width, row.agentIndex === selectedIndex, now));
+			const localY = lines.length;
+			const agent = view.agents[row.agentIndex]!;
+			if (hitTest && (budget === undefined || localY < budget)) {
+				hitTest.regions.push({
+					id: agent.card.id,
+					agentIndex: row.agentIndex,
+					x: hitTest.origin.x,
+					y: hitTest.origin.y + localY,
+					width,
+				});
+			}
+			lines.push(renderCompactAgentRow(agent, width, row.agentIndex === selectedIndex, now));
 		}
 	}
 	if (markers && end < rows.length) lines.push(theme.fg("dim", "\u2193 newer below"));

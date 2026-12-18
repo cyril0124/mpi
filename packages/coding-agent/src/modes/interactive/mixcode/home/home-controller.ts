@@ -561,6 +561,48 @@ export class HomeController {
 		return true;
 	}
 
+	/** Step Agents selection without wrapping for mouse wheel scrolling. */
+	handleWheel(delta: number): boolean {
+		const manager = this.host.tabManager;
+		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasOverlay()) return false;
+		const roster = this.host.homeRoster();
+		const visible = visibleRosterIndices(this.host.homeSelection.nonIdleOnly, roster);
+		if (visible.length === 0) return false;
+		const currentPos = Math.max(0, visible.indexOf(this.host.homeSelection.selectedIndex));
+		const nextPos = Math.max(0, Math.min(visible.length - 1, currentPos + (delta < 0 ? -1 : 1)));
+		const nextIndex = visible[nextPos]!;
+		if (nextIndex === this.host.homeSelection.selectedIndex) return false;
+		this.host.homeSelection.selectedIndex = nextIndex;
+		this.host.ui.requestRender();
+		return true;
+	}
+
+	/** Select a visible roster row on Agents from a pointer click. */
+	handleSelectIndex(index: number): boolean {
+		const manager = this.host.tabManager;
+		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasOverlay()) return false;
+		const roster = this.host.homeRoster();
+		if (!visibleRosterIndices(this.host.homeSelection.nonIdleOnly, roster).includes(index)) return false;
+		if (this.host.homeSelection.selectedIndex === index) return false;
+		this.host.homeSelection.selectedIndex = index;
+		this.host.ui.requestRender();
+		return true;
+	}
+
+	/** Select and attach to a visible roster row on Agents from a pointer click. */
+	handleAttachIndex(index: number): boolean {
+		const manager = this.host.tabManager;
+		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasOverlay()) return false;
+		const roster = this.host.homeRoster();
+		if (!visibleRosterIndices(this.host.homeSelection.nonIdleOnly, roster).includes(index)) return false;
+		this.host.homeSelection.selectedIndex = index;
+		const selected = roster[index];
+		// A persisted tab still loading has no runtime to attach to yet.
+		if (selected?.tab) void this.host.activateTab(selected.tab);
+		this.host.ui.requestRender();
+		return true;
+	}
+
 	handleToggleNonIdle(): boolean {
 		const manager = this.host.tabManager;
 		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasOverlay()) return false;

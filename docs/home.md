@@ -82,9 +82,12 @@ pane shows the global `Board` segmented meter, the selected agent's status, cont
 ```
 
 Each agent occupies one compact row under its state group header (`▸ <glyph> <title>` with its
-status chip aligned right). The selected row carries the selection background, and `↑`/`↓` moves
-through the grouped visual order. When the list exceeds the row budget it windows around the
-selection and marks hidden rows with `↑ older above` / `↓ newer below`.
+status chip aligned right). The selected row carries the selection background, and `↑`/`↓` or the
+mouse wheel moves through the grouped visual order (wheel clamps at the top and bottom). Clicking an
+unselected row selects it to update the preview; clicking the selected row again or double-clicking
+any row attaches to that agent, while hovering highlights the row without changing selection. When
+the list exceeds the row budget it windows around the selection and marks hidden rows with
+`↑ older above` / `↓ newer below`.
 
 The roster lists the whole persisted layout from the first frame. Background persisted tabs sit
 idle as deferred placeholders without a spinner until opened or targeted. Any tab whose runtime is

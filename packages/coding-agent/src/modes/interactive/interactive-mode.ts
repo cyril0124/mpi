@@ -11000,6 +11000,18 @@ export class InteractiveMode {
 			getModel: () => this.getHomeViewModel(),
 			getHeight: () => this.homeAgentsHeight(),
 			onAction: (action) => void this.runHomeAction(action),
+			onSelectAgent: (index) => {
+				if (this.activeSelectorToken !== undefined) return;
+				InteractiveMode.homeFor(this).handleSelectIndex(index);
+			},
+			onAttachAgent: (index) => {
+				if (this.activeSelectorToken !== undefined) return;
+				InteractiveMode.homeFor(this).handleAttachIndex(index);
+			},
+			onWheel: (delta) => {
+				if (this.activeSelectorToken !== undefined) return false;
+				return InteractiveMode.homeFor(this).handleWheel(delta);
+			},
 		});
 		this.ensureHomeLauncherView();
 		this.tabBarContainer = new Container();

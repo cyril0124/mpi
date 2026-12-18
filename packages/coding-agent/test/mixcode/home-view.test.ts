@@ -3,14 +3,17 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
 	createHomeSelection,
 	moveHomeSelection,
+	setHomeSurface,
 	visibleRosterIndices,
 } from "../../src/core/mixcode/home/home-state.ts";
+import type { AgentTab } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
 import { type HomeCard, renderSegmentedMeter } from "../../src/modes/interactive/components/mixcode/home/home-model.ts";
 import {
 	type HomeAction,
 	HomeView,
 	type HomeViewModel,
 } from "../../src/modes/interactive/components/mixcode/home/home-view.ts";
+import { HomeController, type HomeControllerHost } from "../../src/modes/interactive/mixcode/home/home-controller.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 
 /**
@@ -387,5 +390,211 @@ describe("Agents overview styling and grouped navigation", () => {
 		}
 		const elapsedMs = performance.now() - start;
 		expect(elapsedMs).toBeLessThan(500);
+	});
+
+	it("supports hover, click to select, re-click/double-click to attach, drag cancel, and wheel scrolling in split and stacked layouts", () => {
+		const agents = boardAgents();
+		let selectedIndex = 4; // wait-1 (first visual row)
+		let overlayOpen = false;
+		const attached: number[] = [];
+		const wheelSteps: number[] = [];
+
+		const view = new HomeView({
+			getModel: () => ({
+				version: "1.8.0",
+				workdir: "/tmp/repo",
+				workingCount: 1,
+				waitingCount: 1,
+				agents,
+				selectedIndex,
+				nonIdleOnly: false,
+				overlayOpen,
+			}),
+			getHeight: () => 28,
+			onAction: () => {},
+			onSelectAgent: (index) => {
+				selectedIndex = index;
+			},
+			onAttachAgent: (index) => {
+				selectedIndex = index;
+				attached.push(index);
+			},
+			onWheel: (delta) => {
+				wheelSteps.push(delta);
+				const order = visibleRosterIndices(
+					false,
+					agents.map((entry) => entry.card),
+				);
+				const pos = Math.max(0, order.indexOf(selectedIndex));
+				const next = Math.max(0, Math.min(order.length - 1, pos + delta));
+				if (next === pos) return false;
+				selectedIndex = order[next]!;
+				return true;
+			},
+		});
+
+		const mouse = (
+			type: TuiMouseEvent["type"],
+			x: number,
+			y: number,
+			extra: Partial<Pick<TuiMouseEvent, "button" | "wheelDelta" | "clickCount">> = {},
+		): TuiMouseEvent => ({
+			type,
+			button: extra.button ?? (type === "move" || type === "wheel" ? "none" : "left"),
+			x,
+			y,
+			screenX: x,
+			screenY: y,
+			width: 120,
+			height: 28,
+			shift: false,
+			alt: false,
+			ctrl: false,
+			...(extra.wheelDelta === undefined ? {} : { wheelDelta: extra.wheelDelta }),
+			...(extra.clickCount === undefined ? {} : { clickCount: extra.clickCount }),
+		});
+
+		// Split layout (120 cols): locate roster rows and right-hand preview coordinates.
+		const rawBeforeHover = view.render(120);
+		const lines = rawBeforeHover.map((line) => stripTerminalSequences(line));
+		const auditRow = lines.findIndex((line) => line.includes("Audit Worker"));
+		const auditX = lines[auditRow]!.indexOf("Audit Worker");
+		const researchRow = lines.findIndex((line) => line.includes("Research Note"));
+		const researchX = lines[researchRow]!.indexOf("Research Note");
+		const groupHeaderRow = lines.findIndex((line) => line.includes("Working (1)"));
+		const previewRow = lines.findIndex((line) => line.includes("Model: deepseek-v4"));
+		const previewX = lines[previewRow]!.indexOf("Model: deepseek-v4");
+
+		// Hovering a roster row paints underline without changing selection, and moving within the same row stays handled.
+		expect(rawBeforeHover[auditRow]).not.toContain("\x1b[4m");
+		expect(view.handleMouse(mouse("move", auditX, auditRow))).toEqual({ handled: true, render: true });
+		expect(selectedIndex).toBe(4);
+		const rawHovered = view.render(120);
+		expect(rawHovered[auditRow]).toContain("\x1b[4m");
+		expect(view.handleMouse(mouse("move", auditX + 2, auditRow))).toEqual({ handled: true, render: false });
+
+		// Leaving the row clears hover.
+		expect(view.handleMouse(mouse("move", -1, -1))).toEqual({ handled: true, render: true });
+		expect(view.render(120)[auditRow]).not.toContain("\x1b[4m");
+
+		// Single click on an unselected row selects it without attaching.
+		expect(view.handleMouse(mouse("press", auditX, auditRow))).toEqual({ handled: true, render: false });
+		view.handleMouse(mouse("release", auditX, auditRow));
+		expect(view.handleMouse(mouse("click", auditX, auditRow, { clickCount: 1 }))).toEqual({
+			handled: true,
+			render: true,
+		});
+		expect(selectedIndex).toBe(3); // Audit Worker
+		expect(attached).toEqual([]);
+
+		// Re-clicking the already-selected row attaches to it.
+		view.render(120);
+		view.handleMouse(mouse("press", auditX, auditRow));
+		view.handleMouse(mouse("release", auditX, auditRow));
+		view.handleMouse(mouse("click", auditX, auditRow, { clickCount: 1 }));
+		expect(attached).toEqual([3]);
+
+		// Double-clicking an unselected row attaches directly.
+		view.handleMouse(mouse("press", researchX, researchRow));
+		view.handleMouse(mouse("release", researchX, researchRow));
+		view.handleMouse(mouse("click", researchX, researchRow, { clickCount: 2 }));
+		expect(selectedIndex).toBe(2); // Research Note
+		expect(attached).toEqual([3, 2]);
+
+		// Pressing on a row and dragging cancels the gesture.
+		view.render(120);
+		view.handleMouse(mouse("press", auditX, auditRow));
+		view.handleMouse(mouse("drag", auditX + 3, auditRow));
+		view.handleMouse(mouse("release", auditX + 3, auditRow));
+		expect(selectedIndex).toBe(2);
+
+		// Group headers and right-hand preview cells do not claim press (preserving text selection).
+		expect(view.handleMouse(mouse("press", auditX, groupHeaderRow))).toBeUndefined();
+		expect(view.handleMouse(mouse("press", previewX, previewRow))).toBeUndefined();
+
+		// Wheel down and wheel up step selection without wrapping past boundaries.
+		selectedIndex = 4; // wait-1 (index 0 in visual order)
+		expect(view.handleMouse(mouse("wheel", previewX, previewRow, { wheelDelta: -3 }))).toEqual({
+			handled: true,
+			render: false,
+		});
+		expect(selectedIndex).toBe(4);
+		expect(view.handleMouse(mouse("wheel", auditX, auditRow, { wheelDelta: 3 }))).toEqual({
+			handled: true,
+			render: true,
+		});
+		expect(selectedIndex).toBe(3); // work-1
+		expect(wheelSteps).toEqual([-1, 1]);
+
+		// Stacked layout (80 cols, Board meter above roster) keeps click coordinates aligned.
+		const stackedLines = view.render(80).map((line) => stripTerminalSequences(line));
+		const stackedIdleRow = stackedLines.findIndex((line) => line.includes("Idle Session"));
+		const stackedIdleX = stackedLines[stackedIdleRow]!.indexOf("Idle Session");
+		view.handleMouse(mouse("press", stackedIdleX, stackedIdleRow));
+		view.handleMouse(mouse("release", stackedIdleX, stackedIdleRow));
+		view.handleMouse(mouse("click", stackedIdleX, stackedIdleRow, { clickCount: 1 }));
+		expect(selectedIndex).toBe(0); // idle-1
+
+		// Opening an overlay clears roster hit targets so clicks cannot land behind it.
+		overlayOpen = true;
+		view.render(120);
+		expect(view.handleMouse(mouse("press", auditX, auditRow))).toBeUndefined();
+	});
+
+	it("clamps wheel movement and guards click selection/attach in HomeController", () => {
+		const homeSelection = createHomeSelection();
+		setHomeSurface(homeSelection, "agents");
+		const activated: string[] = [];
+		let renders = 0;
+		const tabs = [
+			{ id: "idle-1", status: "idle", unread: false, tab: { id: "idle-1" } as AgentTab },
+			{ id: "work-1", status: "running", unread: false, tab: { id: "work-1" } as AgentTab },
+			{ id: "wait-1", status: "idle", unread: false, waiting: true, tab: { id: "wait-1" } as AgentTab },
+		];
+		let overlay = false;
+		const controller = new HomeController({
+			tabManager: {} as HomeControllerHost["tabManager"],
+			homeSelection,
+			ui: {
+				hasOverlay: () => overlay,
+				requestRender: () => {
+					renders += 1;
+				},
+			} as HomeControllerHost["ui"],
+			homeRoster: () => tabs,
+			activateTab: async (tab: AgentTab) => {
+				activated.push(tab.id);
+			},
+		} as unknown as HomeControllerHost);
+
+		// Visual order is [wait-1 (2), work-1 (1), idle-1 (0)].
+		homeSelection.selectedIndex = 2;
+		expect(controller.handleWheel(-1)).toBe(false);
+		expect(homeSelection.selectedIndex).toBe(2);
+
+		expect(controller.handleWheel(1)).toBe(true);
+		expect(homeSelection.selectedIndex).toBe(1);
+		expect(controller.handleWheel(1)).toBe(true);
+		expect(homeSelection.selectedIndex).toBe(0);
+		// Clamped at bottom: no wrap back to wait-1.
+		expect(controller.handleWheel(1)).toBe(false);
+		expect(homeSelection.selectedIndex).toBe(0);
+
+		// Non-idle filter rejects clicking hidden idle row, allows visible rows.
+		homeSelection.nonIdleOnly = true;
+		homeSelection.selectedIndex = 2;
+		expect(controller.handleSelectIndex(0)).toBe(false);
+		expect(controller.handleSelectIndex(1)).toBe(true);
+		expect(homeSelection.selectedIndex).toBe(1);
+
+		expect(controller.handleAttachIndex(2)).toBe(true);
+		expect(homeSelection.selectedIndex).toBe(2);
+		expect(activated).toEqual(["wait-1"]);
+
+		// Overlay blocks wheel and clicks.
+		overlay = true;
+		expect(controller.handleWheel(1)).toBe(false);
+		expect(controller.handleAttachIndex(1)).toBe(false);
+		expect(renders).toBeGreaterThan(0);
 	});
 });
