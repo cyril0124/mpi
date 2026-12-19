@@ -50,25 +50,27 @@ Home 在左上角显示 ` HOME ` 与 `[ Agents (N) ]`，正中依次放置 3 行
 外围留白区也会显示稀疏的呼吸星点。切离 Home、打开弹窗或缩小终端后动画自动暂停，也可通过
 `mixcode_settings.json` 中的 `ui.homeAnimation` 或 `/settings`（`MixCode` → `Home launch animation`）开关。
 
-Agents 在左上角同一位置显示 `[ ← Home ]` 与 ` AGENTS (N) `，下方是占满视口的圆角 `Agents` 面板（不显示底部输入框）。顶边右侧显示实时活动摘要（空闲时显示紧凑工作目录）；左侧按 5 种实时状态分组（`Needs you`、`Working`、`Completed`、`Failed`、`Idle`），右侧展示全局 `Board` 分段状态条、选中项标题与状态、上下文 `Usage` 分段条、`Model` / `Workdir` 信息及实时对话尾：
+Agents 在左上角同一位置显示 `[ ← Home ]` 与 ` AGENTS (N) `，下方是占满视口的圆角 `Agents` 面板（不显示底部输入框）。顶边右侧显示实时活动摘要（空闲时显示紧凑工作目录）；左侧按 5 种实时状态分组（`Needs you`、`Working`、`Completed`、`Failed`、`Idle`），右侧展示全局 `Board` 分段状态条、同一行的选中项标题与状态、上下文 `Usage` 分段条、一行 `model · workdir`，以及 `Recent` 分隔线下的对话尾：
 
 ```text
    [ ← Home ]  AGENTS (3)                                          MixCode v1.8.0
    ╭─ Agents ──────────────────────────────────────────────── 1 working · 1 input ─╮
    │ Agents 3              + New session [ Resume ] │ Board ████████████ 3 total   │
-   │ ────────────────────────────────────────────── │                              │
-   │ ! Needs you (1)                                │ Worker-01                    │
-   │   ! Deploy check                       [input] │ ● Working · 1m 05s           │
-   │ ● Working (1)                                  │ Usage ██░░░░░░░░░░ 21k/200k  │
-   │ ▸ ● Worker-01                      ⠹ [running] │                              │
-   │ ✓ Completed (1)                                │ Model: faux-1                │
-   │   ✓ Research                            [done] │ Workdir: ~/project           │
-   │                                                │ ──────────────────────────── │
-   │                                                │ assistant: Running tests...  │
+   │ ────────────────────────────────────────────── │ ──────────────────────────── │
+   │ ! Needs you (1)                                │ Worker-01 ● Working · 1m 05s │
+   │   ! Deploy check                       [input] │ Usage ██░░░░░░░░░░ 21k/200k  │
+   │ ● Working (1)                                  │ faux-1 · ~/project           │
+   │ ▸ ● Worker-01                      ⠹ [running] │ ─ Recent ─────────────────── │
+   │ ✓ Completed (1)                                │ ▎ Run the tests              │
+   │   ✓ Research                            [done] │ ↳ bash ×2                    │
+   │                                                │ Running tests...             │
+   │                                                │                              │
    │ ───────────────────────────────────────────────────────────────────────────── │
    │ ←: Home  ↑/↓: select  →/Enter: attach  Tab: cycle tabs  Ctrl+F: non-idle      │
    ╰───────────────────────────────────────────────────────────────────────────────╯
 ```
+
+预览保留最新消息的换行。用户消息带 `▎` 竖条和浅色底；连续的工具调用折成一行（`↳ read`、`↳ bash ×2`、`↳ 3 tools · read, edit, bash`）；assistant 文本做轻量 Markdown 着色：标题、列表、引用、行内代码、只显示标签的链接，围栏代码显示在 `│` 竖线右侧。最近一次用户提问之前的消息调暗。更早的内容放不下时，`Recent` 分隔线右端显示 `↑ earlier`。
 
 每个 agent 在对应状态分组标题下占一行（`▸ <图标> <标题>`，右侧对齐状态标签）。选中行带选中背景，`↑`/`↓` 或鼠标滚轮按屏幕分组顺序移动（滚轮在首尾边界停住，不回绕）。鼠标悬停高亮行但不改变选中项；单击未选中行会选中并更新预览，再点已选中行或双击任意行直接附着进入该 agent。超出可视行数时，列表围绕选中项开窗，并在隐藏侧标出 `↑ older above` / `↓ newer below`。
 
@@ -84,7 +86,7 @@ Home 与 Agents 都不画坞区页脚：每个 agent 各自的上下文用量、
 在附着到 agent 之前都会隐藏（Home 在居中输入框下方绘制自己的工作目录、模型与 thinking 配置行）；
 附着到 agent 后全部恢复。
 
-当终端至少 96 列宽且框内至少有 12 行可用高度（已扣掉 masthead、边框与标签栏）时，面板左右分栏：左侧为分组列表，右侧为 `Board` 进度条、选中项详情与对话预览。窄于 96 列时预览收进列表下方；视口极矮或极窄时去掉外框，优先把行留给列表。
+当终端至少 96 列宽且框内至少有 12 行可用高度（已扣掉 masthead、边框与标签栏）时，面板左右分栏：左侧为分组列表，右侧为 `Board` 进度条、选中项详情与对话预览。窄于 96 列时预览收进列表下方，分隔线上带 agent 标题与模型，并占用列表用不完的行；视口极矮或极窄时去掉外框，优先把行留给列表。
 
 ## 键位
 

@@ -17,6 +17,8 @@ point `## [Unreleased]` at the new tag.
 
 ### Changed
 
+- The Agents preview keeps the line breaks of recent messages, marks user messages with a bar on a tinted surface, names the tools in a collapsed run (`↳ 3 tools · read, edit, bash`) and styles assistant Markdown, so the selected agent's last turn can be read without attaching. Title and status share one row and model and workdir share another, which leaves more rows for the conversation.
+
 ### Fixed
 
 - Recover displaced tab transcripts by ID, offer the launch directory when the old workdir is missing, and allow removing orphan tabs without loading them.

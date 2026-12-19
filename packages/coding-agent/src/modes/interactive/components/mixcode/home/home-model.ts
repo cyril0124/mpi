@@ -23,6 +23,8 @@ export const AGENT_CARD_HEIGHT = 4;
 export interface HomeChatMessage {
 	role: "user" | "assistant" | "tool" | "system";
 	text: string;
+	/** Tool name when `role === "tool"` (e.g. `read`, `edit`, `bash`). */
+	toolName?: string;
 }
 
 /** One roster card. Built by the interactive mode from an `AgentTab`. */
@@ -50,7 +52,15 @@ export interface HomeCard {
 }
 
 /** A preview row: a message, or one collapsed group of consecutive tool calls. */
-export type HomePreviewRow = { role: "user" | "assistant"; text: string } | { role: "tools"; count: number };
+export type HomePreviewRow =
+	| { role: "user" | "assistant"; text: string }
+	| { role: "tools"; count: number; names: string[] };
+
+/** Cached rendered conversation tail plus whether older content was clipped. */
+export interface HomePreviewBlock {
+	lines: string[];
+	truncated: boolean;
+}
 
 // ---------------------------------------------------------------------------
 // Agent messages to preview rows
@@ -82,9 +92,9 @@ export function homePreviewOf(message: AgentMessage): HomeChatMessage | undefine
 		case "system":
 			return { role: message.role, text: contentText(message.content) };
 		case "toolResult":
-			return { role: "tool", text: contentText(message.content) };
+			return { role: "tool", text: contentText(message.content), toolName: message.toolName };
 		case "bashExecution":
-			return { role: "tool", text: bashExecutionToText(message) };
+			return { role: "tool", text: bashExecutionToText(message), toolName: "bash" };
 		default:
 			return undefined;
 	}
@@ -108,6 +118,34 @@ export function mapHomeMessages(messages: readonly AgentMessage[]): HomeChatMess
 // ---------------------------------------------------------------------------
 // Text normalization
 // ---------------------------------------------------------------------------
+
+/**
+ * Normalize transcript text for multi-line preview: keep only the newest
+ * {@link HOME_PREVIEW_TEXT_LIMIT} code units, strip terminal sequences,
+ * normalize line endings, trim leading/trailing blank lines, and collapse
+ * runs of consecutive blank lines to a single blank line.
+ */
+export function normalizePreviewLines(text: string | undefined): string[] {
+	const source = text ?? "";
+	const bounded = source.length > HOME_PREVIEW_TEXT_LIMIT ? source.slice(-HOME_PREVIEW_TEXT_LIMIT) : source;
+	const plain = stripTerminalSequences(bounded).replace(/\r\n?/g, "\n").replace(/\t/g, "  ");
+	const raw = plain.split("\n");
+	const lines: string[] = [];
+	let blankPending = false;
+	for (const line of raw) {
+		const trimmed = line.trimEnd();
+		if (trimmed.length === 0) {
+			if (lines.length > 0) blankPending = true;
+			continue;
+		}
+		if (blankPending) {
+			lines.push("");
+			blankPending = false;
+		}
+		lines.push(trimmed);
+	}
+	return lines;
+}
 
 /**
  * Collapse transcript text to one line: terminal sequences stripped, whitespace
@@ -166,22 +204,43 @@ export function previewRows(messages: readonly HomeChatMessage[], maxMessages: n
 	for (let index = messages.length - 1; index >= 0; index--) {
 		const message = messages[index]!;
 		if (message.role !== "user" && message.role !== "assistant" && message.role !== "tool") continue;
+		if (message.role !== "tool" && message.text.trim().length === 0) continue;
 		const previous = rows[rows.length - 1];
 		if (message.role === "tool" && previous?.role === "tools") {
 			previous.count += 1;
+			if (message.toolName) previous.names.push(message.toolName);
 			continue;
 		}
 		if (rows.length >= maxMessages) break;
-		rows.push(message.role === "tool" ? { role: "tools", count: 1 } : { role: message.role, text: message.text });
+		rows.push(
+			message.role === "tool"
+				? { role: "tools", count: 1, names: message.toolName ? [message.toolName] : [] }
+				: { role: message.role, text: message.text },
+		);
 	}
-	return rows.reverse();
+	rows.reverse();
+	for (const row of rows) {
+		if (row.role === "tools" && row.names.length > 1) row.names.reverse();
+	}
+	return rows;
 }
 
-/** `<dots>  <count>`: one dot per collapsed call, clipped to `width`. */
-export function formatToolCallPreview(count: number, width: number): string {
-	const countText = String(count);
-	const dots = "·".repeat(Math.min(count, Math.max(0, width - countText.length - 2)));
-	return truncateToWidth(`${dots}  ${countText}`, width, "");
+/** Compact collapsed tool-call summary (`↳ 3 tools · read, edit, bash`), clipped to `width`. */
+export function formatToolCallPreview(count: number, width: number, names: readonly string[] = []): string {
+	const unique: string[] = [];
+	for (const raw of names) {
+		const clean = singleLinePreview(raw);
+		if (clean && !unique.includes(clean)) unique.push(clean);
+	}
+	let summary: string;
+	if (unique.length === 1) {
+		summary = count === 1 ? `\u21b3 ${unique[0]}` : `\u21b3 ${unique[0]} \u00d7${count}`;
+	} else if (unique.length > 1) {
+		summary = `\u21b3 ${count} tools \u00b7 ${unique.join(", ")}`;
+	} else {
+		summary = count === 1 ? "\u21b3 1 tool" : `\u21b3 ${count} tools`;
+	}
+	return truncateToWidth(summary, width, "…");
 }
 
 /** Newest message matching `predicate`, or undefined. */
@@ -229,8 +288,11 @@ interface PreviewCacheEntry<T> {
 	width: number;
 	/** Second layout input, for values that also depend on a row count. */
 	rows: number | undefined;
+	/** Optional visual variant token (e.g. active Theme instance) to invalidate on theme switch. */
+	variant: unknown;
 	messageCount: number;
 	lastText: string;
+	lastToolName: string | undefined;
 	value: T;
 }
 
@@ -238,27 +300,39 @@ function cachedPreview<T>(
 	cache: Map<string, PreviewCacheEntry<T>>,
 	tabId: string,
 	messages: readonly HomeChatMessage[],
-	key: { width: number; rows?: number },
+	key: { width: number; rows?: number; variant?: unknown },
 	compute: () => T,
 ): T {
-	const lastText = messages[messages.length - 1]?.text ?? "";
+	const last = messages[messages.length - 1];
+	const lastText = last?.text ?? "";
+	const lastToolName = last?.toolName;
 	const cached = cache.get(tabId);
 	if (
 		cached &&
 		cached.width === key.width &&
 		cached.rows === key.rows &&
+		cached.variant === key.variant &&
 		cached.messageCount === messages.length &&
-		cached.lastText === lastText
+		cached.lastText === lastText &&
+		cached.lastToolName === lastToolName
 	) {
 		return cached.value;
 	}
 	const value = compute();
-	cache.set(tabId, { width: key.width, rows: key.rows, messageCount: messages.length, lastText, value });
+	cache.set(tabId, {
+		width: key.width,
+		rows: key.rows,
+		variant: key.variant,
+		messageCount: messages.length,
+		lastText,
+		lastToolName,
+		value,
+	});
 	return value;
 }
 
 const summaryCache = new Map<string, PreviewCacheEntry<string>>();
-const blockCache = new Map<string, PreviewCacheEntry<string[]>>();
+const blockCache = new Map<string, PreviewCacheEntry<HomePreviewBlock>>();
 
 /** Drop a closed tab's cached previews so the maps stay bounded by open tabs. */
 export function clearHomeTabCache(tabId: string): void {
@@ -276,22 +350,33 @@ export function cachedOutputPreview(
 	return cachedPreview(summaryCache, tabId, messages, { width }, compute);
 }
 
-/** One tab's wrapped preview block, recomputed only when its tail or row count moved. */
+/** One tab's wrapped preview block, recomputed only when its tail, row count, or theme moved. */
 export function cachedPreviewBlock(
 	tabId: string,
 	messages: readonly HomeChatMessage[],
 	width: number,
 	rows: number,
-	compute: () => string[],
-): string[] {
-	return cachedPreview(blockCache, tabId, messages, { width, rows }, compute);
+	compute: () => HomePreviewBlock,
+	variant?: unknown,
+): HomePreviewBlock {
+	return cachedPreview(blockCache, tabId, messages, { width, rows, variant }, compute);
 }
 
-/** Hard-wrap one preview message to `width`, keeping its newest `rows` lines. */
+/** Wrap a multi-line preview message to `width`, keeping its newest `rows` lines. */
 export function wrapPreviewTail(text: string, width: number, rows: number): string[] {
 	// `slice(-0)` is `slice(0)`, so a zero-row request would return every line.
-	if (rows <= 0) return [];
-	return wrapTextWithAnsi(singleLinePreview(text), width).slice(-rows);
+	if (rows <= 0 || width <= 0) return [];
+	const normalized = normalizePreviewLines(text);
+	if (normalized.length === 0) return [];
+	const wrapped: string[] = [];
+	for (const line of normalized) {
+		if (line.length === 0) {
+			wrapped.push("");
+		} else {
+			wrapped.push(...wrapTextWithAnsi(line, width));
+		}
+	}
+	return wrapped.slice(-rows);
 }
 
 // ---------------------------------------------------------------------------

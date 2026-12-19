@@ -279,7 +279,9 @@ describe("Agents overview styling and grouped navigation", () => {
 		expect(wide).toContain("Board ");
 		expect(wide).toContain("5 total");
 		expect(wide).toContain("Usage ");
-		expect(wide).toContain("Model: deepseek-v4");
+		expect(wide).toContain("deepseek-v4 · /tmp/repo");
+		expect(wide).toContain("─ Recent ");
+		expect(wide).toContain("▎ Check parser edge cases");
 		expect(wide).toContain("Scanning lexer invariants");
 		expect(wide).toContain("→/Enter: attach");
 		expect(wide).not.toContain("Enter: send");
@@ -462,8 +464,8 @@ describe("Agents overview styling and grouped navigation", () => {
 		const researchRow = lines.findIndex((line) => line.includes("Research Note"));
 		const researchX = lines[researchRow]!.indexOf("Research Note");
 		const groupHeaderRow = lines.findIndex((line) => line.includes("Working (1)"));
-		const previewRow = lines.findIndex((line) => line.includes("Model: deepseek-v4"));
-		const previewX = lines[previewRow]!.indexOf("Model: deepseek-v4");
+		const previewRow = lines.findIndex((line) => line.includes("deepseek-v4 · /tmp/repo"));
+		const previewX = lines[previewRow]!.indexOf("deepseek-v4 · /tmp/repo");
 
 		// Hovering a roster row paints underline without changing selection, and moving within the same row stays handled.
 		expect(rawBeforeHover[auditRow]).not.toContain("\x1b[4m");
@@ -596,5 +598,86 @@ describe("Agents overview styling and grouped navigation", () => {
 		expect(controller.handleWheel(1)).toBe(false);
 		expect(controller.handleAttachIndex(1)).toBe(false);
 		expect(renders).toBeGreaterThan(0);
+	});
+
+	it("renders styled message previews with calm user surfaces, semantic tool summaries, rail code blocks, and recency hierarchy", () => {
+		const view = new HomeView({
+			getModel: () => ({
+				version: "1.10.0",
+				workdir: "/tmp/repo",
+				workingCount: 1,
+				waitingCount: 0,
+				agents: [
+					{
+						card: {
+							id: "styled-1",
+							title: "Preview Worker",
+							status: "running",
+							unread: false,
+							model: "deepseek-v4",
+							workdir: "/tmp/repo",
+							tokens: 21_000,
+							contextWindow: 200_000,
+						},
+						messages: [
+							{ role: "user", text: "Old turn prompt" },
+							{ role: "assistant", text: "Old turn answer" },
+							{ role: "user", text: "Fix the hover bug\nin `home-view.ts`" },
+							{ role: "tool", text: "read home-view.ts", toolName: "read" },
+							{ role: "assistant", text: "   " },
+							{ role: "tool", text: "edit home-view.ts", toolName: "edit" },
+							{ role: "tool", text: "vitest home-view.test.ts", toolName: "bash" },
+							{
+								role: "assistant",
+								text: "## Summary\n\n- Updated `hitRegion` bounds for [PR #42](https://example.com/pr/42)\n- Added **unit** tests\n\n```ts\nconst ok = true;\n```",
+							},
+						],
+					},
+				],
+				selectedIndex: 0,
+				nonIdleOnly: false,
+				overlayOpen: false,
+			}),
+			getHeight: () => 26,
+			onAction: () => {},
+		});
+
+		const wideRaw = view.render(120);
+		expect(wideRaw.length).toBe(26);
+		for (const line of wideRaw) {
+			expect(visibleWidth(line)).toBe(120);
+		}
+		const widePlain = wideRaw.map((line) => stripTerminalSequences(line)).join("\n");
+		// Title and status share one row; model and workdir share one compact row.
+		expect(widePlain).toMatch(/Preview Worker\s+● Working/);
+		expect(widePlain).toContain("deepseek-v4 · /tmp/repo");
+		expect(widePlain).toContain("─ Recent ");
+		// User lines carry the crisp left bar without `user:` hanging indent.
+		expect(widePlain).toContain("▎ Fix the hover bug");
+		expect(widePlain).toContain("▎ in `home-view.ts`");
+		expect(widePlain).not.toContain("user:");
+		expect(widePlain).not.toContain("assistant:");
+		// Consecutive tools collapse across an empty assistant message into a semantic summary.
+		expect(widePlain).toContain("↳ 3 tools · read, edit, bash");
+		// Assistant markdown preserves line breaks, formats links/bullets, and renders code blocks on a rail without backticks.
+		expect(widePlain).toContain("Summary");
+		expect(widePlain).not.toContain("## Summary");
+		expect(widePlain).toContain("• Updated hitRegion bounds for PR #42");
+		expect(widePlain).not.toContain("https://example.com/pr/42");
+		expect(widePlain).toContain("• Added unit tests");
+		expect(widePlain).toContain("│ const ok = true;");
+		expect(widePlain).not.toContain("```");
+
+		// Stacked layout reclaims spare rows, shows a titled rule, and matches split styling.
+		const stackedRaw = view.render(60);
+		expect(stackedRaw.length).toBe(26);
+		for (const line of stackedRaw) {
+			expect(visibleWidth(line)).toBe(60);
+		}
+		const stackedPlain = stackedRaw.map((line) => stripTerminalSequences(line)).join("\n");
+		expect(stackedPlain).toContain("─ Preview Worker ");
+		expect(stackedPlain).toContain("▎ Fix the hover bug");
+		expect(stackedPlain).toContain("↳ 3 tools · read, edit, bash");
+		expect(stackedPlain).not.toContain("...");
 	});
 });

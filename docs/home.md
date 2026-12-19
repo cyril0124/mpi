@@ -60,26 +60,32 @@ Agents keeps the same top-left badge position with `[ ← Home ]` and ` AGENTS (
 rounded `Agents` frame filling the viewport (with no bottom composer). The top border carries a
 live activity pill (or the compact workdir when quiet), the left pane groups compact single-line
 rows across five live states (`Needs you`, `Working`, `Completed`, `Failed`, `Idle`), and the right
-pane shows the global `Board` segmented meter, the selected agent's status, context `Usage` meter,
-`Model`/`Workdir` metadata, and live conversation tail:
+pane shows the global `Board` segmented meter, the selected agent's title and status on one row,
+the context `Usage` meter, a `model · workdir` line, and the conversation tail under a `Recent` rule:
 
 ```text
    [ ← Home ]  AGENTS (3)                                          MixCode v1.8.0
    ╭─ Agents ──────────────────────────────────────────────── 1 working · 1 input ─╮
    │ Agents 3              + New session [ Resume ] │ Board ████████████ 3 total   │
-   │ ────────────────────────────────────────────── │                              │
-   │ ! Needs you (1)                                │ Worker-01                    │
-   │   ! Deploy check                       [input] │ ● Working · 1m 05s           │
-   │ ● Working (1)                                  │ Usage ██░░░░░░░░░░ 21k/200k  │
-   │ ▸ ● Worker-01                      ⠹ [running] │                              │
-   │ ✓ Completed (1)                                │ Model: faux-1                │
-   │   ✓ Research                            [done] │ Workdir: ~/project           │
-   │                                                │ ──────────────────────────── │
-   │                                                │ assistant: Running tests...  │
+   │ ────────────────────────────────────────────── │ ──────────────────────────── │
+   │ ! Needs you (1)                                │ Worker-01 ● Working · 1m 05s │
+   │   ! Deploy check                       [input] │ Usage ██░░░░░░░░░░ 21k/200k  │
+   │ ● Working (1)                                  │ faux-1 · ~/project           │
+   │ ▸ ● Worker-01                      ⠹ [running] │ ─ Recent ─────────────────── │
+   │ ✓ Completed (1)                                │ ▎ Run the tests              │
+   │   ✓ Research                            [done] │ ↳ bash ×2                    │
+   │                                                │ Running tests...             │
+   │                                                │                              │
    │ ───────────────────────────────────────────────────────────────────────────── │
    │ ←: Home  ↑/↓: select  →/Enter: attach  Tab: cycle tabs  Ctrl+F: non-idle      │
    ╰───────────────────────────────────────────────────────────────────────────────╯
 ```
+
+The preview keeps the line breaks of the newest messages. A user message sits on a tinted surface
+behind a `▎` bar, consecutive tool calls fold into one line (`↳ read`, `↳ bash ×2`,
+`↳ 3 tools · read, edit, bash`), and assistant text gets light Markdown styling: headings, bullets,
+quotes, inline code, links shown by their label, and fenced code on a `│` rail. Messages before the
+latest user turn are dimmed. When older content does not fit, the `Recent` rule ends in `↑ earlier`.
 
 Each agent occupies one compact row under its state group header (`▸ <glyph> <title>` with its
 status chip aligned right). The selected row carries the selection background, and `↑`/`↓` or the
@@ -110,7 +116,8 @@ thinking bar beneath the centered composer). Everything comes back when an agent
 When the terminal is at least 96 columns wide and the framed interior has at least 12 rows (with
 the masthead, frame borders, and tab bar already taken out of the height), the board splits: the
 grouped roster on the left, the `Board` meter, metadata, and conversation preview on the right.
-Below 96 columns the preview collapses beneath the roster inside the frame, and very short or
+Below 96 columns the preview collapses beneath the roster inside the frame, under a rule that
+carries the agent's title and model, and takes the rows the roster leaves free; very short or
 narrow viewports drop the outer frame and give rows back to the roster.
 
 ## Keys

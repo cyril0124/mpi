@@ -13,6 +13,7 @@ import {
 	type TuiMouseEventResult,
 	truncateToWidth,
 	visibleWidth,
+	wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import {
 	HOME_BOARD_GROUPS,
@@ -21,7 +22,7 @@ import {
 	visibleRosterIndices,
 } from "../../../../../core/mixcode/home/home-state.ts";
 import { isWorkingStatus } from "../../../../../core/mixcode/multi-tab/types.ts";
-import { theme } from "../../../theme/theme.ts";
+import { getGlobalTheme, theme } from "../../../theme/theme.ts";
 import { PointerHover } from "../hover/pointer-hover.ts";
 import { keyGlyphText } from "../key-hints.ts";
 import { compactWorkdir, padLine, windowStart } from "../layout-text.ts";
@@ -37,8 +38,10 @@ import {
 	HOME_BOARD_GROUP_META,
 	type HomeCard,
 	type HomeChatMessage,
+	type HomePreviewBlock,
 	joinColumns,
 	lineEnds,
+	normalizePreviewLines,
 	previewRows,
 	renderSegmentedMeter,
 	type SegmentedMeterSegment,
@@ -793,7 +796,16 @@ function renderStackedTable(
 	const showBoardMeter = view.agents.length > 0 && (bodyRows === undefined || bodyRows >= 6);
 	const meterRows = showBoardMeter ? 2 : 0;
 	const remainingForListAndPanel = bodyRows === undefined ? undefined : Math.max(0, bodyRows - meterRows);
-	const panelRows = previewSlotRows(remainingForListAndPanel);
+	const rosterNeeded = buildBoardRows(view, visible).length;
+	const reservedPanel = previewSlotRows(remainingForListAndPanel);
+	const naturalFree =
+		remainingForListAndPanel === undefined
+			? DEFAULT_PREVIEW_ROWS
+			: Math.max(0, remainingForListAndPanel - rosterNeeded);
+	const panelRows =
+		remainingForListAndPanel === undefined
+			? DEFAULT_PREVIEW_ROWS
+			: Math.max(reservedPanel, naturalFree >= MIN_PREVIEW_ROWS ? naturalFree : 0);
 	const rosterRows =
 		remainingForListAndPanel === undefined ? undefined : Math.max(0, remainingForListAndPanel - panelRows);
 	const roster = renderGroupedRoster(view, width, rosterRows, visible, selectedIndex, now, {
@@ -808,7 +820,13 @@ function renderStackedTable(
 	lines.push(...roster);
 	if (panelRows > 0) {
 		const availablePanel = contentBudget === undefined ? panelRows : Math.max(0, contentBudget - lines.length);
-		lines.push(...renderStackedPreviewPanel(selected, width, availablePanel, now));
+		// Give the stacked preview one breathing row below the roster when vertical space allows.
+		if (roster.length > 0 && availablePanel > MIN_PREVIEW_ROWS) {
+			lines.push("");
+			lines.push(...renderStackedPreviewPanel(selected, width, availablePanel - 1, now));
+		} else {
+			lines.push(...renderStackedPreviewPanel(selected, width, availablePanel, now));
+		}
 	}
 	return lines;
 }
@@ -1007,10 +1025,8 @@ function renderPeekPane(
 	const header: string[] = [];
 	if (view.agents.length > 0) {
 		header.push(renderBoardMeter(view, width));
-		header.push("");
+		header.push(theme.fg("borderMuted", "\u2500".repeat(width)));
 	}
-
-	header.push(theme.bold(truncateToWidth(singleLinePreview(card.title), width, "\u2026")));
 
 	const detail =
 		card.status === "loading" && !card.waiting
@@ -1021,39 +1037,43 @@ function renderPeekPane(
 	const statusLine = detail
 		? `${paint(`${meta.glyph} ${meta.label}`)} ${theme.fg("dim", `\u00b7 ${detail}`)}`
 		: paint(`${meta.glyph} ${meta.label}`);
-	header.push(truncateToWidth(statusLine, width, "\u2026"));
+	const titleLine = lineEnds(
+		theme.bold(singleLinePreview(card.title)),
+		truncateToWidth(statusLine, Math.max(0, width - 6), "\u2026"),
+		width,
+	);
+	header.push(titleLine);
 
 	if (card.contextWindow > 0) {
 		header.push(renderUsageMeter(card, group, width));
 	}
 
-	const kvLines: string[] = [];
-	if (card.model) {
-		kvLines.push(detailKv("Model", singleLinePreview(card.model), width));
-	}
-	if (card.workdir) {
-		const valueBudget = Math.max(8, width - visibleWidth("Workdir: "));
-		kvLines.push(detailKv("Workdir", compactWorkdir(singleLinePreview(card.workdir), valueBudget), width));
-	}
-	if (kvLines.length > 0) {
-		header.push("", ...kvLines);
+	const metaLine = renderMetaLine(card, width);
+	if (metaLine) {
+		header.push(metaLine);
 	}
 
-	if (header.length + 1 < maxRows) {
-		header.push(theme.fg("borderMuted", "\u2500".repeat(width)));
-	}
-
-	const available = Math.max(0, maxRows - header.length);
+	const hasSectionRule = header.length + 1 < maxRows;
+	const available = Math.max(0, maxRows - header.length - (hasSectionRule ? 1 : 0));
+	const themeRef = getGlobalTheme();
 	const tail =
 		available > 0
-			? cachedPreviewBlock(card.id, agent.messages, width, available, () =>
-					conversationTail(agent, width, available),
+			? cachedPreviewBlock(
+					card.id,
+					agent.messages,
+					width,
+					available,
+					() => conversationTail(agent, width, available),
+					themeRef,
 				)
-			: [];
-	return [...header, ...tail].slice(0, maxRows);
+			: { lines: [], truncated: false };
+	if (hasSectionRule) {
+		header.push(renderSectionRule("Recent", width, tail.truncated ? "\u2191 earlier" : undefined));
+	}
+	return [...header, ...tail.lines].slice(0, maxRows);
 }
 
-/** Stacked preview below the roster: rule, compact metadata line, Usage meter when tall, and newest messages. */
+/** Stacked preview below the roster: titled rule, optional Usage meter, and newest messages. */
 function renderStackedPreviewPanel(agent: HomeAgentEntry, width: number, maxRows: number, now: number): string[] {
 	if (maxRows <= 0) return [];
 	const divider = theme.fg("borderMuted", "\u2500".repeat(width));
@@ -1061,73 +1081,345 @@ function renderStackedPreviewPanel(agent: HomeAgentEntry, width: number, maxRows
 
 	const card = agent.card;
 	const group = homeBoardGroup(card);
-	const lines: string[] = [divider];
-	const summaryRight = card.model
-		? theme.fg(
-				"dim",
-				`${singleLinePreview(card.model)} \u00b7 ${formatContextUsage(card.tokens, card.contextWindow)}`,
-			)
-		: theme.fg("dim", formatContextUsage(card.tokens, card.contextWindow));
-	lines.push(lineEnds(theme.bold(singleLinePreview(card.title)), summaryRight, width));
+	const showUsage = maxRows >= 4 && card.contextWindow > 0;
+	const msgRows = Math.max(0, maxRows - (showUsage ? 2 : 1));
+	const hasMessages = msgRows > 0 && previewRows(agent.messages, 1).length > 0;
+	const tail =
+		hasMessages && msgRows >= 3
+			? cachedPreviewBlock(
+					card.id,
+					agent.messages,
+					width,
+					msgRows,
+					() => conversationTail(agent, width, msgRows),
+					getGlobalTheme(),
+				)
+			: undefined;
 
-	if (maxRows >= 5 && card.contextWindow > 0) {
+	const baseRightMeta = showUsage
+		? card.model
+			? singleLinePreview(card.model)
+			: undefined
+		: card.model
+			? `${singleLinePreview(card.model)} \u00b7 ${formatContextUsage(card.tokens, card.contextWindow)}`
+			: formatContextUsage(card.tokens, card.contextWindow);
+	const rightMeta = tail?.truncated
+		? baseRightMeta
+			? `${baseRightMeta} \u00b7 \u2191 earlier`
+			: "\u2191 earlier"
+		: baseRightMeta;
+
+	const lines: string[] = [renderSectionRule(singleLinePreview(card.title), width, rightMeta, { boldLabel: true })];
+
+	if (showUsage) {
 		lines.push(renderUsageMeter(card, group, width));
 	}
 
-	const msgRows = Math.max(0, maxRows - lines.length);
 	if (msgRows === 0) return lines.slice(0, maxRows);
 
-	const innerWidth = Math.max(0, width - 2);
-	const rows = previewRows(agent.messages, msgRows);
-	if (rows.length === 0) {
+	if (!hasMessages) {
 		const recency = isWorkingStatus(card.status)
 			? `running ${formatElapsed(card.workingStartedAt, now)}`
 			: formatRelativeAge(card.lastWorkedAt, now);
-		lines.push(theme.fg("dim", recency ? `  No messages yet (${recency})` : "  No messages yet"));
+		lines.push(theme.fg("dim", recency ? `No messages yet (${recency})` : "No messages yet"));
 		return lines.slice(0, maxRows);
 	}
-	for (const row of rows) {
-		const prefix = ` ${theme.fg("dim", `${row.role}:`)} `;
-		const textBudget = Math.max(1, innerWidth - visibleWidth(prefix));
-		const text =
-			row.role === "tools"
-				? formatToolCallPreview(row.count, textBudget)
-				: truncateToWidth(singleLinePreview(row.text), textBudget, "...");
-		lines.push(`${prefix}${row.role === "tools" ? theme.fg("dim", text) : text}`);
+
+	if (tail) {
+		lines.push(...tail.lines);
+		return lines.slice(0, maxRows);
+	}
+
+	for (const row of previewRows(agent.messages, msgRows)) {
+		if (row.role === "user") {
+			const text = truncateToWidth(singleLinePreview(row.text), Math.max(1, width - 2), "\u2026");
+			lines.push(renderUserPreviewLine(text, width, true));
+		} else if (row.role === "tools") {
+			lines.push(theme.fg("dim", formatToolCallPreview(row.count, width, row.names)));
+		} else {
+			lines.push(truncateToWidth(styleInlineMarkdown(singleLinePreview(row.text), true), width, "\u2026"));
+		}
 	}
 	return lines.slice(0, maxRows);
 }
 
-/** Newest messages wrapped to `width`, clipped to `available` rows. */
-function conversationTail(agent: HomeAgentEntry, width: number, available: number): string[] {
-	const rows = previewRows(agent.messages, available + 1);
+/** Newest messages wrapped to `width`, clipped to `available` rows with truncation metadata. */
+function conversationTail(agent: HomeAgentEntry, width: number, available: number): HomePreviewBlock {
+	if (available <= 0) return { lines: [], truncated: false };
+	const rows = previewRows(agent.messages, available + 2);
+	if (rows.length === 0) return { lines: [theme.fg("dim", "No messages yet")], truncated: false };
+
+	let lastUserIndex = -1;
+	for (let index = rows.length - 1; index >= 0; index--) {
+		if (rows[index]!.role === "user") {
+			lastUserIndex = index;
+			break;
+		}
+	}
+	const latestTurnStart = Math.max(0, lastUserIndex);
+
 	const content: string[] = [];
-	for (let index = rows.length - 1; index >= 0 && content.length <= available; index--) {
+	const userTextWidth = Math.max(1, width - 2);
+	let truncated = rows.length > available + 1;
+
+	for (let index = rows.length - 1; index >= 0; index--) {
+		if (content.length > available) {
+			truncated = true;
+			break;
+		}
 		const row = rows[index]!;
-		if (content.length > 0) content.push("");
-		const paint = (text: string) => (row.role === "user" ? theme.fg("accent", text) : theme.fg("dim", text));
-		const prefix = `${paint(`${row.role}:`)} `;
-		const indent = visibleWidth(prefix);
-		const body =
-			row.role === "tools"
-				? [theme.fg("dim", formatToolCallPreview(row.count, Math.max(0, width - indent)))]
-				: wrapPreviewTail(row.text, Math.max(1, width - indent), available + 1);
-		for (let line = body.length - 1; line >= 0 && content.length <= available; line--) {
-			content.push(`${line === 0 ? prefix : " ".repeat(indent)}${body[line]}`);
+		const nextRow = rows[index + 1];
+		const isLatest = index >= latestTurnStart;
+		if (
+			content.length > 0 &&
+			nextRow &&
+			(nextRow.role === "user" || (row.role === "assistant" && nextRow.role === "assistant"))
+		) {
+			content.push("");
+		}
+		let body: string[];
+		if (row.role === "user") {
+			const wrapped = wrapPreviewTail(row.text, userTextWidth, available + 1);
+			if (wrapped.length > available) truncated = true;
+			body = wrapped.map((line) => renderUserPreviewLine(line, width, isLatest));
+		} else if (row.role === "tools") {
+			body = [theme.fg("dim", formatToolCallPreview(row.count, width, row.names))];
+		} else {
+			const formatted = formatAssistantPreviewLines(row.text, width, available + 1, isLatest);
+			if (formatted.truncated) truncated = true;
+			body = formatted.lines;
+		}
+		for (let line = body.length - 1; line >= 0; line--) {
+			if (content.length > available) {
+				truncated = true;
+				break;
+			}
+			content.push(body[line]!);
 		}
 	}
 	content.reverse();
-	if (content.length === 0) content.push(theme.fg("dim", "No messages yet"));
-	if (content.length > available && available > 1) {
-		return [theme.fg("dim", "\u2191 earlier messages"), ...content.slice(-(available - 1))];
+	if (content.length > available) truncated = true;
+	const sliced = content.slice(-available);
+	// Avoid starting the visible preview pane with an orphaned blank turn separator.
+	while (sliced.length > 1 && sliced[0] === "") {
+		sliced.shift();
 	}
-	return available === 0 ? [] : content;
+	return { lines: sliced, truncated };
 }
 
-function detailKv(key: string, value: string, width: number): string {
-	const prefix = theme.fg("dim", `${key}: `);
-	const valueBudget = Math.max(0, width - visibleWidth(`${key}: `));
-	return `${prefix}${truncateToWidth(value, valueBudget, "\u2026")}`;
+/** Single-line `model · workdir` metadata row for the Peek Pane header. */
+function renderMetaLine(card: HomeCard, width: number): string | undefined {
+	if (card.model && card.workdir) {
+		const model = singleLinePreview(card.model);
+		const sep = " \u00b7 ";
+		const workdirBudget = Math.max(8, width - visibleWidth(model) - visibleWidth(sep));
+		const workdir = compactWorkdir(singleLinePreview(card.workdir), workdirBudget);
+		return truncateToWidth(`${theme.fg("muted", model)}${theme.fg("dim", `${sep}${workdir}`)}`, width, "\u2026");
+	}
+	if (card.model) {
+		return theme.fg("muted", truncateToWidth(singleLinePreview(card.model), width, "\u2026"));
+	}
+	if (card.workdir) {
+		return theme.fg("dim", compactWorkdir(singleLinePreview(card.workdir), width));
+	}
+	return undefined;
+}
+
+/** Horizontal section divider (`─ Label ────── right ─`), strictly `width` columns wide. */
+function renderSectionRule(
+	label: string,
+	width: number,
+	rightLabel?: string,
+	options: { boldLabel?: boolean } = {},
+): string {
+	const border = (text: string) => theme.fg("borderMuted", text);
+	if (width <= 4) return border("\u2500".repeat(Math.max(0, width)));
+	const paintLabel = (text: string) => (options.boldLabel ? theme.bold(text) : theme.fg("dim", text));
+	const rightClean = rightLabel ? singleLinePreview(rightLabel) : "";
+	const rightChunk = rightClean ? ` ${theme.fg("dim", rightClean)} ${border("\u2500")}` : "";
+	const rightWidth = rightClean ? visibleWidth(rightClean) + 3 : 0;
+
+	const maxLeftWithRight = width - rightWidth - 4;
+	const useRight = Boolean(rightClean) && maxLeftWithRight >= 4;
+	const labelBudget = Math.max(1, useRight ? maxLeftWithRight : width - 4);
+	const clippedLabel = truncateToWidth(label, labelBudget, "\u2026");
+	const leftChunk = `${border("\u2500")} ${paintLabel(clippedLabel)} `;
+	const leftWidth = visibleWidth(clippedLabel) + 3;
+
+	const used = leftWidth + (useRight ? rightWidth : 0);
+	const fillWidth = Math.max(0, width - used);
+	return `${leftChunk}${border("\u2500".repeat(fillWidth))}${useRight ? rightChunk : ""}`;
+}
+
+/** One line of a user message preview: crisp left bar on a calm neutral surface. */
+function renderUserPreviewLine(text: string, width: number, isLatest: boolean): string {
+	if (width <= 2) {
+		return paintBackground("toolPendingBg", padLine(truncateToWidth(text, width, ""), width));
+	}
+	const bar = theme.fg(isLatest ? "accent" : "borderMuted", "\u258e ");
+	const body = theme.fg(isLatest ? "userMessageText" : "muted", text);
+	return paintBackground("toolPendingBg", padLine(`${bar}${body}`, width));
+}
+
+/** Wrap styled text with hanging indent / repeated left rail on continuation lines. */
+function wrapWithPrefix(firstPrefix: string, contPrefix: string, text: string, width: number): string[] {
+	const prefixWidth = visibleWidth(firstPrefix);
+	if (prefixWidth >= width) {
+		return [truncateToWidth(`${firstPrefix}${text}`, width, "\u2026")];
+	}
+	const bodyWidth = Math.max(1, width - prefixWidth);
+	const wrapped = wrapTextWithAnsi(text, bodyWidth);
+	if (wrapped.length === 0) return [firstPrefix.trimEnd()];
+	return wrapped.map((chunk, index) => `${index === 0 ? firstPrefix : contPrefix}${chunk}`);
+}
+
+/** Lightweight Markdown line styling and wrapping for assistant preview text. */
+function formatAssistantPreviewLines(
+	text: string,
+	width: number,
+	maxRows: number,
+	isLatest: boolean,
+): HomePreviewBlock {
+	if (maxRows <= 0 || width <= 0) return { lines: [], truncated: false };
+	const sourceLines = normalizePreviewLines(text);
+	if (sourceLines.length === 0) return { lines: [], truncated: false };
+	const wrapped: string[] = [];
+	let inCodeFence = false;
+	let codeLang = "";
+	let isFirstCodeLine = false;
+
+	for (const line of sourceLines) {
+		const trimmedStart = line.trimStart();
+		if (trimmedStart.startsWith("```")) {
+			if (!inCodeFence) {
+				inCodeFence = true;
+				codeLang = trimmedStart.slice(3).trim().split(/\s+/)[0] ?? "";
+				isFirstCodeLine = true;
+			} else {
+				inCodeFence = false;
+				codeLang = "";
+				isFirstCodeLine = false;
+			}
+			continue;
+		}
+		if (line.length === 0) {
+			wrapped.push("");
+			continue;
+		}
+		if (inCodeFence) {
+			const rail = theme.fg("mdCodeBlockBorder", "\u2502 ");
+			const codePaint = isLatest ? (s: string) => theme.fg("mdCodeBlock", s) : (s: string) => theme.fg("muted", s);
+			const codeLines = wrapWithPrefix(rail, rail, codePaint(line), width);
+			if (isFirstCodeLine && codeLang && codeLines.length > 0) {
+				const first = codeLines[0]!;
+				const badge = theme.fg("dim", codeLang);
+				if (visibleWidth(first) + 2 + visibleWidth(badge) <= width) {
+					codeLines[0] = lineEnds(first, badge, width);
+				}
+			}
+			isFirstCodeLine = false;
+			wrapped.push(...codeLines);
+			continue;
+		}
+		if (/^([-*_])\1{2,}$/.test(trimmedStart)) {
+			wrapped.push(theme.fg("mdHr", "\u2500".repeat(Math.min(width, 16))));
+			continue;
+		}
+		const heading = /^#{1,6}\s+(.*)$/.exec(line);
+		if (heading) {
+			const styled = isLatest
+				? theme.bold(theme.fg("mdHeading", heading[1]!.trim()))
+				: theme.bold(theme.fg("muted", heading[1]!.trim()));
+			wrapped.push(...wrapTextWithAnsi(styled, width));
+			continue;
+		}
+		const bullet = /^( *)[-*+]\s+(.*)$/.exec(line);
+		if (bullet) {
+			const indent = bullet[1]!;
+			const mark = isLatest ? theme.fg("mdListBullet", "\u2022") : theme.fg("dim", "\u2022");
+			wrapped.push(
+				...wrapWithPrefix(`${indent}${mark} `, `${indent}  `, styleInlineMarkdown(bullet[2]!, isLatest), width),
+			);
+			continue;
+		}
+		const ordered = /^( *)(\d+\.)\s+(.*)$/.exec(line);
+		if (ordered) {
+			const indent = ordered[1]!;
+			const num = ordered[2]!;
+			const mark = isLatest ? theme.fg("mdListBullet", num) : theme.fg("dim", num);
+			wrapped.push(
+				...wrapWithPrefix(
+					`${indent}${mark} `,
+					`${indent}${" ".repeat(num.length + 1)}`,
+					styleInlineMarkdown(ordered[3]!, isLatest),
+					width,
+				),
+			);
+			continue;
+		}
+		const quote = /^>\s?(.*)$/.exec(line);
+		if (quote) {
+			const rail = `${theme.fg("mdQuoteBorder", "\u2502")} `;
+			const quoteText = styleInlineMarkdown(quote[1]!, false);
+			wrapped.push(...wrapWithPrefix(rail, rail, quoteText, width));
+			continue;
+		}
+		wrapped.push(...wrapTextWithAnsi(styleInlineMarkdown(line, isLatest), width));
+	}
+	if (wrapped.length === 0) return { lines: [], truncated: false };
+	return {
+		lines: wrapped.slice(-maxRows).map((line) => (line.length === 0 ? "" : line)),
+		truncated: wrapped.length > maxRows,
+	};
+}
+
+/** Paint inline `` `code` ``, `[label](url)`, `**bold**`, and `*italic*` spans inside one preview line. */
+function styleInlineMarkdown(text: string, isLatest: boolean): string {
+	const paintPlain = (s: string) => (isLatest ? s : theme.fg("muted", s));
+	const paintCode = (s: string) => (isLatest ? theme.fg("mdCode", s) : theme.fg("muted", s));
+	const paintLink = (s: string) => (isLatest ? theme.fg("mdLink", s) : theme.fg("muted", s));
+	const paintBold = (s: string) => (isLatest ? theme.bold(s) : theme.fg("muted", theme.bold(s)));
+	const paintItalic = (s: string) => (isLatest ? theme.italic(s) : theme.fg("muted", theme.italic(s)));
+
+	if (!/[`*[]/.test(text)) return paintPlain(text);
+	const codeParts = text.split(/(`[^`\n]+`)/g);
+	let result = "";
+	for (const part of codeParts) {
+		if (!part) continue;
+		if (part.length >= 2 && part.startsWith("`") && part.endsWith("`")) {
+			result += paintCode(part.slice(1, -1));
+			continue;
+		}
+		result += styleNonCodeSpans(part, paintPlain, paintLink, paintBold, paintItalic);
+	}
+	return result;
+}
+
+/** Style markdown links, bold, and italic spans while painting untouched text via `paintPlain`. */
+function styleNonCodeSpans(
+	text: string,
+	paintPlain: (s: string) => string,
+	paintLink: (s: string) => string,
+	paintBold: (s: string) => string,
+	paintItalic: (s: string) => string,
+): string {
+	const tokenPattern = /\[([^\]\n]+)\]\([^)\s]+\)|\*\*([^*\n]+)\*\*|(?<!\*)\*([^*\s\n](?:[^*\n]*[^*\s\n])?)\*(?!\*)/g;
+	let out = "";
+	let lastIndex = 0;
+	for (const match of text.matchAll(tokenPattern)) {
+		const index = match.index ?? 0;
+		if (index > lastIndex) out += paintPlain(text.slice(lastIndex, index));
+		if (match[1] !== undefined) {
+			out += paintLink(match[1]);
+		} else if (match[2] !== undefined) {
+			out += paintBold(match[2]);
+		} else if (match[3] !== undefined) {
+			out += paintItalic(match[3]);
+		}
+		lastIndex = index + match[0].length;
+	}
+	if (lastIndex < text.length) out += paintPlain(text.slice(lastIndex));
+	return out;
 }
 
 // ---------------------------------------------------------------------------
