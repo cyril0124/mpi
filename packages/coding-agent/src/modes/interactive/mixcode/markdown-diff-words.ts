@@ -12,6 +12,18 @@ interface LineSegment {
 	changed: boolean;
 }
 
+interface WordDiffPart {
+	readonly value: string;
+	readonly added?: boolean;
+	readonly removed?: boolean;
+}
+
+interface BunDiffHost {
+	diff?: {
+		words?: (oldText: string, newText: string) => readonly WordDiffPart[];
+	};
+}
+
 /** The fence languages highlight.js treats as a diff. */
 const DIFF_LANGUAGES = new Set(["diff", "patch"]);
 
@@ -62,8 +74,7 @@ export function highlightDiffWords(
 			continue;
 		}
 
-		const removed = wordDiffLines(lines.slice(removedStart, addedStart), lines.slice(addedStart, index), "removed");
-		const added = wordDiffLines(lines.slice(removedStart, addedStart), lines.slice(addedStart, index), "added");
+		const { removed, added } = wordDiffRuns(lines.slice(removedStart, addedStart), lines.slice(addedStart, index));
 		for (const [offset, segments] of removed.entries()) {
 			const rendered = renderSegments(segments, wordMarker(theme, "toolErrorBg"));
 			if (rendered !== undefined) result[removedStart + offset] = theme.fg("toolDiffRemoved", `-${rendered}`);
@@ -95,23 +106,45 @@ function isChangeLine(lines: string[], index: number, sign: "-" | "+"): boolean 
 	return !(line.startsWith("+++ ") && index > 0 && lines[index - 1].startsWith("--- "));
 }
 
-/** One side of the word diff between two runs, split back into the lines of that side. */
-function wordDiffLines(removedLines: string[], addedLines: string[], side: "removed" | "added"): LineSegment[][] {
-	const removedText = removedLines.map((line) => line.slice(1)).join("\n");
-	const addedText = addedLines.map((line) => line.slice(1)).join("\n");
-	if (removedText.length + addedText.length > MAX_RUN_CHARACTERS) return [];
-
-	const lines: LineSegment[][] = [[]];
-	for (const part of Diff.diffWordsWithSpace(removedText, addedText)) {
-		if (side === "removed" ? part.added : part.removed) continue;
-		const [first, ...rest] = part.value.split("\n");
-		const changed = part.added || part.removed;
-		if (first) lines[lines.length - 1].push({ text: first, changed });
-		for (const text of rest) {
-			lines.push(text ? [{ text, changed }] : []);
+/** Prefer Bun's native word diff when present; fall back to jsdiff on Node or older Bun. */
+function diffWords(oldText: string, newText: string): readonly WordDiffPart[] {
+	const bun = (globalThis as { Bun?: unknown }).Bun;
+	if (typeof bun === "object" && bun !== null && "diff" in bun) {
+		const diff = (bun as BunDiffHost).diff;
+		if (typeof diff === "object" && diff !== null && typeof diff.words === "function") {
+			return diff.words(oldText, newText);
 		}
 	}
-	return lines;
+	return Diff.diffWordsWithSpace(oldText, newText);
+}
+
+function pushPartLines(lines: LineSegment[][], value: string, changed: boolean): void {
+	const [first, ...rest] = value.split("\n");
+	if (first) lines[lines.length - 1].push({ text: first, changed });
+	for (const text of rest) {
+		lines.push(text ? [{ text, changed }] : []);
+	}
+}
+
+/** Both sides of the word diff between two runs, split back into each side's lines. */
+function wordDiffRuns(
+	removedLines: string[],
+	addedLines: string[],
+): { removed: LineSegment[][]; added: LineSegment[][] } {
+	const removedText = removedLines.map((line) => line.slice(1)).join("\n");
+	const addedText = addedLines.map((line) => line.slice(1)).join("\n");
+	if (removedText.length + addedText.length > MAX_RUN_CHARACTERS) {
+		return { removed: [], added: [] };
+	}
+
+	const removed: LineSegment[][] = [[]];
+	const added: LineSegment[][] = [[]];
+	for (const part of diffWords(removedText, addedText)) {
+		const changed = Boolean(part.added || part.removed);
+		if (!part.added) pushPartLines(removed, part.value, changed);
+		if (!part.removed) pushPartLines(added, part.value, changed);
+	}
+	return { removed, added };
 }
 
 /** The line with its changed words marked, or undefined when it has none worth marking. */

@@ -158,11 +158,25 @@ BUILD_TMPDIR=$(mktemp -d)
 trap 'rm -rf "${BUILD_TMPDIR:-}" "${STAGE_DIR:-}"' EXIT
 
 info "Compiling standalone binary..."
-# Mirrors scripts/build-binaries.sh: the workers must be explicit entrypoints to
-# be embedded, and bunfig autoload is disabled so preloads cannot crash the
-# standalone binary (see #7684).
+# Mirrors scripts/build-binaries.sh: embed workers explicitly, disable cwd
+# bunfig/.env autoload (#7684, #10473), and enable package.json autoload so
+# extension dependencies resolve via main/exports (#12012).
+# Precompile ESM bytecode (--format=esm keeps import.meta valid) for faster
+# startup, and strip the embedded Bun CLI when --trim is supported.
+COMPILE_FLAGS=(
+  --compile
+  --bytecode
+  --format=esm
+  --no-compile-autoload-bunfig
+  --no-compile-autoload-dotenv
+  --compile-autoload-package-json
+  --target="$BUN_TARGET"
+)
+if bun build --help 2>&1 | grep -q -- '--trim'; then
+  COMPILE_FLAGS+=(--trim)
+fi
 cd "$REPO_DIR/packages/coding-agent"
-bun build --compile --no-compile-autoload-bunfig --target="$BUN_TARGET" \
+bun build "${COMPILE_FLAGS[@]}" \
   ./dist/bun/cli.js ./src/utils/image-resize-worker.ts ./src/extensions/codemode/worker.ts \
   --outfile "$BUILD_TMPDIR/$INSTALL_NAME" || error "Compilation failed"
 
