@@ -133,6 +133,24 @@ describe("tab bar layout", () => {
 		expect(row).not.toContain(theme.fg("success", "✓"));
 	});
 
+	it("uses muted tab colors in the terminal's color mode", () => {
+		const colored = model(1, 0);
+		colored.tabs = [{ ...colored.tabs[0]!, color: "red" }];
+		const bar = new TabBar(
+			() => colored,
+			() => {},
+		);
+
+		const row = bar.render(80)[0]!;
+		if (theme.getColorMode() === "truecolor") {
+			expect(row).toContain("\x1b[48;2;127;63;69m");
+			expect(row).toContain("\x1b[38;2;245;246;248m");
+		} else {
+			expect(row).toContain("\x1b[48;5;95m");
+			expect(row).toContain("\x1b[38;5;255m");
+		}
+	});
+
 	it("emphasizes a completed chip whatever its recency", () => {
 		const bar = new TabBar(
 			() => ({

@@ -9,7 +9,11 @@
  * overflow counts.
  */
 import {
+	backgroundAnsi,
 	type Component,
+	foregroundAnsi,
+	rgbColor,
+	type TerminalColorMode,
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
 	truncateToWidth,
@@ -100,19 +104,25 @@ const HOME_COMPACT_LABEL = " H ";
 /** MRU ranks the bar paints as recently focused. */
 const RECENT_CHIP_RANKS = 2;
 
-/** ANSI 16-color background/foreground pairs. */
-const TAB_COLOR_SGR: Record<TabColorName, { bg: number; fg: number }> = {
-	red: { bg: 41, fg: 97 },
-	green: { bg: 42, fg: 30 },
-	yellow: { bg: 43, fg: 30 },
-	blue: { bg: 44, fg: 97 },
-	magenta: { bg: 45, fg: 97 },
-	cyan: { bg: 46, fg: 30 },
-	white: { bg: 47, fg: 30 },
-	gray: { bg: 100, fg: 97 },
+/** Muted RGB background/foreground pairs that keep chip text readable. */
+const TAB_COLOR_SGR: Record<
+	TabColorName,
+	{ bg: readonly [number, number, number]; fg: readonly [number, number, number] }
+> = {
+	red: { bg: [127, 63, 69], fg: [245, 246, 248] },
+	green: { bg: [62, 107, 82], fg: [245, 246, 248] },
+	yellow: { bg: [138, 113, 56], fg: [35, 30, 20] },
+	blue: { bg: [54, 95, 131], fg: [245, 246, 248] },
+	magenta: { bg: [116, 69, 111], fg: [245, 246, 248] },
+	cyan: { bg: [55, 109, 115], fg: [245, 246, 248] },
+	white: { bg: [79, 86, 97], fg: [245, 246, 248] },
+	gray: { bg: [96, 104, 115], fg: [245, 246, 248] },
 };
 
-const tabColorPaints = new Map<TabColorName, (text: string) => string>();
+const tabColorPaints: Record<TerminalColorMode, Map<TabColorName, (text: string) => string>> = {
+	truecolor: new Map(),
+	"256color": new Map(),
+};
 
 /** Text before the first printable cell of a painter's output (its open SGR sequence). */
 function paintOpenSeq(paint: (text: string) => string): string {
@@ -134,12 +144,14 @@ function chipPaint(base: (text: string) => string): (text: string) => string {
 
 /** Chip painter for a tab color: the color's contrast pair, reset-safe. */
 export function tabColorPaint(color: TabColorName): (text: string) => string {
-	const cached = tabColorPaints.get(color);
+	const mode = theme.getColorMode();
+	const paints = tabColorPaints[mode];
+	const cached = paints.get(color);
 	if (cached) return cached;
 	const { bg, fg } = TAB_COLOR_SGR[color];
-	const start = `\x1b[${bg}m\x1b[${fg}m`;
+	const start = backgroundAnsi(rgbColor(...bg), mode) + foregroundAnsi(rgbColor(...fg), mode);
 	const paint = chipPaint((text: string) => `${start}${text}\x1b[39m\x1b[49m`);
-	tabColorPaints.set(color, paint);
+	paints.set(color, paint);
 	return paint;
 }
 
