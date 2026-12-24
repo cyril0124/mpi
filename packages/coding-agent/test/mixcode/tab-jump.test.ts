@@ -1,5 +1,6 @@
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it } from "vitest";
+import { tabColorPaint } from "../../src/modes/interactive/components/mixcode/multi-tab/tab-bar.ts";
 import {
 	TabJumpComponent,
 	type TabJumpEntry,
@@ -47,5 +48,34 @@ describe("TabJumpComponent", () => {
 
 		jump.handleInput("\r");
 		expect(activated).toEqual(["tab-1"]);
+	});
+	it("renders the /color assignment on the tab title without overriding its contrast with status foreground", () => {
+		const jump = new TabJumpComponent(
+			[
+				{ id: "tab-1", title: "colored", status: "error", unread: false, color: "cyan" },
+				{ id: "tab-2", title: "plain", status: "idle", unread: false },
+			],
+			"tab-1",
+			5,
+			() => {},
+			() => {},
+		);
+		const rendered = jump.render(80);
+		const coloredRow = rendered.find((line) => stripTerminalSequences(line).includes("colored"));
+		const plainRow = rendered.find((line) => stripTerminalSequences(line).includes("plain"));
+		const cyanPaint = tabColorPaint("cyan")("colored");
+		const openIndex = cyanPaint.indexOf("colored");
+		const cyanPrefix = cyanPaint.slice(0, openIndex);
+
+		expect(coloredRow).toBeDefined();
+		expect(plainRow).toBeDefined();
+		expect(coloredRow).toContain(`${cyanPrefix}colored`);
+		expect(plainRow).not.toContain(cyanPrefix);
+
+		jump.handleInput("col");
+		const filteredRow = jump.render(80).find((line) => stripTerminalSequences(line).includes("colored"));
+		expect(filteredRow).toBeDefined();
+		expect(filteredRow).toContain(`${cyanPrefix}ored`);
+		expect(filteredRow).not.toContain(`${cyanPrefix}colored`);
 	});
 });

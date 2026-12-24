@@ -403,6 +403,7 @@ export class OverlayPickerController {
 				status: tab.status,
 				unread: tab.unread,
 				waiting: tab.waiting,
+				color: tab.color,
 				lastActivityAt: tabSessionLastActivityAt(tabsById.get(tab.id)),
 				hidden: !inlineIds.has(tab.id),
 			})),

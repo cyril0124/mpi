@@ -19,13 +19,14 @@ import {
 	visibleWidth,
 } from "@earendil-works/pi-tui";
 import { HOME_TAB_ID } from "../../../../../core/mixcode/home/home-state.ts";
-import { isWorkingStatus, type TabStatus } from "../../../../../core/mixcode/multi-tab/types.ts";
+import { isWorkingStatus, type TabColorName, type TabStatus } from "../../../../../core/mixcode/multi-tab/types.ts";
 import { theme } from "../../../theme/theme.ts";
 import { type HoverTarget, PointerHover } from "../hover/pointer-hover.ts";
 import { windowStart } from "../layout-text.ts";
 import { panel, panelContentWidth } from "../panel.ts";
 import { highlightMatches } from "../search-highlight.ts";
 import { reopenAfterReset } from "../terminal-text.ts";
+import { tabColorPaint } from "./tab-bar.ts";
 import { tabStatusGlyph, tabStatusPaint } from "./tab-glyphs.ts";
 
 /** One selectable row: a tab's identity, its title, and the status it reports. */
@@ -35,6 +36,8 @@ export interface TabJumpEntry {
 	title: string;
 	status: TabStatus;
 	unread: boolean;
+	/** Color assigned by `/color`, matching the tab bar chip. */
+	color?: TabColorName;
 	/** Session-persisted last user/assistant activity time, in epoch milliseconds. */
 	lastActivityAt?: number;
 	/** True when the tab is in More rather than the inline tab strip. */
@@ -262,7 +265,9 @@ export class TabJumpComponent implements Component {
 		const rightWidth = visibleWidth(right);
 		const titleWidth = Math.max(1, width - leftWidth - rightWidth - 2);
 		const title = truncateToWidth(entry.title, titleWidth, "...");
-		const left = `${cursor} ${visibility}${visibility ? " " : "  "}${style ? style(glyph) : glyph}  ${highlightMatches(title, this.query, style)}`;
+		const titleStyle = entry.color ? tabColorPaint(entry.color) : style;
+		const titleText = highlightMatches(title, this.query, titleStyle);
+		const left = `${cursor} ${visibility}${visibility ? " " : "  "}${style ? style(glyph) : glyph}  ${titleText}`;
 		const gap = Math.max(1, width - visibleWidth(left) - rightWidth);
 		return `${left}${" ".repeat(gap)}${right}`;
 	}

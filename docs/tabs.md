@@ -73,7 +73,7 @@ tabs and the focused tab highlighted on open. The header row labels the query an
 count (`matched/total tabs`, plus `· hidden N` when hidden rows are present and `non-idle` while the
 filter is on). A row marks tabs omitted from the inline strip with `hidden`, carries the same status
 glyph the tab bar paints (blank for Home, whose chip carries none), the title with the query's
-characters marked, and the relative session activity age on the right (plus the tab id when the panel
+characters marked (using the tab's `/color` pair when set), and the relative session activity age on the right (plus the tab id when the panel
 is at least 72 columns wide). A tab that is still
 coming up keeps its spinner here too.
 
