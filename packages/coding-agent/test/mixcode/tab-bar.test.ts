@@ -185,8 +185,19 @@ describe("tab bar layout", () => {
 		expect(row).toContain("tab1");
 		expect(row).not.toContain("hidden");
 	});
-	it("hides ordinary tabs inactive for more than 7 days when space is tight", () => {
+	it("still enforces visibleTabLimit when open tabs are at or below the stale-hide threshold", () => {
 		const tabs = model(4, 0, { visibleTabLimit: 2 });
+		const row = new TabBar(
+			() => tabs,
+			() => {},
+		)
+			.render(80)
+			.map(plain)
+			.join("");
+		expect(row.match(/tab\d/g)).toEqual(["tab0", "tab1"]);
+	});
+	it("hides ordinary tabs inactive for more than 7 days in a large workspace", () => {
+		const tabs = model(8, 0, { visibleTabLimit: 8 });
 		tabs.tabs = tabs.tabs.map((tab, index) => ({
 			...tab,
 			lastActivityAt: index === 0 ? Date.now() : Date.now() - 8 * 24 * 60 * 60 * 1000,

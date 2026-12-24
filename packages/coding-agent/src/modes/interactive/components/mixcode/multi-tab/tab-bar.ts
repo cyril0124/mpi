@@ -367,6 +367,9 @@ function packedHomeNeedsAbbreviation(label: string, width: number): boolean {
 /** Tabs older than this are omitted from the inline strip unless they need attention. */
 export const TAB_HIDE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** Stale tabs are hidden once the workspace grows beyond this small-tab threshold. */
+const MIN_TABS_BEFORE_STALE_HIDE = 6;
+
 /** Whether a tab should stay visible even after its session goes stale. */
 function keepsStaleTabVisible(tab: TabBarItem): boolean {
 	return isWorkingStatus(tab.status) || tab.waiting === true || tab.unread;
@@ -374,16 +377,19 @@ function keepsStaleTabVisible(tab: TabBarItem): boolean {
 
 export function inlineTabIds(model: TabBarModel): ReadonlySet<string> {
 	const limit = model.visibleTabLimit;
-	if (limit === undefined || model.tabs.length <= limit) return new Set(model.tabs.map((tab) => tab.id));
+	if (limit === undefined) return new Set(model.tabs.map((tab) => tab.id));
 	const active = model.tabs.find((tab) => tab.id === model.activeId);
 	const now = Date.now();
-	const candidates = model.tabs.filter(
-		(tab) =>
-			tab.id === active?.id ||
-			keepsStaleTabVisible(tab) ||
-			tab.lastActivityAt === undefined ||
-			now - tab.lastActivityAt <= TAB_HIDE_AFTER_MS,
-	);
+	const candidates =
+		model.tabs.length <= MIN_TABS_BEFORE_STALE_HIDE
+			? model.tabs
+			: model.tabs.filter(
+					(tab) =>
+						tab.id === active?.id ||
+						keepsStaleTabVisible(tab) ||
+						tab.lastActivityAt === undefined ||
+						now - tab.lastActivityAt <= TAB_HIDE_AFTER_MS,
+				);
 	if (candidates.length <= limit) return new Set(candidates.map((tab) => tab.id));
 	const recent = [...candidates]
 		.filter((tab) => tab.id !== active?.id)

@@ -138,10 +138,10 @@ theirs.
 ## Tab bar
 
 The bar above the editor leads with a pinned `MixCode Home` chip and then shows the inline agent
-tabs: status glyph, title, color. The inline strip caps its visible count by terminal width
-(`max(6, floor(columns / 12) * 2)`); once open tabs exceed that cap, idle tabs inactive for more than
-7 days are omitted first and the remaining slots keep the active tab, working, waiting, and unread
-tabs ahead of recent activity and focus order.
+tabs: status glyph, title, color. Once more than 6 tabs are open, idle tabs inactive for more than
+7 days are omitted from the inline strip; the strip also caps its visible count by terminal width
+(`max(6, floor(columns / 12) * 2)`), keeping the active tab, working, waiting, and unread tabs ahead
+of recent activity and focus order.
 When any open tab is omitted from the inline strip, a trailing `⋯ N hidden` chip opens
 [Tab Jump](#tab-jump) on click. The Home chip carries no status glyph; `tab` and `shift+tab` include
 it in the cycle, and clicking it opens [MixCode Home](home.md). Clicking the chip
