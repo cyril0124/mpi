@@ -5,8 +5,8 @@
  * re-open its own sequence after every inner reset (see {@link chipPaint}).
  *
  * When the chips do not fit, {@link TabBar.findWindow} picks the window that
- * keeps the most of them around the active tab and the rest collapse into dim
- * overflow counts.
+ * keeps the most of them around the active tab; a bounded model can also add a
+ * synthetic `more` chip that opens the full Tab Jump overlay.
  */
 import {
 	backgroundAnsi,
@@ -19,7 +19,7 @@ import {
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
-import type { TabColorName, TabStatus } from "../../../../../core/mixcode/multi-tab/types.ts";
+import { isWorkingStatus, type TabColorName, type TabStatus } from "../../../../../core/mixcode/multi-tab/types.ts";
 import { theme } from "../../../theme/theme.ts";
 import { type HoverTarget, PointerHover } from "../hover/pointer-hover.ts";
 import { applyActiveTabShimmer, COLORED_SHIMMER_STYLES, THEME_SHIMMER_STYLES } from "../tab-shimmer.ts";
@@ -46,6 +46,8 @@ export interface TabBarItem {
 	 */
 	recentRank: number;
 	color?: TabColorName;
+	/** Last activity recorded in the session file, in epoch milliseconds. */
+	lastActivityAt?: number;
 	/** Non-persisted: when this tab last took focus, starting its title shimmer. */
 	activatedAt?: number;
 }
@@ -53,6 +55,10 @@ export interface TabBarItem {
 export interface TabBarModel {
 	tabs: readonly TabBarItem[];
 	activeId: string;
+	/** Optional cap for the inline recent-tab strip; the full list remains available to the jump overlay. */
+	visibleTabLimit?: number;
+	/** Chip shown after the inline strip when tabs were collapsed into the jump overlay. */
+	more?: { id: string; label: string };
 	/**
 	 * Leading surface chip (MixCode Home). Pinned to the first row and never
 	 * hidden by agent-tab overflow; `label` is the bare name, without padding.
@@ -103,6 +109,8 @@ const HOME_PIN_FULL_MAX_RATIO = 0.15;
 const HOME_COMPACT_LABEL = " H ";
 /** MRU ranks the bar paints as recently focused. */
 const RECENT_CHIP_RANKS = 2;
+/** Synthetic chip id used by the inline `more` control. */
+export const TAB_BAR_MORE_ID = "__mixcode_tab_bar_more__";
 
 /** Muted RGB background/foreground pairs that keep chip text readable. */
 const TAB_COLOR_SGR: Record<
@@ -197,6 +205,9 @@ function chipTitle(item: TabBarItem, active: boolean, completed: boolean): strin
 }
 
 function renderChip(item: TabBarItem, active: boolean, markPainter: (text: string) => string): string {
+	if (item.id === TAB_BAR_MORE_ID) {
+		return theme.fg("muted", ` ${item.title} `);
+	}
 	const glyph = tabStatusGlyph(item.status, item.unread, item.waiting === true);
 	const glyphPaint = glyphPainter(item);
 	const completed = glyph === TAB_STATUS_GLYPHS.done;
@@ -264,6 +275,7 @@ interface WindowRangeFit {
  * so measure them together. The focus mark replaces one cell of padding.
  */
 function chipVisibleWidth(item: TabBarItem): number {
+	if (item.id === TAB_BAR_MORE_ID) return visibleWidth(` ${item.title} `);
 	const glyph = tabStatusGlyph(item.status, item.unread, item.waiting === true);
 	return visibleWidth(` ${glyph} ${item.title} `);
 }
@@ -352,6 +364,45 @@ function packedHomeNeedsAbbreviation(label: string, width: number): boolean {
 	return visibleWidth(label) / Math.max(1, width) > HOME_PIN_FULL_MAX_RATIO;
 }
 
+/** Tabs older than this are omitted from the inline strip unless they need attention. */
+export const TAB_HIDE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Whether a tab should stay visible even after its session goes stale. */
+function keepsStaleTabVisible(tab: TabBarItem): boolean {
+	return isWorkingStatus(tab.status) || tab.waiting === true || tab.unread;
+}
+
+export function inlineTabIds(model: TabBarModel): ReadonlySet<string> {
+	const limit = model.visibleTabLimit;
+	const active = model.tabs.find((tab) => tab.id === model.activeId);
+	const now = Date.now();
+	const candidates = model.tabs.filter(
+		(tab) =>
+			tab.id === active?.id ||
+			keepsStaleTabVisible(tab) ||
+			tab.lastActivityAt === undefined ||
+			now - tab.lastActivityAt <= TAB_HIDE_AFTER_MS,
+	);
+	if (limit === undefined || candidates.length <= limit) return new Set(candidates.map((tab) => tab.id));
+	const recent = [...candidates]
+		.filter((tab) => tab.id !== active?.id)
+		.sort((left, right) => {
+			const priority = (tab: TabBarItem): number =>
+				isWorkingStatus(tab.status) ? 0 : tab.waiting ? 1 : tab.unread ? 2 : 3;
+			const leftPriority = priority(left);
+			const rightPriority = priority(right);
+			if (leftPriority !== rightPriority) return leftPriority - rightPriority;
+			const leftActivity = left.lastActivityAt ?? 0;
+			const rightActivity = right.lastActivityAt ?? 0;
+			if (leftActivity !== rightActivity) return rightActivity - leftActivity;
+			const leftRank = left.recentRank >= 0 ? left.recentRank : Number.POSITIVE_INFINITY;
+			const rightRank = right.recentRank >= 0 ? right.recentRank : Number.POSITIVE_INFINITY;
+			return leftRank - rightRank;
+		})
+		.slice(0, Math.max(0, limit - (active ? 1 : 0)));
+	return new Set([...(active ? [active.id] : []), ...recent.map((tab) => tab.id)]);
+}
+
 export class TabBar implements Component {
 	private readonly getModel: () => TabBarModel;
 	private readonly onSelect: (id: string) => void;
@@ -410,8 +461,10 @@ export class TabBar implements Component {
 		}
 		if (model.tabs.length === 0 && !model.home) return [];
 		if (model.tabs.length === 0) return this.renderHomeOnly(width, model, markPainter);
+		const visibleTabs = this.visibleTabs(model);
+		if (visibleTabs.length === 0) return model.home ? this.renderHomeOnly(width, model, markPainter) : [];
 		const maxRows = Math.max(1, model.maxRows ?? Number.POSITIVE_INFINITY);
-		const layout = this.resolveChipWindow(model, width, maxRows, markPainter);
+		const layout = this.resolveChipWindow(model, visibleTabs, width, maxRows, markPainter);
 		return this.assembleChipLines(width, model, layout, markPainter);
 	}
 
@@ -425,6 +478,22 @@ export class TabBar implements Component {
 		return [truncateToWidth(chip, width, ""), markPainter(RULE_CHAR.repeat(width))];
 	}
 
+	/** Select the active tab and the most recently focused tabs for the inline strip. */
+	private visibleTabs(model: TabBarModel): readonly TabBarItem[] {
+		const inlineIds = inlineTabIds(model);
+		const visible = model.tabs.filter((tab) => inlineIds.has(tab.id));
+		if (!model.more) return visible;
+		return [
+			...visible,
+			{
+				id: model.more.id,
+				title: model.more.label,
+				status: "idle",
+				unread: false,
+				recentRank: -1,
+			},
+		];
+	}
 	/**
 	 * Cheapest chip layout that fits `width`: the packed rows when every chip fits, otherwise
 	 * the window {@link findWindow} prefers, and the active chip alone when nothing fits. Home
@@ -432,11 +501,11 @@ export class TabBar implements Component {
 	 */
 	private resolveChipWindow(
 		model: TabBarModel,
+		tabs: readonly TabBarItem[],
 		width: number,
 		maxRows: number,
 		markPainter: (text: string) => string,
 	): ChipLayout {
-		const tabs = model.tabs;
 		const total = tabs.length;
 		// The window search may measure off-screen chips, but only visible chips need painting.
 		const measuredWidths = new Array<number | undefined>(total);

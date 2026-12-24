@@ -269,6 +269,7 @@ import {
 	type InlineWidgetTabState,
 	type InputMetaData,
 	InteractiveCtlHost,
+	inlineTabIds,
 	interruptArmMessage,
 	isAgentsSurfaceActive,
 	isAllowedHomeLauncherCommand,
@@ -333,6 +334,7 @@ import {
 	switchTabSessionImpl,
 	syncFollowUpPreview,
 	TAB_BAR_MAX_ROWS_SHARE,
+	TAB_BAR_MORE_ID,
 	type TabArgumentOption,
 	TabBar,
 	type TabBarItem,
@@ -356,6 +358,7 @@ import {
 	tabBusyReason,
 	tabSessionFile,
 	tabSessionId,
+	tabSessionLastActivityAt,
 	trashDir,
 	unwireConsoleSink,
 	userMessagePreviewLabel,
@@ -8488,9 +8491,15 @@ export class InteractiveMode {
 				? this.restoringTabBarItems(activeId)
 				: manager.list().map((tab) => this.tabBarItem(tab, activeId));
 		const agentChrome = this.tabRuleChrome();
+		const inlineTabLimit = Math.max(6, Math.floor(this.ui.terminal.columns / 12) * 2);
+		const inlineIds = inlineTabIds({ tabs, activeId, visibleTabLimit: inlineTabLimit });
 		return {
 			tabs,
 			activeId,
+			visibleTabLimit: inlineTabLimit,
+			...(tabs.length > inlineIds.size
+				? { more: { id: TAB_BAR_MORE_ID, label: `⋯ ${tabs.length - inlineIds.size} hidden` } }
+				: {}),
 			home: {
 				id: HOME_TAB_ID,
 				label: isAgentsSurfaceActive(this.homeSelection) ? "Home › AGENTS" : "MixCode Home",
@@ -8555,6 +8564,7 @@ export class InteractiveMode {
 			// keeps its rank while Home is shown.
 			recentRank: tab.id === activeId ? -1 : (this.tabManager?.recentRank(tab.id) ?? -1),
 			color: tab.color,
+			lastActivityAt: tabSessionLastActivityAt(tab),
 			// Drives the active chip's title shimmer from the instant this tab took focus.
 			activatedAt: tab.activatedAt,
 		};
@@ -11023,6 +11033,10 @@ export class InteractiveMode {
 					// keyboard: a floating overlay or a selector in the editor slot. Acting behind either
 					// would switch tabs under a surface the user is working in.
 					if (this.ui.hasCapturingOverlay() || this.activeSelectorToken !== undefined) return;
+					if (id === TAB_BAR_MORE_ID) {
+						this.showTabJump();
+						return;
+					}
 					if (id === HOME_TAB_ID) {
 						// On Home itself, re-clicking `[Home]` opens Tab Jump; from Agents or any tab, it goes to Home.
 						if (isHomeLauncherActive(this.homeSelection)) {

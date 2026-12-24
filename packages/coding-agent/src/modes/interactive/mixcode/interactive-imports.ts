@@ -93,9 +93,9 @@ export {
 	tabBusyReason,
 	tabSessionFile,
 	tabSessionId,
+	tabSessionLastActivityAt,
 	tabWorkdir,
 } from "../../../core/mixcode/multi-tab/tab-manager.ts";
-export { waitForTabBindOrPark } from "../../../core/mixcode/multi-tab/tab-restore-park.ts";
 export {
 	defaultAgentTitle,
 	isWorkingStatus,
@@ -182,7 +182,13 @@ export type { InputMetaData, MetaAction } from "../components/mixcode/input-dock
 export { MixcodePromptEditor } from "../components/mixcode/input-dock/prompt-editor.ts";
 export { primaryKeyGlyphText } from "../components/mixcode/key-hints.ts";
 export { setMessageClockHidden } from "../components/mixcode/message-clock.ts";
-export { TabBar, type TabBarItem, type TabBarModel } from "../components/mixcode/multi-tab/tab-bar.ts";
+export {
+	inlineTabIds,
+	TAB_BAR_MORE_ID,
+	TabBar,
+	type TabBarItem,
+	type TabBarModel,
+} from "../components/mixcode/multi-tab/tab-bar.ts";
 export { bindWorkingIndicatorRedraw } from "../components/mixcode/multi-tab/tab-glyphs.ts";
 export { TabJumpComponent, type TabJumpEntry } from "../components/mixcode/multi-tab/tab-jump.ts";
 export { bindTabLoadingRedraw } from "../components/mixcode/multi-tab/tab-loading.ts";

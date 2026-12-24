@@ -67,11 +67,14 @@ command was typed in instead of being lost with the switch.
 
 ## Tab Jump
 
-`ctrl+t`, or `/jump`, opens a searchable overlay over the composer: one row for MixCode Home and
-one for every open tab, in tab order, opening with the focused tab highlighted. The header row labels
-the query and reports the match count (`matched/total tabs`, plus `non-idle` while the filter is on).
-A row carries the same status glyph the tab bar paints (blank for Home, whose chip carries none), the
-title with the query's characters marked, and the tab's id against the right edge. A tab that is still
+`ctrl+t`, `/jump`, or clicking the tab bar's `⋯ N hidden` chip opens a searchable overlay over the
+composer: one row for MixCode Home and one for every open tab, with inline tabs listed before hidden
+tabs and the focused tab highlighted on open. The header row labels the query and reports the match
+count (`matched/total tabs`, plus `· hidden N` when hidden rows are present and `non-idle` while the
+filter is on). A row marks tabs omitted from the inline strip with `hidden`, carries the same status
+glyph the tab bar paints (blank for Home, whose chip carries none), the title with the query's
+characters marked, and the relative session activity age on the right (plus the tab id when the panel
+is at least 72 columns wide). A tab that is still
 coming up keeps its spinner here too.
 
 | Key | Behavior |
@@ -134,9 +137,13 @@ theirs.
 
 ## Tab bar
 
-The bar above the editor leads with a pinned `MixCode Home` chip and then shows one chip per
-agent tab: status glyph, title, color. The Home chip carries no status glyph; `tab` and
-`shift+tab` include it in the cycle, and clicking it opens [MixCode Home](home.md). Clicking the chip
+The bar above the editor leads with a pinned `MixCode Home` chip and then shows the inline agent
+tabs: status glyph, title, color. Idle tabs inactive for more than 7 days are omitted from the inline
+strip, and the strip caps its visible count by terminal width (`max(6, floor(columns / 12) * 2)`),
+keeping the active tab, working, waiting, and unread tabs ahead of recent activity and focus order.
+When any open tab is omitted from the inline strip, a trailing `⋯ N hidden` chip opens
+[Tab Jump](#tab-jump) on click. The Home chip carries no status glyph; `tab` and `shift+tab` include
+it in the cycle, and clicking it opens [MixCode Home](home.md). Clicking the chip
 of the tab that is already focused opens [Tab Jump](#tab-jump) instead of re-activating it. A chip
 click while another surface owns the keyboard — a floating overlay, or an editor-slot selector such as
 the session tree — is dropped rather than switching tabs behind it. Statuses and

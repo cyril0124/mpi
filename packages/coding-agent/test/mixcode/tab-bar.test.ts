@@ -1,6 +1,10 @@
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { beforeEach, describe, expect, it } from "vitest";
-import { TabBar, type TabBarModel } from "../../src/modes/interactive/components/mixcode/multi-tab/tab-bar.ts";
+import {
+	TAB_BAR_MORE_ID,
+	TabBar,
+	type TabBarModel,
+} from "../../src/modes/interactive/components/mixcode/multi-tab/tab-bar.ts";
 import { initTheme, theme } from "../../src/modes/interactive/theme/theme.ts";
 import { hoverBackgroundOpen } from "./test-utils.ts";
 
@@ -118,6 +122,67 @@ describe("tab bar layout", () => {
 		);
 		const lines = bar.render(40).map(plain);
 		expect(lines.slice(0, 3).join("\n")).toContain("tab15");
+	});
+	it("fits the workspace in two rows, reserving More only on overflow", () => {
+		const selected: string[] = [];
+		const tabs = model(10, 9, { visibleTabLimit: 5, more: { id: TAB_BAR_MORE_ID, label: "⋯ 5 hidden" }, maxRows: 2 });
+		tabs.tabs = tabs.tabs.map((tab, index) => ({
+			...tab,
+			recentRank: index === 8 ? 1 : -1,
+			lastActivityAt: Date.now() - index * 1000,
+		}));
+		const bar = new TabBar(
+			() => tabs,
+			(id) => selected.push(id),
+		);
+		const wide = bar.render(44).map(plain);
+		expect(wide).toHaveLength(3);
+		expect(wide.join("")).toContain("⋯ 5 hidden");
+		expect(wide.join("")).not.toContain("│");
+		const rows = bar.render(28).map(plain);
+		expect(rows).toHaveLength(3);
+		expect(rows.join("").match(/tab\d/g)).toEqual(["tab1", "tab2", "tab3", "tab9"]);
+		expect(rows[1]).not.toContain("⋯ 5 hidden");
+		expect(rows[1]).not.toContain("- More");
+		const moreRow = wide.findIndex((line) => line.includes("⋯"));
+		bar.render(44);
+		const x = wide[moreRow]!.indexOf("⋯");
+		bar.handleMouse({ ...click(x, moreRow), type: "press" });
+		expect(selected).toEqual([TAB_BAR_MORE_ID]);
+	});
+
+	it("keeps active, running, waiting and unread tabs before recent visits", () => {
+		const tabs = model(10, 9, { visibleTabLimit: 5, more: { id: TAB_BAR_MORE_ID, label: "⋯ 5 hidden" }, maxRows: 2 });
+		tabs.tabs = tabs.tabs.map((tab, i) => ({
+			...tab,
+			status: i === 3 ? "running" : "idle",
+			waiting: i === 4,
+			unread: i === 5,
+			recentRank: i === 8 ? 1 : i === 7 ? 2 : -1,
+			lastActivityAt: Date.now() - i * 1000,
+		}));
+		const bar = new TabBar(
+			() => tabs,
+			() => {},
+		);
+		expect(bar.render(28).map(plain).join("").match(/tab\d/g)).toEqual(["tab3", "tab4", "tab5", "tab9"]);
+	});
+
+	it("hides ordinary tabs inactive for more than 7 days", () => {
+		const tabs = model(4, 0, { visibleTabLimit: 8 });
+		tabs.tabs = tabs.tabs.map((tab, index) => ({
+			...tab,
+			lastActivityAt: index === 0 ? Date.now() : Date.now() - 8 * 24 * 60 * 60 * 1000,
+		}));
+		const bar = new TabBar(
+			() => tabs,
+			() => {},
+		);
+		const row = bar.render(80).map(plain).join("");
+		expect(row).toContain("tab0");
+		expect(row).not.toContain("tab1");
+		expect(row).not.toContain("tab2");
+		expect(row).not.toContain("tab3");
 	});
 
 	it("marks a colored active chip inside its color pair", () => {

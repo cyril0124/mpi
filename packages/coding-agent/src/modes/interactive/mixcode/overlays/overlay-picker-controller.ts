@@ -16,6 +16,7 @@ import {
 } from "../../../../core/mixcode/context-limit.ts";
 import { HOME_TAB_ID } from "../../../../core/mixcode/home/home-state.ts";
 import type { AgentTab, TabManager } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
+import { tabSessionLastActivityAt } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import {
 	activeToast,
 	clearToast,
@@ -38,7 +39,7 @@ import {
 	type CommandPaletteEntry,
 } from "../../components/mixcode/command-palette/command-palette.ts";
 import { ContextLimitSelectorComponent } from "../../components/mixcode/context-limit/context-limit-selector.ts";
-import type { TabBarModel } from "../../components/mixcode/multi-tab/tab-bar.ts";
+import { inlineTabIds, type TabBarModel } from "../../components/mixcode/multi-tab/tab-bar.ts";
 import { TabJumpComponent, type TabJumpEntry } from "../../components/mixcode/multi-tab/tab-jump.ts";
 import {
 	TOAST_MARGIN,
@@ -392,6 +393,8 @@ export class OverlayPickerController {
 	 * spinner in both.
 	 */
 	private tabJumpEntries(model: TabBarModel): TabJumpEntry[] {
+		const inlineIds = inlineTabIds(model);
+		const tabsById = new Map(this.host.tabManager?.list().map((tab) => [tab.id, tab]) ?? []);
 		return [
 			{ id: HOME_TAB_ID, title: "MixCode Home", status: "idle", unread: false },
 			...model.tabs.map((tab) => ({
@@ -400,6 +403,8 @@ export class OverlayPickerController {
 				status: tab.status,
 				unread: tab.unread,
 				waiting: tab.waiting,
+				lastActivityAt: tabSessionLastActivityAt(tabsById.get(tab.id)),
+				hidden: !inlineIds.has(tab.id),
 			})),
 		];
 	}

@@ -8,7 +8,7 @@
  * including background ones, is subscribed here so the tab bar keeps showing
  * live status and unread completions.
  */
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { unlink } from "node:fs/promises";
 import type { AgentSession, AgentSessionEvent } from "../../agent-session.ts";
 import {
@@ -41,7 +41,7 @@ import {
  * How many recently focused tabs the manager remembers. Past this depth the bar
  * paints every tab the same, so a longer list would only cost lookups.
  */
-const RECENT_TAB_MEMORY = 3;
+const RECENT_TAB_MEMORY = 8;
 
 /** Backing metadata for a restored tab whose runtime is created on first access. */
 export interface DeferredTabSpec {
@@ -72,6 +72,14 @@ export interface AgentTab {
 	loading: boolean;
 	/** What the tab is still doing while `loading` holds; drives the Home chip label. */
 	loadingPhase?: TabLoadingPhase;
+	/** Cached session activity timestamp; not persisted. */
+	lastActivityAt?: number;
+	/** Session id paired with `lastActivityEntryCount` to invalidate across session replacements. */
+	lastActivitySessionId?: string;
+	/** Entry count used to invalidate the loaded-session activity cache. */
+	lastActivityEntryCount?: number;
+	/** Session file mtime used to invalidate the deferred-session activity cache. */
+	lastActivityFileMtime?: number;
 	/** Non-persisted: when this tab last took focus, starting its title shimmer. */
 	activatedAt?: number;
 	workingStartedAt?: string;
@@ -125,6 +133,46 @@ export function tabSessionId(tab: AgentTab): string {
 export function tabWorkdir(tab: AgentTab): string {
 	if (tab.runtime) return tab.runtime.cwd;
 	return tab.deferred?.workdir ?? process.cwd();
+}
+
+export function tabSessionLastActivityAt(tab: AgentTab | undefined): number | undefined {
+	if (!tab) return undefined;
+	if (tab.runtime) {
+		const sessionManager = tab.runtime.session.sessionManager;
+		const sessionId = sessionManager.getSessionId();
+		const entryCount = sessionManager.getEntryCount();
+		if (tab.lastActivitySessionId === sessionId && tab.lastActivityEntryCount === entryCount) {
+			return tab.lastActivityAt;
+		}
+		let latest: number | undefined;
+		for (const entry of sessionManager.getEntries()) {
+			if (entry.type !== "message") continue;
+			const message = entry.message as { role?: string; timestamp?: number };
+			if (message.role !== "user" && message.role !== "assistant") continue;
+			const time = typeof message.timestamp === "number" ? message.timestamp : Date.parse(entry.timestamp);
+			if (Number.isFinite(time)) latest = Math.max(latest ?? 0, time);
+		}
+		const headerTime = Date.parse(sessionManager.getHeader()?.timestamp ?? "");
+		const activity = latest ?? (Number.isFinite(headerTime) ? headerTime : undefined);
+		tab.lastActivitySessionId = sessionId;
+		tab.lastActivityEntryCount = entryCount;
+		tab.lastActivityAt = activity;
+		return activity;
+	}
+
+	const deferred = tab.deferred;
+	const sessionPath = deferred?.sessionPath;
+	if (!sessionPath || !deferred) return undefined;
+	let fileMtime: number;
+	try {
+		fileMtime = statSync(sessionPath).mtimeMs;
+	} catch {
+		return undefined;
+	}
+	if (tab.lastActivityFileMtime === fileMtime) return tab.lastActivityAt;
+	tab.lastActivityFileMtime = fileMtime;
+	tab.lastActivityAt = fileMtime;
+	return fileMtime;
 }
 
 /** Session file path of a loaded or deferred tab, when known. */

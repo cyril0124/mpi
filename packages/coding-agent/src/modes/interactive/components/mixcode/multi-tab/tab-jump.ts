@@ -35,6 +35,10 @@ export interface TabJumpEntry {
 	title: string;
 	status: TabStatus;
 	unread: boolean;
+	/** Session-persisted last user/assistant activity time, in epoch milliseconds. */
+	lastActivityAt?: number;
+	/** True when the tab is in More rather than the inline tab strip. */
+	hidden?: boolean;
 	/** True while an extension dialog on the tab waits on a human; the row reads `?`. */
 	waiting?: boolean;
 }
@@ -80,6 +84,15 @@ function wrapIndex(index: number, count: number): number {
 /** Style a row's text the way the tab bar styles the same tab's chip; undefined for a tab it paints plain. */
 function statusStyle(entry: TabJumpEntry): ((text: string) => string) | undefined {
 	return tabStatusPaint(entry.status, entry.unread, entry.waiting === true);
+}
+
+function formatActivityAge(lastActivityAt: number | undefined): string {
+	if (lastActivityAt === undefined) return "-";
+	const age = Math.max(0, Date.now() - lastActivityAt);
+	if (age < 60_000) return "now";
+	if (age < 3_600_000) return `${Math.floor(age / 60_000)}m`;
+	if (age < 86_400_000) return `${Math.floor(age / 3_600_000)}h`;
+	return `${Math.floor(age / 86_400_000)}d`;
 }
 
 /** One row's place in the frame, for the renderer and the pointer hit test. */
@@ -134,14 +147,15 @@ export class TabJumpComponent implements Component {
 		this.onCancel = onCancel;
 		this.selectedIndex = Math.max(
 			0,
-			entries.findIndex((entry) => entry.id === activeId),
+			this.visibleEntries().findIndex((entry) => entry.id === activeId),
 		);
 	}
 
 	/** The entries the query and the non-idle filter keep, in list order. */
 	private visibleEntries(): TabJumpEntry[] {
 		const base = this.nonIdleOnly ? this.entries.filter(entryNeedsAttention) : this.entries;
-		return this.query ? fuzzyFilter(base, this.query, (entry) => entry.title) : base;
+		const filtered = this.query ? fuzzyFilter(base, this.query, (entry) => entry.title) : base;
+		return [...filtered].sort((left, right) => Number(left.hidden === true) - Number(right.hidden === true));
 	}
 
 	/** The rows this frame paints, and the window they are drawn from. */
@@ -236,23 +250,28 @@ export class TabJumpComponent implements Component {
 	private renderRow(entry: TabJumpEntry, selected: boolean, width: number): string {
 		const cursor = selected ? theme.fg("accent", "›") : " ";
 		const glyph = this.glyphFor(entry);
+		const visibility = entry.hidden === true ? theme.fg("dim", "hidden") : "";
 		const style = statusStyle(entry);
-		// The cursor, a space, the glyph cell and two spaces sit left of the title; the id keeps a
-		// two-cell gap of its own on the right.
-		const leftWidth = visibleWidth(cursor) + 1 + visibleWidth(glyph) + 2;
-		const id = this.displayId(entry, width - leftWidth - 2);
-		const idWidth = visibleWidth(id);
-		const titleWidth = Math.max(1, width - leftWidth - idWidth - 2);
+		const activity = theme.fg("dim", formatActivityAge(entry.lastActivityAt));
+		// Keep the activity age on narrow terminals; hide the less useful id first.
+		const leftWidth =
+			visibleWidth(cursor) + 1 + visibleWidth(visibility) + (visibility ? 1 : 2) + visibleWidth(glyph) + 2;
+		const showId = width >= 72;
+		const id = showId ? this.displayId(entry, width - leftWidth - visibleWidth(activity) - 4) : "";
+		const right = showId ? `${activity}  ${theme.fg("dim", id)}` : activity;
+		const rightWidth = visibleWidth(right);
+		const titleWidth = Math.max(1, width - leftWidth - rightWidth - 2);
 		const title = truncateToWidth(entry.title, titleWidth, "...");
-		const left = `${cursor} ${style ? style(glyph) : glyph}  ${highlightMatches(title, this.query, style)}`;
-		const gap = Math.max(1, width - visibleWidth(left) - idWidth);
-		return `${left}${" ".repeat(gap)}${theme.fg("dim", id)}`;
+		const left = `${cursor} ${visibility}${visibility ? " " : "  "}${style ? style(glyph) : glyph}  ${highlightMatches(title, this.query, style)}`;
+		const gap = Math.max(1, width - visibleWidth(left) - rightWidth);
+		return `${left}${" ".repeat(gap)}${right}`;
 	}
 
 	/** The search row: its label, the query, and the match count against the right edge. */
 	private renderSearchRow(plan: TabJumpPlan, width: number): string {
 		const left = ` ${theme.fg("dim", "Search")}  ${theme.fg("accent", this.query)}`;
-		const count = `${plan.entries.length}/${this.entries.length} tabs${this.nonIdleOnly ? " non-idle" : ""}`;
+		const hiddenCount = plan.entries.filter((entry) => entry.hidden === true).length;
+		const count = `${plan.entries.length}/${this.entries.length} tabs${hiddenCount > 0 ? ` · hidden ${hiddenCount}` : ""}${this.nonIdleOnly ? " non-idle" : ""}`;
 		const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(count));
 		return `${left}${" ".repeat(gap)}${theme.fg("dim", count)}`;
 	}
