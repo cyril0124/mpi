@@ -168,8 +168,25 @@ describe("tab bar layout", () => {
 		expect(bar.render(28).map(plain).join("").match(/tab\d/g)).toEqual(["tab3", "tab4", "tab5", "tab9"]);
 	});
 
-	it("hides ordinary tabs inactive for more than 7 days", () => {
-		const tabs = model(4, 0, { visibleTabLimit: 8 });
+	it("shows all tabs when the workspace has room, regardless of age", () => {
+		const tabs = model(2, 0, { visibleTabLimit: 6 });
+		tabs.tabs = tabs.tabs.map((tab) => ({
+			...tab,
+			lastActivityAt: Date.now() - 30 * 24 * 60 * 60 * 1000,
+		}));
+		const row = new TabBar(
+			() => tabs,
+			() => {},
+		)
+			.render(80)
+			.map(plain)
+			.join("");
+		expect(row).toContain("tab0");
+		expect(row).toContain("tab1");
+		expect(row).not.toContain("hidden");
+	});
+	it("hides ordinary tabs inactive for more than 7 days when space is tight", () => {
+		const tabs = model(4, 0, { visibleTabLimit: 2 });
 		tabs.tabs = tabs.tabs.map((tab, index) => ({
 			...tab,
 			lastActivityAt: index === 0 ? Date.now() : Date.now() - 8 * 24 * 60 * 60 * 1000,

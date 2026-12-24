@@ -374,6 +374,7 @@ function keepsStaleTabVisible(tab: TabBarItem): boolean {
 
 export function inlineTabIds(model: TabBarModel): ReadonlySet<string> {
 	const limit = model.visibleTabLimit;
+	if (limit === undefined || model.tabs.length <= limit) return new Set(model.tabs.map((tab) => tab.id));
 	const active = model.tabs.find((tab) => tab.id === model.activeId);
 	const now = Date.now();
 	const candidates = model.tabs.filter(
@@ -383,7 +384,7 @@ export function inlineTabIds(model: TabBarModel): ReadonlySet<string> {
 			tab.lastActivityAt === undefined ||
 			now - tab.lastActivityAt <= TAB_HIDE_AFTER_MS,
 	);
-	if (limit === undefined || candidates.length <= limit) return new Set(candidates.map((tab) => tab.id));
+	if (candidates.length <= limit) return new Set(candidates.map((tab) => tab.id));
 	const recent = [...candidates]
 		.filter((tab) => tab.id !== active?.id)
 		.sort((left, right) => {
