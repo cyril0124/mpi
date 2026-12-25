@@ -62,7 +62,7 @@ describe("tab bar layout", () => {
 		);
 		const lines = bar.render(80);
 		expect(lines).toHaveLength(2);
-		expect(plain(lines[0]!)).toBe("▌- tab1   - tab0   - tab2 ");
+		expect(plain(lines[0]!)).toBe(" - tab0  ▌- tab1   - tab2 ");
 		expect(lines[1]).toBe("─".repeat(80));
 	});
 
@@ -83,7 +83,7 @@ describe("tab bar layout", () => {
 		);
 		const lines = bar.render(40).map(plain);
 		expect(lines).toHaveLength(4);
-		expect(lines[0]!.startsWith("▌- tab15 ")).toBe(true);
+		expect(lines[0]!.startsWith(" +7 … ")).toBe(true);
 		// The active chip leads row 0; continuation rows align with the first chip column.
 		expect(lines[1]!.indexOf("- tab")).toBe(lines[0]!.indexOf("- tab"));
 		expect(lines.join("")).toContain("▌");
@@ -123,7 +123,7 @@ describe("tab bar layout", () => {
 		const lines = bar.render(40).map(plain);
 		expect(lines.slice(0, 3).join("\n")).toContain("tab15");
 	});
-	it("fits the workspace in two rows, reserving More only on overflow", () => {
+	it("fits the workspace in two rows, keeping the active chip and clickable More pinned on overflow", () => {
 		const selected: string[] = [];
 		const tabs = model(10, 9, { visibleTabLimit: 5, more: { id: TAB_BAR_MORE_ID, label: "⋯ 5 hidden" }, maxRows: 2 });
 		tabs.tabs = tabs.tabs.map((tab, index) => ({
@@ -137,12 +137,15 @@ describe("tab bar layout", () => {
 		);
 		const wide = bar.render(44).map(plain);
 		expect(wide).toHaveLength(3);
+		expect(wide.join("")).toContain("tab9");
 		expect(wide.join("")).toContain("⋯ 5 hidden");
 		expect(wide.join("")).not.toContain("│");
 		const rows = bar.render(28).map(plain);
 		expect(rows).toHaveLength(3);
-		expect(rows.join("").match(/tab\d/g)).toEqual(["tab9", "tab0", "tab1", "tab2"]);
-		expect(rows[1]).not.toContain("⋯ 5 hidden");
+		const visibleAt28 = rows.join("").match(/tab\d/g) ?? [];
+		expect(visibleAt28).toContain("tab9");
+		expect(rows.join("")).toContain(`⋯ ${10 - visibleAt28.length} hidden`);
+		expect(rows.join("")).not.toContain("… +");
 		expect(rows[1]).not.toContain("- More");
 		const moreRow = wide.findIndex((line) => line.includes("⋯"));
 		bar.render(44);
@@ -151,7 +154,7 @@ describe("tab bar layout", () => {
 		expect(selected).toEqual([TAB_BAR_MORE_ID]);
 	});
 
-	it("keeps active, running, waiting and unread tabs before recent visits", () => {
+	it("keeps active, working, waiting, and unread tabs inline in stable order", () => {
 		const tabs = model(10, 9, { visibleTabLimit: 5, more: { id: TAB_BAR_MORE_ID, label: "⋯ 5 hidden" }, maxRows: 2 });
 		tabs.tabs = tabs.tabs.map((tab, i) => ({
 			...tab,
@@ -165,7 +168,59 @@ describe("tab bar layout", () => {
 			() => tabs,
 			() => {},
 		);
-		expect(bar.render(28).map(plain).join("").match(/tab\d/g)).toEqual(["tab9", "tab3", "tab4", "tab5"]);
+		// Original workspace order is preserved (no reordering), while active + working + waiting + unread + freshest survive.
+		expect(bar.render(60).map(plain).join("").match(/tab\d/g)).toEqual(["tab0", "tab3", "tab4", "tab5", "tab9"]);
+	});
+
+	it("keeps revealedId inline even when candidates exceed visibleTabLimit and falls back when all tabs are stale", () => {
+		const now = Date.now();
+		const overLimit = model(10, 0, {
+			visibleTabLimit: 4,
+			revealedId: "t9",
+			more: { id: TAB_BAR_MORE_ID, label: "⋯ 6 hidden" },
+		});
+		overLimit.tabs = overLimit.tabs.map((tab, index) => ({
+			...tab,
+			lastActivityAt: now - index * 1000,
+		}));
+		const overLimitRendered = new TabBar(
+			() => overLimit,
+			() => {},
+		)
+			.render(80)
+			.map(plain)
+			.join("");
+		expect(overLimitRendered).toContain("tab0");
+		expect(overLimitRendered).toContain("tab9");
+		expect(overLimitRendered.match(/tab\d/g)).toEqual(["tab0", "tab1", "tab2", "tab9"]);
+
+		const allStale = model(7, 999, {
+			visibleTabLimit: 6,
+			more: { id: TAB_BAR_MORE_ID, label: "⋯ 4 hidden" },
+		});
+		allStale.tabs = allStale.tabs.map((tab, index) => ({
+			...tab,
+			lastActivityAt: now - (10 + index) * 24 * 60 * 60 * 1000,
+		}));
+		const allStaleRendered = new TabBar(
+			() => allStale,
+			() => {},
+		)
+			.render(80)
+			.map(plain)
+			.join("");
+		expect(allStaleRendered.match(/tab\d/g)).toEqual(["tab0", "tab1", "tab2"]);
+
+		// Focusing one of the fallback tabs must keep all 3 fallback tabs visible instead of collapsing to 1.
+		allStale.activeId = "t0";
+		const allStaleFocused = new TabBar(
+			() => allStale,
+			() => {},
+		)
+			.render(80)
+			.map(plain)
+			.join("");
+		expect(allStaleFocused.match(/tab\d/g)).toEqual(["tab0", "tab1", "tab2"]);
 	});
 
 	it("shows all tabs when the workspace has room, regardless of age", () => {
@@ -518,14 +573,12 @@ describe("tab bar overflow window equivalence", () => {
 			const fullHomePrefix = home ? ` ${home.label} `.length + 1 : 0;
 			const abbreviated = home !== undefined && ` ${home.label} `.length / Math.max(1, testCase.width) > 0.15;
 			const prefix = home ? (abbreviated ? " H ".length + 1 : fullHomePrefix) : 0;
-			const orderedTitles = [titles[testCase.preferred]!, ...titles.filter((_, i) => i !== testCase.preferred)];
-			const expected = bruteForceVisibleRange(orderedTitles, 0, testCase.width, testCase.maxRows, prefix)!;
+			const expected = bruteForceVisibleRange(titles, testCase.preferred, testCase.width, testCase.maxRows, prefix)!;
 
-			expect(chipRows).toContain(`- ${orderedTitles[expected.start]} `);
-			expect(chipRows).toContain(`- ${orderedTitles[expected.end]} `);
+			expect(chipRows).toContain(`- ${titles[expected.start]} `);
+			expect(chipRows).toContain(`- ${titles[expected.end]} `);
 			if (expected.start > 0) expect(chipRows).toContain(`+${expected.start} …`);
-			if (expected.end < orderedTitles.length - 1)
-				expect(chipRows).toContain(`… +${orderedTitles.length - 1 - expected.end}`);
+			if (expected.end < testCase.count - 1) expect(chipRows).toContain(`… +${testCase.count - 1 - expected.end}`);
 		}
 	});
 

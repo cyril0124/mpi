@@ -162,6 +162,7 @@ describe("compact status layout and degradation", () => {
 			{ id: "c", title: "Agent-03" },
 		];
 		expect(formatCompactTabSwitchToast(tabs, tabs[1]!)).toBe("2/3 · Agent-02");
+		expect(formatCompactTabSwitchToast(tabs, tabs[1]!, 18)).toBe("2/3 · Agent-02 (+18 hidden)");
 		expect(formatCompactTabSwitchToast([tabs[0]!], tabs[0]!)).toBe("Agent-01");
 	});
 });

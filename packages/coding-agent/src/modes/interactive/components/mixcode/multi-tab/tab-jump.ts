@@ -49,10 +49,7 @@ export interface TabJumpEntry {
 /** Body lines above the first row: the search row and the blank line under it. */
 const TAB_JUMP_BODY_LINES_ABOVE_ROWS = 2;
 
-/** Id length at or below which the whole id always fits the row's right column. */
-const TAB_JUMP_WHOLE_ID_LENGTH = 12;
-
-/** Characters the id keeps when the whole one would crowd out the title. */
+/** Characters the fixed-width short id column keeps on every row. */
 const TAB_JUMP_SHORT_ID_LENGTH = 8;
 
 /** Body line a row's cells start at, inside the frame; the top border is line 0. */
@@ -157,8 +154,15 @@ export class TabJumpComponent implements Component {
 	/** The entries the query and the non-idle filter keep, in list order. */
 	private visibleEntries(): TabJumpEntry[] {
 		const base = this.nonIdleOnly ? this.entries.filter(entryNeedsAttention) : this.entries;
-		const filtered = this.query ? fuzzyFilter(base, this.query, (entry) => entry.title) : base;
-		return [...filtered].sort((left, right) => Number(left.hidden === true) - Number(right.hidden === true));
+		if (this.query) return fuzzyFilter(base, this.query, (entry) => entry.title);
+		const inline: TabJumpEntry[] = [];
+		const hidden: TabJumpEntry[] = [];
+		for (const entry of base) {
+			if (entry.hidden === true) hidden.push(entry);
+			else inline.push(entry);
+		}
+		hidden.sort((left, right) => (right.lastActivityAt ?? 0) - (left.lastActivityAt ?? 0));
+		return [...inline, ...hidden];
 	}
 
 	/** The rows this frame paints, and the window they are drawn from. */
@@ -208,11 +212,15 @@ export class TabJumpComponent implements Component {
 	}
 
 	/**
-	 * Change the query or the filter. The highlight follows the tab it was on while that tab
-	 * survives; otherwise it falls back to the first row, because the fuzzy ranking reorders
-	 * the rows a bare index would have pointed into.
+	 * Change the query or the filter. While a query is active, highlight the top fuzzy match so
+	 * Enter jumps to the best hit instead of sticking to an earlier weak match; when unfiltered,
+	 * keep the highlight on the tab it was on while that tab survives.
 	 */
 	private reselect(previousId: string | undefined): void {
+		if (this.query.length > 0) {
+			this.selectedIndex = 0;
+			return;
+		}
 		const entries = this.visibleEntries();
 		const index = previousId === undefined ? -1 : entries.findIndex((entry) => entry.id === previousId);
 		this.selectedIndex = index >= 0 ? index : 0;
@@ -239,44 +247,66 @@ export class TabJumpComponent implements Component {
 		return entry.id === HOME_TAB_ID ? " " : tabStatusGlyph(entry.status, entry.unread, entry.waiting === true);
 	}
 
-	/**
-	 * Id column of a row: the whole id while it fits beside the title, and its first
-	 * characters when it does not, so the title keeps the room it needs.
-	 */
-	private displayId(entry: TabJumpEntry, availableWidth: number): string {
-		if (entry.id.length <= TAB_JUMP_WHOLE_ID_LENGTH) return entry.id;
-		if (visibleWidth(entry.title) + 1 + visibleWidth(entry.id) <= availableWidth) return entry.id;
-		return entry.id.slice(0, TAB_JUMP_SHORT_ID_LENGTH);
+	/** Fixed-width short id column so ages and titles align across every row. */
+	private displayId(entry: TabJumpEntry): string {
+		const short =
+			entry.id.length <= TAB_JUMP_SHORT_ID_LENGTH ? entry.id : entry.id.slice(0, TAB_JUMP_SHORT_ID_LENGTH);
+		return short.padEnd(TAB_JUMP_SHORT_ID_LENGTH);
 	}
 
-	/** One row: cursor, status glyph, title, then the id against the right edge. */
-	private renderRow(entry: TabJumpEntry, selected: boolean, width: number): string {
+	/** One row: cursor, status glyph, title, then aligned metadata against the right edge. */
+	private renderRow(entry: TabJumpEntry, selected: boolean, width: number, hasHiddenEntries: boolean): string {
 		const cursor = selected ? theme.fg("accent", "›") : " ";
 		const glyph = this.glyphFor(entry);
-		const visibility = entry.hidden === true ? theme.fg("dim", "hidden") : "";
 		const style = statusStyle(entry);
-		const activity = theme.fg("dim", formatActivityAge(entry.lastActivityAt));
-		// Keep the activity age on narrow terminals; hide the less useful id first.
-		const leftWidth =
-			visibleWidth(cursor) + 1 + visibleWidth(visibility) + (visibility ? 1 : 2) + visibleWidth(glyph) + 2;
+		const showHiddenBadge = hasHiddenEntries && width >= 54;
 		const showId = width >= 72;
-		const id = showId ? this.displayId(entry, width - leftWidth - visibleWidth(activity) - 4) : "";
-		const right = showId ? `${activity}  ${theme.fg("dim", id)}` : activity;
+		const hiddenBadge = showHiddenBadge ? (entry.hidden === true ? theme.fg("dim", "hidden") : "      ") : "";
+		const ageText = formatActivityAge(entry.lastActivityAt).padStart(4);
+		const activity = theme.fg("dim", ageText);
+		const rightParts: string[] = [];
+		if (showHiddenBadge) rightParts.push(hiddenBadge);
+		rightParts.push(activity);
+		if (showId) rightParts.push(theme.fg("dim", this.displayId(entry)));
+		const right = `${rightParts.join("  ")} `;
 		const rightWidth = visibleWidth(right);
-		const titleWidth = Math.max(1, width - leftWidth - rightWidth - 2);
+		// Left prefix: " " + cursor(1) + " " + glyph(1) + "  " = 6 cells on every row.
+		const leftPrefixWidth = 6;
+		const titleWidth = Math.max(1, width - leftPrefixWidth - rightWidth - 2);
 		const title = truncateToWidth(entry.title, titleWidth, "...");
-		const titleStyle = entry.color ? tabColorPaint(entry.color) : style;
+		const mutedHiddenStyle =
+			entry.hidden === true && !selected && !entry.color && !style
+				? (text: string) => theme.fg("muted", text)
+				: undefined;
+		const titleStyle = entry.color ? tabColorPaint(entry.color) : (style ?? mutedHiddenStyle);
 		const titleText = highlightMatches(title, this.query, titleStyle);
-		const left = `${cursor} ${visibility}${visibility ? " " : "  "}${style ? style(glyph) : glyph}  ${titleText}`;
+		const paintedGlyph = style ? style(glyph) : entry.hidden === true && !selected ? theme.fg("dim", glyph) : glyph;
+		const left = ` ${cursor} ${paintedGlyph}  ${titleText}`;
 		const gap = Math.max(1, width - visibleWidth(left) - rightWidth);
 		return `${left}${" ".repeat(gap)}${right}`;
+	}
+
+	/** Wrap a row in inverse video while keeping a colored title pill out of inverse mode. */
+	private paintInverseSelectedRow(line: string, color: TabColorName | undefined): string {
+		if (!color) return `${reopenAfterReset(INVERSE_ON, line)}${INVERSE_OFF}`;
+		const marker = tabColorPaint(color)("\u0000");
+		const colorOpen = marker.slice(0, marker.indexOf("\u0000"));
+		const start = colorOpen ? line.indexOf(colorOpen) : -1;
+		if (start < 0) return `${reopenAfterReset(INVERSE_ON, line)}${INVERSE_OFF}`;
+		const colorClose = "\x1b[39m\x1b[49m";
+		const end = line.lastIndexOf(colorClose);
+		if (end < start) return `${reopenAfterReset(INVERSE_ON, line)}${INVERSE_OFF}`;
+		const before = line.slice(0, start);
+		const pill = line.slice(start, end + colorClose.length);
+		const after = line.slice(end + colorClose.length);
+		return `${reopenAfterReset(INVERSE_ON, before)}${INVERSE_OFF}${pill}${reopenAfterReset(INVERSE_ON, after)}${INVERSE_OFF}`;
 	}
 
 	/** The search row: its label, the query, and the match count against the right edge. */
 	private renderSearchRow(plan: TabJumpPlan, width: number): string {
 		const left = ` ${theme.fg("dim", "Search")}  ${theme.fg("accent", this.query)}`;
 		const hiddenCount = plan.entries.filter((entry) => entry.hidden === true).length;
-		const count = `${plan.entries.length}/${this.entries.length} tabs${hiddenCount > 0 ? ` · hidden ${hiddenCount}` : ""}${this.nonIdleOnly ? " non-idle" : ""}`;
+		const count = `${plan.entries.length}/${this.entries.length} tabs${hiddenCount > 0 ? ` · hidden ${hiddenCount}` : ""}${this.nonIdleOnly ? " non-idle" : ""} `;
 		const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(count));
 		return `${left}${" ".repeat(gap)}${theme.fg("dim", count)}`;
 	}
@@ -285,8 +315,12 @@ export class TabJumpComponent implements Component {
 	 * The footer names the default chords rather than the configured ones, the way the command
 	 * palette's own hint does; `/hotkeys` is the report that follows a rebind.
 	 */
-	private renderHintLine(): string {
-		return "filter · ↑↓/ctrl+j/k/tab · ctrl+f non-idle · enter jump · esc cancel";
+	private renderHintLine(width: number): string {
+		const full = " filter · ↑↓/ctrl+j/k/tab · ctrl+f non-idle · enter jump · esc cancel ";
+		if (visibleWidth(full) <= width) return full;
+		const compact = " filter · ↑↓/tab · ctrl+f non-idle · enter · esc ";
+		if (visibleWidth(compact) <= width) return compact;
+		return " ↑↓/tab · enter jump · esc cancel ";
 	}
 
 	/**
@@ -330,28 +364,30 @@ export class TabJumpComponent implements Component {
 		const body: string[] = [this.renderSearchRow(plan, contentWidth), ""];
 		const selectedIndex = this.selectedEntryIndex(plan.entries.length);
 		const selectedBodyLine = plan.rows.find((row) => row.entryIndex === selectedIndex)?.bodyLine;
+		const selectedEntry = plan.entries[selectedIndex];
 		// The system theme uses the terminal's default background when no colors are reported.
 		const useInverseSelection = theme.getBgAnsi("selectedBg") === DEFAULT_BACKGROUND_ANSI;
+		const hasHiddenEntries = plan.entries.some((entry) => entry.hidden === true);
 		if (plan.empty) {
-			body.push(theme.fg("dim", "No matching tabs"));
+			body.push(` ${theme.fg("dim", "No matching tabs")}`);
 		} else {
-			if (plan.showMoreAbove) body.push(theme.fg("dim", `... (${plan.startIndex} more above)`));
+			if (plan.showMoreAbove) body.push(` ${theme.fg("dim", `... (${plan.startIndex} more above)`)}`);
 			for (const row of plan.rows) {
 				const entry = plan.entries[row.entryIndex]!;
-				body.push(this.renderRow(entry, row.bodyLine === selectedBodyLine, contentWidth));
+				body.push(this.renderRow(entry, row.bodyLine === selectedBodyLine, contentWidth, hasHiddenEntries));
 			}
 			if (plan.showMoreBelow) {
-				body.push(theme.fg("dim", `... (${plan.entries.length - plan.endIndex} more below)`));
+				body.push(` ${theme.fg("dim", `... (${plan.entries.length - plan.endIndex} more below)`)}`);
 			}
 		}
-		body.push("", theme.fg("dim", this.renderHintLine()));
+		body.push("", theme.fg("dim", this.renderHintLine(contentWidth)));
 
 		const frame = panel(
 			"Tab Jump",
 			body.map((line, bodyLine) => {
 				if (useInverseSelection && bodyLine === selectedBodyLine) {
 					const padded = truncateToWidth(line, contentWidth, "...", true);
-					return `${reopenAfterReset(INVERSE_ON, padded)}${INVERSE_OFF}`;
+					return this.paintInverseSelectedRow(padded, selectedEntry?.color);
 				}
 				return this.fitLine(line, contentWidth);
 			}),

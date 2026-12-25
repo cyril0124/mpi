@@ -57,6 +57,8 @@ export interface TabBarModel {
 	activeId: string;
 	/** Optional cap for the inline recent-tab strip; the full list remains available to the jump overlay. */
 	visibleTabLimit?: number;
+	/** Tab explicitly selected from Tab Jump and temporarily kept in the inline strip. */
+	revealedId?: string;
 	/** Chip shown after the inline strip when tabs were collapsed into the jump overlay. */
 	more?: { id: string; label: string };
 	/**
@@ -119,7 +121,7 @@ const TAB_COLOR_SGR: Record<
 > = {
 	red: { bg: [127, 63, 69], fg: [245, 246, 248] },
 	green: { bg: [62, 107, 82], fg: [245, 246, 248] },
-	yellow: { bg: [138, 113, 56], fg: [35, 30, 20] },
+	yellow: { bg: [173, 145, 72], fg: [24, 20, 12] },
 	blue: { bg: [54, 95, 131], fg: [245, 246, 248] },
 	magenta: { bg: [116, 69, 111], fg: [245, 246, 248] },
 	cyan: { bg: [55, 109, 115], fg: [245, 246, 248] },
@@ -206,7 +208,7 @@ function chipTitle(item: TabBarItem, active: boolean, completed: boolean): strin
 
 function renderChip(item: TabBarItem, active: boolean, markPainter: (text: string) => string): string {
 	if (item.id === TAB_BAR_MORE_ID) {
-		return theme.fg("muted", ` ${item.title} `);
+		return theme.bg("toolPendingBg", theme.fg("muted", ` ${item.title} `));
 	}
 	const glyph = tabStatusGlyph(item.status, item.unread, item.waiting === true);
 	const glyphPaint = glyphPainter(item);
@@ -369,50 +371,100 @@ export const TAB_HIDE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Stale tabs are hidden once the workspace grows beyond this small-tab threshold. */
 const MIN_TABS_BEFORE_STALE_HIDE = 6;
+/** Fallback cap when every tab in a large workspace is stale so the bar is never empty. */
+const ALL_STALE_FALLBACK_TABS = 3;
 
-/** Whether a tab should stay visible even after its session goes stale. */
+/** Whether a tab needs attention and must stay visible even after its session goes stale. */
 function keepsStaleTabVisible(tab: TabBarItem): boolean {
-	return isWorkingStatus(tab.status) || tab.waiting === true || tab.unread;
+	return isWorkingStatus(tab.status) || tab.waiting === true || tab.unread || tab.status === "error";
 }
 
-function tabPriority(tab: TabBarItem): number {
+function tabAttentionPriority(tab: TabBarItem): number {
 	if (isWorkingStatus(tab.status)) return 0;
-	if (tab.waiting) return 1;
-	if (tab.unread) return 2;
+	if (tab.waiting === true) return 1;
+	if (tab.unread || tab.status === "error") return 2;
 	return 3;
 }
 
 function compareTabOrder(left: TabBarItem, right: TabBarItem): number {
-	const priorityDifference = tabPriority(left) - tabPriority(right);
+	const priorityDifference = tabAttentionPriority(left) - tabAttentionPriority(right);
 	if (priorityDifference !== 0) return priorityDifference;
-	const activityDifference = (right.lastActivityAt ?? 0) - (left.lastActivityAt ?? 0);
-	if (activityDifference !== 0) return activityDifference;
-	const leftRank = left.recentRank >= 0 ? left.recentRank : Number.POSITIVE_INFINITY;
-	const rightRank = right.recentRank >= 0 ? right.recentRank : Number.POSITIVE_INFINITY;
-	return leftRank - rightRank;
+	const rightActivity = right.lastActivityAt ?? Number.POSITIVE_INFINITY;
+	const leftActivity = left.lastActivityAt ?? Number.POSITIVE_INFINITY;
+	if (rightActivity !== leftActivity) return rightActivity > leftActivity ? 1 : -1;
+	return 0;
 }
 
+/** Max inline agent chips for a terminal width before collapsing into `⋯ N hidden`. */
+export function inlineTabLimitForColumns(columns: number): number {
+	return Math.max(6, Math.floor(columns / 12) * 2);
+}
+
+/**
+ * Keep `targetTabId` revealed across inline cycling when it is outside the base inline strip.
+ * Activating an already-inline tab (or empty/Home target) preserves the previously revealed tab.
+ */
+export function nextRevealedHiddenTabId(
+	currentRevealedId: string | undefined,
+	tabs: readonly TabBarItem[],
+	targetTabId: string,
+	visibleTabLimit: number | undefined,
+): string | undefined {
+	if (!targetTabId || !tabs.some((tab) => tab.id === targetTabId)) return currentRevealedId;
+	const baseInlineIds = inlineTabIds({ tabs, activeId: "", visibleTabLimit });
+	return baseInlineIds.has(targetTabId) ? currentRevealedId : targetTabId;
+}
+
+/**
+ * Select which agent tabs appear in the inline strip (rendered in original tab order).
+ *
+ * Guarantees:
+ * - Active agent tab and explicitly revealed tab are never dropped by stale-hide or limit.
+ * - Working, waiting, unread, and errored tabs are never hidden behind stale-hide.
+ * - An all-stale workspace falls back to the most recently active tabs instead of an empty bar.
+ */
 export function inlineTabIds(model: TabBarModel): ReadonlySet<string> {
 	const limit = model.visibleTabLimit;
 	if (limit === undefined) return new Set(model.tabs.map((tab) => tab.id));
-	const active = model.tabs.find((tab) => tab.id === model.activeId);
+	if (limit <= 0 || model.tabs.length === 0) return new Set();
 	const now = Date.now();
-	const candidates =
+	const pinnedIds: string[] = [];
+	const activeTab = model.tabs.find((tab) => tab.id === model.activeId);
+	if (activeTab) pinnedIds.push(activeTab.id);
+	if (
+		model.revealedId &&
+		model.revealedId !== activeTab?.id &&
+		model.tabs.some((tab) => tab.id === model.revealedId)
+	) {
+		pinnedIds.push(model.revealedId);
+	}
+	const pinnedSet = new Set(pinnedIds.slice(0, limit));
+
+	const baseCandidates =
 		model.tabs.length <= MIN_TABS_BEFORE_STALE_HIDE
 			? model.tabs
 			: model.tabs.filter(
 					(tab) =>
-						tab.id === active?.id ||
 						keepsStaleTabVisible(tab) ||
 						tab.lastActivityAt === undefined ||
 						now - tab.lastActivityAt <= TAB_HIDE_AFTER_MS,
 				);
+	const fallbackPool =
+		baseCandidates.length > 0
+			? baseCandidates
+			: [...model.tabs].sort(compareTabOrder).slice(0, Math.min(model.tabs.length, limit, ALL_STALE_FALLBACK_TABS));
+	const candidateIds = new Set(fallbackPool.map((tab) => tab.id));
+	for (const id of pinnedSet) candidateIds.add(id);
+	const candidates = model.tabs.filter((tab) => candidateIds.has(tab.id));
 	if (candidates.length <= limit) return new Set(candidates.map((tab) => tab.id));
-	const recent = [...candidates]
-		.filter((tab) => tab.id !== active?.id)
-		.sort(compareTabOrder)
-		.slice(0, Math.max(0, limit - (active ? 1 : 0)));
-	return new Set([...(active ? [active.id] : []), ...recent.map((tab) => tab.id)]);
+
+	const selected = new Set(pinnedSet);
+	const remaining = [...candidates].filter((tab) => !selected.has(tab.id)).sort(compareTabOrder);
+	for (const tab of remaining) {
+		if (selected.size >= limit) break;
+		selected.add(tab.id);
+	}
+	return selected;
 }
 
 export class TabBar implements Component {
@@ -490,31 +542,17 @@ export class TabBar implements Component {
 		return [truncateToWidth(chip, width, ""), markPainter(RULE_CHAR.repeat(width))];
 	}
 
-	/** Select the active tab and the most recently focused tabs for the inline strip. */
+	/** Select the inline agent tabs in their stable workspace order. */
 	private visibleTabs(model: TabBarModel): readonly TabBarItem[] {
 		const inlineIds = inlineTabIds(model);
-		const visible = model.tabs.filter((tab) => inlineIds.has(tab.id));
-		const ordered = [...visible].sort((left, right) => {
-			if (left.id === model.activeId) return -1;
-			if (right.id === model.activeId) return 1;
-			return compareTabOrder(left, right);
-		});
-		if (!model.more) return ordered;
-		return [
-			...ordered,
-			{
-				id: model.more.id,
-				title: model.more.label,
-				status: "idle",
-				unread: false,
-				recentRank: -1,
-			},
-		];
+		return model.tabs.filter((tab) => inlineIds.has(tab.id));
 	}
+
 	/**
 	 * Cheapest chip layout that fits `width`: the packed rows when every chip fits, otherwise
-	 * the window {@link findWindow} prefers, and the active chip alone when nothing fits. Home
-	 * abbreviates before the window search gives chips up.
+	 * the window {@link findWindow} prefers (or a unified pinned-more window when `model.more`
+	 * is set so `⋯ N hidden` is never pushed off-screen or duplicated beside `+N …`), and the
+	 * active chip alone when nothing fits. Home abbreviates before giving chips up.
 	 */
 	private resolveChipWindow(
 		model: TabBarModel,
@@ -524,6 +562,14 @@ export class TabBar implements Component {
 		markPainter: (text: string) => string,
 	): ChipLayout {
 		const total = tabs.length;
+		const more = model.more;
+		const collapsedCount = Math.max(0, model.tabs.length - total);
+		const makeMoreChip = (hiddenCount: number): Chip => {
+			const label = hiddenCount === collapsedCount ? more!.label : `⋯ ${hiddenCount} hidden`;
+			const item: TabBarItem = { id: more!.id, title: label, status: "idle", unread: false, recentRank: -1 };
+			return { id: more!.id, text: renderChip(item, false, markPainter), width: chipVisibleWidth(item) };
+		};
+
 		// The window search may measure off-screen chips, but only visible chips need painting.
 		const measuredWidths = new Array<number | undefined>(total);
 		const widthAt = (index: number): number => {
@@ -550,12 +596,19 @@ export class TabBar implements Component {
 		const home = model.home;
 		const homeActive = home !== undefined && model.activeId === home.id;
 		const fullHomeText = home ? ` ${home.label} ` : undefined;
-		/** Pack all agent chips with the given leading Home chip; undefined when they overflow. */
+		const baseMoreWidth = more ? makeMoreChip(collapsedCount).width : 0;
+		const totalWithMore = more ? total + 1 : total;
+		const widthAtWithMore = (index: number): number => (index < total ? widthAt(index) : baseMoreWidth);
+
+		/** Pack all inline chips (plus the trailing `more` chip when present); undefined on overflow. */
 		const packAllWithHome = (homeText: string | undefined): { prefix: number; budget: number } | undefined => {
 			const prefix = homeText === undefined ? 0 : visibleWidth(homeText) + 1;
 			const budget = width - prefix;
 			if (budget <= 0) return undefined;
-			return greedyMaxEnd(0, total, widthAt, budget, maxRows) === total - 1 ? { prefix, budget } : undefined;
+			if (totalWithMore === 0) return { prefix, budget };
+			return greedyMaxEnd(0, totalWithMore, widthAtWithMore, budget, maxRows) === totalWithMore - 1
+				? { prefix, budget }
+				: undefined;
 		};
 
 		let homeText = fullHomeText;
@@ -567,13 +620,52 @@ export class TabBar implements Component {
 		const prefix = packedAll?.prefix ?? (homeText === undefined ? 0 : visibleWidth(homeText) + 1);
 
 		if (packedAll) {
-			const rows = packRenderedChips(renderRange(0, total - 1), packedAll.budget, maxRows)!;
+			const chips = total > 0 ? renderRange(0, total - 1) : [];
+			if (more) chips.push(makeMoreChip(collapsedCount));
+			const rows = packRenderedChips(chips, packedAll.budget, maxRows)!;
 			return { rows, homeText, prefix, hiddenLeft: 0, hiddenRight: 0, homeId: home?.id };
 		}
 
 		const activeIndex = tabs.findIndex((item) => item.id === model.activeId);
 		const preferred = activeIndex >= 0 ? activeIndex : 0;
-		const candidate = this.findWindow(total, preferred, width, maxRows, prefix, widthAt);
+
+		if (more && total > 0) {
+			const budget = Math.max(1, width - prefix);
+			const pinnedFit = this.findWindowWithMore(
+				total,
+				preferred,
+				budget,
+				maxRows,
+				widthAt,
+				(hiddenInWindow) => makeMoreChip(collapsedCount + hiddenInWindow).width,
+			);
+			if (pinnedFit) {
+				const hiddenCount = collapsedCount + pinnedFit.hiddenLeft + pinnedFit.hiddenRight;
+				const chips = [...renderRange(pinnedFit.start, pinnedFit.end), makeMoreChip(hiddenCount)];
+				const rows = packRenderedChips(chips, budget, maxRows)!;
+				return { rows, homeText, prefix, hiddenLeft: 0, hiddenRight: 0, homeId: home?.id };
+			}
+			// Ultra-narrow fallback: keep active chip (truncated) beside the pinned `more` chip when room allows.
+			const item = tabs[preferred]!;
+			const rendered = renderChip(item, item.id === model.activeId, markPainter);
+			const moreChip = makeMoreChip(collapsedCount + total - 1);
+			if (budget > moreChip.width + 6) {
+				const maxChipWidth = budget - moreChip.width - 1;
+				const chipWidth = widthAt(preferred);
+				const text = chipWidth > maxChipWidth ? truncateToWidth(rendered, maxChipWidth, ELLIPSIS) : rendered;
+				const finalWidth = chipWidth > maxChipWidth ? visibleWidth(text) : chipWidth;
+				return {
+					rows: [[{ id: item.id, text, width: finalWidth }, moreChip]],
+					homeText,
+					prefix,
+					hiddenLeft: 0,
+					hiddenRight: 0,
+					homeId: home?.id,
+				};
+			}
+		}
+
+		const candidate = total > 0 ? this.findWindow(total, preferred, width, maxRows, prefix, widthAt) : undefined;
 		if (candidate) {
 			const rows = packRenderedChips(renderRange(candidate.start, candidate.end), candidate.budget, maxRows)!;
 			return {
@@ -601,6 +693,51 @@ export class TabBar implements Component {
 			hiddenRight: 0,
 			homeId: home?.id,
 		};
+	}
+
+	/**
+	 * Optimal window `[start..end]` containing `preferred` that packs alongside a pinned
+	 * trailing `⋯ N hidden` chip (whose count folds in any horizontally clipped inline tabs).
+	 */
+	private findWindowWithMore(
+		total: number,
+		preferred: number,
+		budget: number,
+		maxRows: number,
+		widthAt: (index: number) => number,
+		moreWidthForHidden: (hiddenInWindow: number) => number,
+	): WindowRangeFit | undefined {
+		let best: WindowRangeFit | undefined;
+		for (let start = preferred; start >= 0; start -= 1) {
+			const maxEnd = greedyMaxEnd(start, total, widthAt, budget, maxRows);
+			if (maxEnd < preferred) break;
+			for (let end = maxEnd; end >= preferred; end -= 1) {
+				const hiddenLeft = start;
+				const hiddenRight = total - 1 - end;
+				const moreWidth = moreWidthForHidden(hiddenLeft + hiddenRight);
+				const count = end - start + 2;
+				const packedEnd = greedyMaxEnd(
+					0,
+					count,
+					(offset) => (offset <= end - start ? widthAt(start + offset) : moreWidth),
+					budget,
+					maxRows,
+				);
+				if (packedEnd === count - 1) {
+					const candidate: WindowRangeFit = {
+						start,
+						end,
+						budget,
+						visible: end - start + 1,
+						hiddenLeft,
+						hiddenRight,
+					};
+					if (prefersWindow(candidate, best)) best = candidate;
+					break;
+				}
+			}
+		}
+		return best;
 	}
 
 	/** Paint the resolved rows, recording the hit region each chip covers. */
@@ -631,13 +768,13 @@ export class TabBar implements Component {
 				x += homeWidth;
 			}
 			const leftHint = overflowHint("left", hiddenLeft);
+			if (isFirst && homeText !== undefined && (rowChips.length > 0 || leftHint !== undefined)) {
+				line += " ";
+				x += 1;
+			}
 			if (isFirst && leftHint !== undefined) {
 				line += theme.fg("dim", leftHint);
 				x += overflowHintWidth("left", hiddenLeft);
-			}
-			if (isFirst && homeText !== undefined && rowChips.length > 0) {
-				line += " ";
-				x += 1;
 			}
 			for (let index = 0; index < rowChips.length; index += 1) {
 				const chip = rowChips[index]!;

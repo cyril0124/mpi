@@ -125,7 +125,7 @@ export interface OverlayPickerControllerHost {
 	activateTabById(id: string): Promise<void>;
 	notifyToast(type: ToastType, message: string): void;
 	showCommandPalette(): void;
-	showTabJump(): void;
+	showTabJump(options?: { focusHidden?: boolean }): void;
 	runCommandFromPalette(name: string): void;
 	rowsBelowTranscript(): number;
 	showError(message: string): void;
@@ -286,7 +286,7 @@ export class OverlayPickerController {
 		this.host.showTabJump();
 	}
 
-	showTabJump(): void {
+	showTabJump(options?: { focusHidden?: boolean }): void {
 		// A selector in the editor slot (tree, model, resume) or an overlay of this fork already
 		// owns the keyboard, and opening over either would leave its close path unrun. An
 		// extension dialog is different: the overlay stack hands it back its focus when Tab Jump
@@ -299,10 +299,18 @@ export class OverlayPickerController {
 			TAB_JUMP_MIN_VISIBLE_ROWS,
 			Math.floor(this.host.ui.terminal.rows * TAB_JUMP_MAX_ROWS_SHARE),
 		);
+		const entries = this.tabJumpEntries(model);
+		const initialTargetId =
+			options?.focusHidden === true
+				? (entries
+						.filter((entry) => entry.hidden === true)
+						.sort((left, right) => (right.lastActivityAt ?? 0) - (left.lastActivityAt ?? 0))[0]?.id ??
+					(model.activeId || HOME_TAB_ID))
+				: model.activeId || HOME_TAB_ID;
 		let handle: OverlayHandle | undefined;
 		const overlay = new TabJumpComponent(
-			this.tabJumpEntries(model),
-			model.activeId || HOME_TAB_ID,
+			entries,
+			initialTargetId,
 			maxVisibleRows,
 			(id) => {
 				handle?.hide();
@@ -404,7 +412,7 @@ export class OverlayPickerController {
 				unread: tab.unread,
 				waiting: tab.waiting,
 				color: tab.color,
-				lastActivityAt: tabSessionLastActivityAt(tabsById.get(tab.id)),
+				lastActivityAt: tab.lastActivityAt ?? tabSessionLastActivityAt(tabsById.get(tab.id)),
 				hidden: !inlineIds.has(tab.id),
 			})),
 		];

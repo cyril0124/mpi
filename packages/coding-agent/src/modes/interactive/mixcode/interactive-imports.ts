@@ -171,7 +171,10 @@ export {
 	InlineWidgetsComponent,
 	type InlineWidgetTabState,
 } from "../components/mixcode/inline-widgets/inline-widgets.ts";
-export { formatCompactTabSwitchToast } from "../components/mixcode/input-dock/compact-status.ts";
+export {
+	formatCompactInlineTabSwitchToast,
+	formatCompactTabSwitchToast,
+} from "../components/mixcode/input-dock/compact-status.ts";
 export {
 	type ComposerContext,
 	composerPlaceholder,
@@ -184,6 +187,7 @@ export { primaryKeyGlyphText } from "../components/mixcode/key-hints.ts";
 export { setMessageClockHidden } from "../components/mixcode/message-clock.ts";
 export {
 	inlineTabIds,
+	inlineTabLimitForColumns,
 	TAB_BAR_MORE_ID,
 	TabBar,
 	type TabBarItem,

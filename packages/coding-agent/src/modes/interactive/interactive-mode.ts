@@ -242,7 +242,7 @@ import {
 	type FollowUpQueueState,
 	ForkCommands,
 	flushSteerQueue,
-	formatCompactTabSwitchToast,
+	formatCompactInlineTabSwitchToast,
 	getConsoleHistory,
 	HOME_BACKDROP_MIN_HEIGHT,
 	HOME_BACKDROP_MIN_WIDTH,
@@ -270,6 +270,7 @@ import {
 	type InputMetaData,
 	InteractiveCtlHost,
 	inlineTabIds,
+	inlineTabLimitForColumns,
 	interruptArmMessage,
 	isAgentsSurfaceActive,
 	isAllowedHomeLauncherCommand,
@@ -8075,6 +8076,7 @@ export class InteractiveMode {
 			openWorkdirPicker: (options) => InteractiveMode.workdirFor(mode).openPicker(options),
 			createLaunchTab: (workdir) => mode.createLaunchTab(workdir),
 			notifyToast: (type, message) => mode.notifyToast(type, message),
+			hideToast: () => mode.hideToast(),
 			showError: (message) => mode.showError(message),
 			submitHomeCommand: (text) => mode.submitHomeCommand(text),
 			recordPromptHistory: (text, tab) => mode.recordPromptHistory(text, tab),
@@ -8200,7 +8202,7 @@ export class InteractiveMode {
 			activateTabById: (id) => mode.activateTabById(id),
 			notifyToast: (type, message) => mode.notifyToast(type, message),
 			showCommandPalette: () => mode.showCommandPalette(),
-			showTabJump: () => mode.showTabJump(),
+			showTabJump: (options) => mode.showTabJump(options),
 			runCommandFromPalette: (name) => mode.runCommandFromPalette(name),
 			rowsBelowTranscript: () => mode.rowsBelowTranscript(),
 			showError: (message) => mode.showError(message),
@@ -8491,11 +8493,13 @@ export class InteractiveMode {
 				? this.restoringTabBarItems(activeId)
 				: manager.list().map((tab) => this.tabBarItem(tab, activeId));
 		const agentChrome = this.tabRuleChrome();
-		const inlineTabLimit = Math.max(6, Math.floor(this.ui.terminal.columns / 12) * 2);
-		const inlineIds = inlineTabIds({ tabs, activeId, visibleTabLimit: inlineTabLimit });
+		const inlineTabLimit = inlineTabLimitForColumns(this.ui.terminal.columns);
+		const revealedId = this.tabs?.revealedHiddenTabId;
+		const inlineIds = inlineTabIds({ tabs, activeId, visibleTabLimit: inlineTabLimit, revealedId });
 		return {
 			tabs,
 			activeId,
+			revealedId,
 			visibleTabLimit: inlineTabLimit,
 			...(tabs.length > inlineIds.size
 				? { more: { id: TAB_BAR_MORE_ID, label: `⋯ ${tabs.length - inlineIds.size} hidden` } }
@@ -8598,7 +8602,8 @@ export class InteractiveMode {
 		const currentId = this.homeSelection.active ? HOME_TAB_ID : (this.activeTabIdForUi ?? manager.getActive().id);
 		// Skip placeholder rows whose runtimes have not been built yet during startup restore,
 		// so Tab/Shift+Tab keeps cycling among Home and already-loaded tabs instead of stalling.
-		const liveRoster = this.homeRoster().filter((entry) => entry.tab !== undefined);
+		const inlineIds = inlineTabIds(this.getTabBarModel());
+		const liveRoster = this.homeRoster().filter((entry) => entry.tab !== undefined && inlineIds.has(entry.id));
 		const nextId = nextTabId(currentId, liveRoster, delta);
 		if (nextId === currentId) return;
 		if (nextId === HOME_TAB_ID) {
@@ -8668,6 +8673,7 @@ export class InteractiveMode {
 	private async activateTab(tab: AgentTab): Promise<void> {
 		const manager = this.tabManager;
 		if (!manager) return;
+		this.tabs?.rememberRevealedHiddenTab(this.getTabBarModel(), tab.id);
 		if (!tab.runtime) {
 			await InteractiveMode.restoreFor(this).activateDeferredTab(tab, async (loaded) => {
 				const leavingHome = this.homeSelection.active;
@@ -9160,6 +9166,7 @@ export class InteractiveMode {
 		if (!tab.runtime) return;
 		const previousTabId = this.activeTabIdForUi;
 		const wasHome = this.homeSelection.active;
+		if (!homeBehind) this.tabs?.rememberRevealedHiddenTab(this.getTabBarModel(), tab.id);
 		await InteractiveMode.handoverFor(this).switchActiveTab(tab, homeBehind);
 		if (this.runtimeHost === tab.runtime) {
 			this.programResumeTabId = tab.id;
@@ -9169,7 +9176,7 @@ export class InteractiveMode {
 			const switchedSurface = (previousTabId !== undefined && previousTabId !== tab.id) || wasHome;
 			if (!homeBehind && switchedSurface && this.compactActive()) {
 				const tabs = this.tabManager?.list() ?? [tab];
-				this.notifyToast("info", formatCompactTabSwitchToast(tabs, tab));
+				this.notifyToast("info", formatCompactInlineTabSwitchToast(tabs, inlineTabIds(this.getTabBarModel()), tab));
 			}
 		}
 	}
@@ -10703,8 +10710,8 @@ export class InteractiveMode {
 		InteractiveMode.overlayPickerFor(this).handleTabJumpShortcut();
 	}
 
-	private showTabJump(): void {
-		InteractiveMode.overlayPickerFor(this).showTabJump();
+	private showTabJump(options?: { focusHidden?: boolean }): void {
+		InteractiveMode.overlayPickerFor(this).showTabJump(options);
 	}
 
 	private runCommandFromPalette(name: string): void {
@@ -11034,7 +11041,7 @@ export class InteractiveMode {
 					// would switch tabs under a surface the user is working in.
 					if (this.ui.hasCapturingOverlay() || this.activeSelectorToken !== undefined) return;
 					if (id === TAB_BAR_MORE_ID) {
-						this.showTabJump();
+						this.showTabJump({ focusHidden: true });
 						return;
 					}
 					if (id === HOME_TAB_ID) {

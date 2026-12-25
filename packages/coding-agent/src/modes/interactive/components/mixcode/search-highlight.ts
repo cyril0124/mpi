@@ -58,10 +58,13 @@ function matchedIndices(query: string, text: string): Set<number> {
 	return indices;
 }
 
+const DEFAULT_BACKGROUND_ANSI = "\x1b[49m";
+
 /** Paint the characters the query matched, the way the rest of the UI marks search hits. */
 export function highlightMatches(text: string, query: string, baseStyle?: (text: string) => string): string {
 	const indices = matchedIndices(query, text);
 	if (indices.size === 0) return baseStyle ? baseStyle(text) : text;
+	const hasMatchBg = theme.getBgAnsi("searchMatchBg") !== DEFAULT_BACKGROUND_ANSI;
 	let painted = "";
 	let run = "";
 	const flushRun = (): void => {
@@ -75,7 +78,9 @@ export function highlightMatches(text: string, query: string, baseStyle?: (text:
 			// The matched characters carry the hit style, so a row's own style must stop before
 			// them: nesting it around the hit would lose it after the hit's reset.
 			flushRun();
-			painted += theme.bg("searchMatchBg", theme.fg("searchMatchText", character));
+			painted += hasMatchBg
+				? theme.bg("searchMatchBg", theme.fg("searchMatchText", character))
+				: theme.bold(theme.underline(theme.fg("accent", character)));
 		} else {
 			run += character;
 		}

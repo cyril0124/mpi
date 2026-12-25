@@ -78,4 +78,55 @@ describe("TabJumpComponent", () => {
 		expect(filteredRow).toContain(`${cyanPrefix}ored`);
 		expect(filteredRow).not.toContain(`${cyanPrefix}colored`);
 	});
+
+	it("aligns visible and hidden columns, sorts hidden rows most-recent-first when unfiltered, and keeps fuzzy rank when searching", () => {
+		const now = Date.now();
+		const activated: string[] = [];
+		const jump = new TabJumpComponent(
+			[
+				{
+					id: "01a2a05d-1111-2222-3333-444444444444",
+					title: "build-logging",
+					status: "idle",
+					unread: false,
+					lastActivityAt: now - 3600_000,
+				},
+				{
+					id: "01a19aeb-1111-2222-3333-444444444444",
+					title: "oldest-stale",
+					status: "idle",
+					unread: false,
+					hidden: true,
+					lastActivityAt: now - 50 * 86_400_000,
+				},
+				{
+					id: "01a1e315-1111-2222-3333-444444444444",
+					title: "billing",
+					status: "idle",
+					unread: false,
+					hidden: true,
+					lastActivityAt: now - 8 * 86_400_000,
+				},
+			],
+			"01a2a05d-1111-2222-3333-444444444444",
+			10,
+			(id) => activated.push(id),
+			() => {},
+		);
+
+		const lines = jump.render(90).map((line) => stripTerminalSequences(line));
+		const inlineRow = lines.find((line) => line.includes("build-logging"))!;
+		const newerHiddenRow = lines.find((line) => line.includes("billing"))!;
+		const olderHiddenRow = lines.find((line) => line.includes("oldest-stale"))!;
+		// Left title column must align identically across inline and hidden rows.
+		expect(inlineRow.indexOf("build-logging")).toBe(newerHiddenRow.indexOf("billing"));
+		expect(newerHiddenRow.indexOf("billing")).toBe(olderHiddenRow.indexOf("oldest-stale"));
+		// Unfiltered hidden rows are ordered most-recent-first (8d ahead of 50d).
+		expect(lines.indexOf(newerHiddenRow)).toBeLessThan(lines.indexOf(olderHiddenRow));
+
+		// Searching for exact hidden title "billing" must rank it ahead of weak inline fuzzy match "build-logging".
+		for (const ch of "billing") jump.handleInput(ch);
+		jump.handleInput("\r");
+		expect(activated).toEqual(["01a1e315-1111-2222-3333-444444444444"]);
+	});
 });

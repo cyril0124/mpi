@@ -3,6 +3,7 @@ import type { AgentSessionRuntime, CreateAgentSessionRuntimeFactory } from "../.
 import { SharedTabLayout } from "../../../../core/mixcode/multi-tab/shared-tab-layout.ts";
 import { type AgentTab, type LayoutChangeReason, TabManager } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { raceWithAbortSignal } from "../../../../utils/abort.ts";
+import { nextRevealedHiddenTabId, type TabBarModel } from "../../components/mixcode/multi-tab/tab-bar.ts";
 import {
 	handleCloseTab,
 	handleNewTab,
@@ -47,6 +48,7 @@ export class TabController {
 	readonly manager: TabManager | undefined;
 	readonly sharedLayout: SharedTabLayout | undefined;
 	private readonly onTabOpened: (tab: AgentTab) => void;
+	private revealedTabId: string | undefined;
 
 	constructor(options: TabControllerOptions) {
 		this.manager = undefined;
@@ -62,7 +64,10 @@ export class TabController {
 			agentDir: options.agentDir,
 			onTabsChanged: options.onTabsChanged,
 			onLayoutChanged: options.onLayoutChanged,
-			onTabClosed: options.onTabClosed,
+			onTabClosed: (tabId, removedIndex) => {
+				if (this.revealedTabId === tabId) this.revealedTabId = undefined;
+				options.onTabClosed(tabId, removedIndex);
+			},
 			onTabSettled: options.onTabSettled,
 			onBackgroundCompletion: options.onBackgroundCompletion,
 			onBackgroundRunFailed: options.onBackgroundRunFailed,
@@ -79,6 +84,16 @@ export class TabController {
 			onTabOpened: options.onTabOpened,
 			onError: options.onError,
 		});
+	}
+
+	/** Hidden tab currently pinned into the inline strip after being explicitly activated. */
+	get revealedHiddenTabId(): string | undefined {
+		return this.revealedTabId;
+	}
+
+	/** Pin `targetTabId` into the inline strip when it lies outside the base inline set. */
+	rememberRevealedHiddenTab(model: TabBarModel, targetTabId: string): void {
+		this.revealedTabId = nextRevealedHiddenTabId(this.revealedTabId, model.tabs, targetTabId, model.visibleTabLimit);
 	}
 
 	/** Start shared layout publication after startup restore has settled. */

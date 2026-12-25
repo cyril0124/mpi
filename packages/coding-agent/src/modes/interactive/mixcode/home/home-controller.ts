@@ -124,6 +124,7 @@ export interface HomeControllerHost {
 	openWorkdirPicker(options: { startDir: string; onChoose: (dir: string) => void }): void;
 	createLaunchTab(workdir: string): Promise<AgentTab | undefined>;
 	notifyToast(type: ToastType, message: string): void;
+	hideToast?(): void;
 	showError(message: string): void;
 	submitHomeCommand(text: string): Promise<void>;
 	recordPromptHistory(text: string, tab: AgentTab | undefined): void;
@@ -358,6 +359,7 @@ export class HomeController {
 				this.host.leaveVimMode();
 				this.host.parkFooterForHome();
 				this.host.hideStatusForHome();
+				this.host.hideToast?.();
 				// Home owns the viewport now, so the tab behind it keeps its own row for its return.
 				if (this.host.activeTabIdForUi) this.host.captureScroll(this.host.activeTabIdForUi);
 			}

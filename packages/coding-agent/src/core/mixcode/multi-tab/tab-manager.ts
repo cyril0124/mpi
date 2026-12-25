@@ -8,7 +8,7 @@
  * including background ones, is subscribed here so the tab bar keeps showing
  * live status and unread completions.
  */
-import { existsSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { unlink } from "node:fs/promises";
 import type { AgentSession, AgentSessionEvent } from "../../agent-session.ts";
 import {
@@ -135,6 +135,98 @@ export function tabWorkdir(tab: AgentTab): string {
 	return tab.deferred?.workdir ?? process.cwd();
 }
 
+const DEFERRED_ACTIVITY_TAIL_BYTES = 256 * 1024;
+const DEFERRED_ACTIVITY_HEAD_BYTES = 4 * 1024;
+
+function parseMessageActivityLine(line: string): number | undefined {
+	if (!line.includes('"type":"message"') && !line.includes('"type": "message"')) return undefined;
+	try {
+		const entry = JSON.parse(line) as {
+			type?: string;
+			timestamp?: string;
+			message?: { role?: string; timestamp?: number };
+		};
+		if (entry.type !== "message") return undefined;
+		const role = entry.message?.role;
+		if (role !== "user" && role !== "assistant") return undefined;
+		const time =
+			typeof entry.message?.timestamp === "number" ? entry.message.timestamp : Date.parse(entry.timestamp ?? "");
+		return Number.isFinite(time) ? time : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function parseSessionHeaderTimestamp(line: string): number | undefined {
+	try {
+		const header = JSON.parse(line) as { timestamp?: string };
+		const time = Date.parse(header.timestamp ?? "");
+		return Number.isFinite(time) ? time : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Read the last user/assistant message timestamp from a deferred JSONL session file
+ * (falling back to the session header timestamp) so deferred and hydrated tabs compute
+ * the exact same activity age even when metadata writes bump file mtime.
+ */
+function readDeferredSessionLastActivityAt(sessionPath: string, fileSize: number): number | undefined {
+	if (fileSize <= 0) return undefined;
+	let fd: number | undefined;
+	try {
+		fd = openSync(sessionPath, "r");
+		const scanTail = (startOffset: number, byteLength: number): number | undefined => {
+			const buf = Buffer.allocUnsafe(byteLength);
+			const bytesRead = readSync(fd!, buf, 0, byteLength, startOffset);
+			if (bytesRead <= 0) return undefined;
+			const text = buf.toString("utf8", 0, bytesRead);
+			const lines = text.split("\n");
+			// Drop the first partial line when reading mid-file.
+			const firstIndex = startOffset > 0 ? 1 : 0;
+			for (let index = lines.length - 1; index >= firstIndex; index -= 1) {
+				const line = lines[index]!.trim();
+				if (!line) continue;
+				const time = parseMessageActivityLine(line);
+				if (time !== undefined) return time;
+			}
+			return undefined;
+		};
+
+		const tailLen = Math.min(fileSize, DEFERRED_ACTIVITY_TAIL_BYTES);
+		const tailStart = fileSize - tailLen;
+		const fromTail = scanTail(tailStart, tailLen);
+		if (fromTail !== undefined) return fromTail;
+
+		// Rare fallback: tail was filled by large tool results or metadata after the last message.
+		if (tailStart > 0) {
+			const fromWhole = scanTail(0, fileSize);
+			if (fromWhole !== undefined) return fromWhole;
+		}
+
+		// No user/assistant messages yet: use the session header timestamp from line 1.
+		const headLen = Math.min(fileSize, DEFERRED_ACTIVITY_HEAD_BYTES);
+		const headBuf = Buffer.allocUnsafe(headLen);
+		const headRead = readSync(fd, headBuf, 0, headLen, 0);
+		if (headRead > 0) {
+			const firstLine = headBuf.toString("utf8", 0, headRead).split("\n", 1)[0]?.trim();
+			if (firstLine) return parseSessionHeaderTimestamp(firstLine);
+		}
+		return undefined;
+	} catch {
+		return undefined;
+	} finally {
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+			} catch {
+				// ignore close errors
+			}
+		}
+	}
+}
+
 export function tabSessionLastActivityAt(tab: AgentTab | undefined): number | undefined {
 	if (!tab) return undefined;
 	if (tab.runtime) {
@@ -164,15 +256,18 @@ export function tabSessionLastActivityAt(tab: AgentTab | undefined): number | un
 	const sessionPath = deferred?.sessionPath;
 	if (!sessionPath || !deferred) return undefined;
 	let fileMtime: number;
+	let fileSize: number;
 	try {
-		fileMtime = statSync(sessionPath).mtimeMs;
+		const stat = statSync(sessionPath);
+		fileMtime = stat.mtimeMs;
+		fileSize = stat.size;
 	} catch {
 		return undefined;
 	}
 	if (tab.lastActivityFileMtime === fileMtime) return tab.lastActivityAt;
 	tab.lastActivityFileMtime = fileMtime;
-	tab.lastActivityAt = fileMtime;
-	return fileMtime;
+	tab.lastActivityAt = readDeferredSessionLastActivityAt(sessionPath, fileSize) ?? fileMtime;
+	return tab.lastActivityAt;
 }
 
 /** Session file path of a loaded or deferred tab, when known. */

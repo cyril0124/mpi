@@ -134,10 +134,23 @@ export function composeCompactRow(
 export function formatCompactTabSwitchToast(
 	tabs: readonly { readonly id: string; readonly title: string }[],
 	activeTab: { readonly id: string; readonly title: string },
+	hiddenCount = 0,
 ): string {
 	const index = tabs.findIndex((tab) => tab.id === activeTab.id);
-	if (tabs.length <= 1 || index < 0) return activeTab.title;
-	return `${index + 1}/${tabs.length} · ${activeTab.title}`;
+	const suffix = hiddenCount > 0 ? ` (+${hiddenCount} hidden)` : "";
+	if (tabs.length <= 1 || index < 0) return `${activeTab.title}${suffix}`;
+	return `${index + 1}/${tabs.length} · ${activeTab.title}${suffix}`;
+}
+
+/** Format a compact tab-switch toast against the inline tab strip when tabs are hidden. */
+export function formatCompactInlineTabSwitchToast(
+	allTabs: readonly { readonly id: string; readonly title: string }[],
+	inlineIds: ReadonlySet<string>,
+	activeTab: { readonly id: string; readonly title: string },
+): string {
+	const inlineTabs = allTabs.filter((tab) => inlineIds.has(tab.id));
+	const toastTabs = inlineTabs.length > 0 ? inlineTabs : allTabs;
+	return formatCompactTabSwitchToast(toastTabs, activeTab, Math.max(0, allTabs.length - toastTabs.length));
 }
 
 function formatPlan(
