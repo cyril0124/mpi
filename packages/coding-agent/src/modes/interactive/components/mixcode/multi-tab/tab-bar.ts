@@ -375,6 +375,23 @@ function keepsStaleTabVisible(tab: TabBarItem): boolean {
 	return isWorkingStatus(tab.status) || tab.waiting === true || tab.unread;
 }
 
+function tabPriority(tab: TabBarItem): number {
+	if (isWorkingStatus(tab.status)) return 0;
+	if (tab.waiting) return 1;
+	if (tab.unread) return 2;
+	return 3;
+}
+
+function compareTabOrder(left: TabBarItem, right: TabBarItem): number {
+	const priorityDifference = tabPriority(left) - tabPriority(right);
+	if (priorityDifference !== 0) return priorityDifference;
+	const activityDifference = (right.lastActivityAt ?? 0) - (left.lastActivityAt ?? 0);
+	if (activityDifference !== 0) return activityDifference;
+	const leftRank = left.recentRank >= 0 ? left.recentRank : Number.POSITIVE_INFINITY;
+	const rightRank = right.recentRank >= 0 ? right.recentRank : Number.POSITIVE_INFINITY;
+	return leftRank - rightRank;
+}
+
 export function inlineTabIds(model: TabBarModel): ReadonlySet<string> {
 	const limit = model.visibleTabLimit;
 	if (limit === undefined) return new Set(model.tabs.map((tab) => tab.id));
@@ -393,19 +410,7 @@ export function inlineTabIds(model: TabBarModel): ReadonlySet<string> {
 	if (candidates.length <= limit) return new Set(candidates.map((tab) => tab.id));
 	const recent = [...candidates]
 		.filter((tab) => tab.id !== active?.id)
-		.sort((left, right) => {
-			const priority = (tab: TabBarItem): number =>
-				isWorkingStatus(tab.status) ? 0 : tab.waiting ? 1 : tab.unread ? 2 : 3;
-			const leftPriority = priority(left);
-			const rightPriority = priority(right);
-			if (leftPriority !== rightPriority) return leftPriority - rightPriority;
-			const leftActivity = left.lastActivityAt ?? 0;
-			const rightActivity = right.lastActivityAt ?? 0;
-			if (leftActivity !== rightActivity) return rightActivity - leftActivity;
-			const leftRank = left.recentRank >= 0 ? left.recentRank : Number.POSITIVE_INFINITY;
-			const rightRank = right.recentRank >= 0 ? right.recentRank : Number.POSITIVE_INFINITY;
-			return leftRank - rightRank;
-		})
+		.sort(compareTabOrder)
 		.slice(0, Math.max(0, limit - (active ? 1 : 0)));
 	return new Set([...(active ? [active.id] : []), ...recent.map((tab) => tab.id)]);
 }
@@ -489,9 +494,14 @@ export class TabBar implements Component {
 	private visibleTabs(model: TabBarModel): readonly TabBarItem[] {
 		const inlineIds = inlineTabIds(model);
 		const visible = model.tabs.filter((tab) => inlineIds.has(tab.id));
-		if (!model.more) return visible;
+		const ordered = [...visible].sort((left, right) => {
+			if (left.id === model.activeId) return -1;
+			if (right.id === model.activeId) return 1;
+			return compareTabOrder(left, right);
+		});
+		if (!model.more) return ordered;
 		return [
-			...visible,
+			...ordered,
 			{
 				id: model.more.id,
 				title: model.more.label,

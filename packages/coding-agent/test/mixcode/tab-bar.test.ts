@@ -62,7 +62,7 @@ describe("tab bar layout", () => {
 		);
 		const lines = bar.render(80);
 		expect(lines).toHaveLength(2);
-		expect(plain(lines[0]!)).toBe(" - tab0  ▌- tab1   - tab2 ");
+		expect(plain(lines[0]!)).toBe("▌- tab1   - tab0   - tab2 ");
 		expect(lines[1]).toBe("─".repeat(80));
 	});
 
@@ -83,10 +83,10 @@ describe("tab bar layout", () => {
 		);
 		const lines = bar.render(40).map(plain);
 		expect(lines).toHaveLength(4);
-		expect(lines[0]!.startsWith(" +7 … ")).toBe(true);
-		// The left hint leads row 0; continuation rows indent to the same column.
+		expect(lines[0]!.startsWith("▌- tab15 ")).toBe(true);
+		// The active chip leads row 0; continuation rows align with the first chip column.
 		expect(lines[1]!.indexOf("- tab")).toBe(lines[0]!.indexOf("- tab"));
-		expect(lines[2]!.includes("▌")).toBe(true);
+		expect(lines.join("")).toContain("▌");
 		expect(lines[3]).toBe("─".repeat(40));
 		for (const line of lines.slice(0, 3)) expect(line.length).toBeLessThanOrEqual(40);
 	});
@@ -141,7 +141,7 @@ describe("tab bar layout", () => {
 		expect(wide.join("")).not.toContain("│");
 		const rows = bar.render(28).map(plain);
 		expect(rows).toHaveLength(3);
-		expect(rows.join("").match(/tab\d/g)).toEqual(["tab1", "tab2", "tab3", "tab9"]);
+		expect(rows.join("").match(/tab\d/g)).toEqual(["tab9", "tab0", "tab1", "tab2"]);
 		expect(rows[1]).not.toContain("⋯ 5 hidden");
 		expect(rows[1]).not.toContain("- More");
 		const moreRow = wide.findIndex((line) => line.includes("⋯"));
@@ -165,7 +165,7 @@ describe("tab bar layout", () => {
 			() => tabs,
 			() => {},
 		);
-		expect(bar.render(28).map(plain).join("").match(/tab\d/g)).toEqual(["tab3", "tab4", "tab5", "tab9"]);
+		expect(bar.render(28).map(plain).join("").match(/tab\d/g)).toEqual(["tab9", "tab3", "tab4", "tab5"]);
 	});
 
 	it("shows all tabs when the workspace has room, regardless of age", () => {
@@ -518,12 +518,14 @@ describe("tab bar overflow window equivalence", () => {
 			const fullHomePrefix = home ? ` ${home.label} `.length + 1 : 0;
 			const abbreviated = home !== undefined && ` ${home.label} `.length / Math.max(1, testCase.width) > 0.15;
 			const prefix = home ? (abbreviated ? " H ".length + 1 : fullHomePrefix) : 0;
-			const expected = bruteForceVisibleRange(titles, testCase.preferred, testCase.width, testCase.maxRows, prefix)!;
+			const orderedTitles = [titles[testCase.preferred]!, ...titles.filter((_, i) => i !== testCase.preferred)];
+			const expected = bruteForceVisibleRange(orderedTitles, 0, testCase.width, testCase.maxRows, prefix)!;
 
-			expect(chipRows).toContain(`- ${titles[expected.start]} `);
-			expect(chipRows).toContain(`- ${titles[expected.end]} `);
+			expect(chipRows).toContain(`- ${orderedTitles[expected.start]} `);
+			expect(chipRows).toContain(`- ${orderedTitles[expected.end]} `);
 			if (expected.start > 0) expect(chipRows).toContain(`+${expected.start} …`);
-			if (expected.end < testCase.count - 1) expect(chipRows).toContain(`… +${testCase.count - 1 - expected.end}`);
+			if (expected.end < orderedTitles.length - 1)
+				expect(chipRows).toContain(`… +${orderedTitles.length - 1 - expected.end}`);
 		}
 	});
 
