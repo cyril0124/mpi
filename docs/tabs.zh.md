@@ -22,7 +22,7 @@
 
 | 命令 | 行为 |
 | --- | --- |
-| `/new-session [--focus\|--no-focus] [title]` | 新建标签页，可选标题。默认聚焦新标签页，`--no-focus` 保持当前标签页聚焦。参数非法时报 `Usage: /new-session [--focus\|--no-focus] [title]`。 |
+| `/new-session [--focus\|--no-focus] [title]` | 新建标签页，可选标题。在 agent 标签页中执行时紧邻当前标签页右侧插入，在 MixCode Home 中执行时追加到末尾。默认聚焦新标签页，`--no-focus` 保持当前标签页聚焦。参数非法时报 `Usage: /new-session [--focus\|--no-focus] [title]`。 |
 | `/clone` | 把当前分支复制成一个新标签页，标题为 `<当前标题>-cloned`，并聚焦新标签页。原标签页保留会话文件并保持打开，之后两个标签页各自改动互不影响。 |
 | `/close-session [yes]` | 关闭当前标签页，保留会话文件。`yes` 跳过确认。 |
 | `/close-all-sessions` | 关闭除当前标签页外的所有标签页。确认需逐字键入 `CLOSE`，随后询问是否先把当前标签页布局保存到 `.pi/<name>.tabs.json`；会话文件保留。 |

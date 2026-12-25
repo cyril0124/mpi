@@ -132,8 +132,13 @@ export class TabController {
 	}
 
 	/** Run a tab lifecycle command against this controller's owned tab set. */
-	async createTab(host: TabLifecycleHost, title?: string, focus = true): Promise<void> {
-		const tab = await handleNewTab(host, title, focus);
+	async createTab(
+		host: TabLifecycleHost,
+		title?: string,
+		focus = true,
+		options?: { afterTabId?: string },
+	): Promise<void> {
+		const tab = await handleNewTab(host, title, focus, options);
 		// Locally created tabs queue the same background bind a peer-opened tab gets. A tab created
 		// without focus is never switched to, so nothing else would load its extensions.
 		if (tab) this.onTabOpened(tab);

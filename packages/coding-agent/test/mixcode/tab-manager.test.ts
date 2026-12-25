@@ -453,3 +453,44 @@ describe("bash activity status coordination", () => {
 		expect(tab.status).toBe("idle");
 	});
 });
+
+describe("tab placement on createTab", () => {
+	it("inserts immediately to the right of afterTabId and falls back to appending when omitted or unknown", async () => {
+		const { manager } = createManager(stubRuntime(), (async () => stubRuntime()) as never);
+		const first = manager.getActive();
+		const second = await manager.createTab({ title: "Second", workdir: "/tmp" });
+		const third = await manager.createTab({ title: "Third", workdir: "/tmp" });
+		expect(manager.list().map((tab) => tab.title)).toEqual(["Agent-01", "Second", "Third"]);
+
+		const nextToSecond = await manager.createTab({ title: "NextToSecond", workdir: "/tmp", afterTabId: second.id });
+		expect(manager.list().map((tab) => tab.title)).toEqual(["Agent-01", "Second", "NextToSecond", "Third"]);
+		expect(manager.getActive().id).toBe(nextToSecond.id);
+
+		const nextToFirst = await manager.createTab({
+			title: "NextToFirst",
+			workdir: "/tmp",
+			afterTabId: first.id,
+			focus: false,
+		});
+		expect(manager.list().map((tab) => tab.title)).toEqual([
+			"Agent-01",
+			"NextToFirst",
+			"Second",
+			"NextToSecond",
+			"Third",
+		]);
+		expect(manager.getActive().id).toBe(nextToSecond.id);
+		expect(nextToFirst.id).toBeDefined();
+
+		await manager.createTab({ title: "UnknownAnchor", workdir: "/tmp", afterTabId: "missing-tab-id" });
+		expect(manager.list().map((tab) => tab.title)).toEqual([
+			"Agent-01",
+			"NextToFirst",
+			"Second",
+			"NextToSecond",
+			"Third",
+			"UnknownAnchor",
+		]);
+		expect(third.id).toBeDefined();
+	});
+});

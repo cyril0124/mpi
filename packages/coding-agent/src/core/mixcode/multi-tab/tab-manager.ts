@@ -632,7 +632,14 @@ export class TabManager {
 	 * that the next start would restore as an extra tab.
 	 */
 	async createTab(
-		options: { title?: string; workdir?: string; id?: string; sessionId?: string; focus?: boolean } = {},
+		options: {
+			title?: string;
+			workdir?: string;
+			id?: string;
+			sessionId?: string;
+			focus?: boolean;
+			afterTabId?: string;
+		} = {},
 	): Promise<MaterializedAgentTab> {
 		const active = this.getActive();
 		const cwd = options.workdir ?? tabWorkdir(active);
@@ -646,6 +653,9 @@ export class TabManager {
 		});
 		const title = this.resolveTabTitle(options.title);
 		const tab = this.attachTab(title, runtime, options.id);
+		if (options.afterTabId) {
+			this.placeTabAfter(tab, options.afterTabId);
+		}
 		if (options.focus !== false) {
 			const previous = this.getActive();
 			this.setActive(tab);
@@ -838,18 +848,23 @@ export class TabManager {
 		const resolved = this.resolveTabTitle(title);
 		const tab = this.attachTab(resolved, runtime);
 		if (afterTabId) {
-			const sourceIndex = this.tabs.findIndex((item) => item.id === afterTabId);
-			const attachedIndex = this.tabs.indexOf(tab);
-			if (sourceIndex >= 0 && attachedIndex !== sourceIndex + 1) {
-				this.tabs.splice(attachedIndex, 1);
-				this.tabs.splice(sourceIndex + 1, 0, tab);
-			}
+			this.placeTabAfter(tab, afterTabId);
 		}
 		this.setActive(tab);
 		this.transferZenMode(previous, tab);
 		this.notifyLayoutChanged();
 		this.onTabsChanged();
 		return tab;
+	}
+
+	/** Move an attached tab immediately to the right of `afterTabId` when that anchor still exists. */
+	private placeTabAfter(tab: AgentTab, afterTabId: string): void {
+		const sourceIndex = this.tabs.findIndex((item) => item.id === afterTabId);
+		const attachedIndex = this.tabs.indexOf(tab);
+		if (sourceIndex >= 0 && attachedIndex >= 0 && attachedIndex !== sourceIndex + 1) {
+			this.tabs.splice(attachedIndex, 1);
+			this.tabs.splice(attachedIndex < sourceIndex ? sourceIndex : sourceIndex + 1, 0, tab);
+		}
 	}
 
 	/**

@@ -73,6 +73,7 @@ export async function handleNewTab(
 	host: TabLifecycleHost,
 	title: string | undefined,
 	focus: boolean,
+	options: { afterTabId?: string } = {},
 ): Promise<AgentTab | undefined> {
 	const { tabManager } = host;
 	if (!tabManager) {
@@ -84,7 +85,10 @@ export async function handleNewTab(
 
 	let createdTab: AgentTab | undefined;
 	const create = async () => {
-		const tab = await tabManager.createTab(title ? { title } : {});
+		const createOptions: { title?: string; afterTabId?: string } = {};
+		if (title) createOptions.title = title;
+		if (options.afterTabId) createOptions.afterTabId = options.afterTabId;
+		const tab = await tabManager.createTab(createOptions);
 		if (title && tab.runtime && tab.runtime.session.sessionManager.getSessionName() !== title) {
 			tab.runtime.session.setSessionName(title);
 		}

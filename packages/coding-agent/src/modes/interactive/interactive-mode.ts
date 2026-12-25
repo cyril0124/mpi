@@ -9289,8 +9289,11 @@ export class InteractiveMode {
 		InteractiveMode.workdirFor(this).openPicker();
 	}
 
-	private async handleNewTab(title?: string, focus = true): Promise<void> {
-		await this.tabs.createTab(this.tabLifecycleHost(), title, focus);
+	private async handleNewTab(title?: string, focus = true, options?: { append?: boolean }): Promise<void> {
+		const fromAgentTab =
+			!options?.append && !this.homeSelection.active && InteractiveMode.commandsFor(this).homeCommandDepth === 0;
+		const afterTabId = fromAgentTab ? this.tabManager?.getActive().id : undefined;
+		await this.tabs.createTab(this.tabLifecycleHost(), title, focus, { afterTabId });
 	}
 
 	private async handleCloseTab(): Promise<void> {
@@ -11365,7 +11368,7 @@ export class InteractiveMode {
 				await InteractiveMode.commandsFor(this).runQueued(text);
 				this.ui.requestRender();
 			},
-			newBackgroundTab: (title) => this.handleNewTab(title, false),
+			newBackgroundTab: (title) => this.handleNewTab(title, false, { append: true }),
 			loadExtensions: (tab, paths, options) => extensionLoader.load(tab, paths, options),
 			queueCompactionSteer: (tab, text) => this.queueCompactionMessage(text, "steer", tab),
 			recordPromptHistory: (tab, text) => this.recordPromptHistory(text, tab),

@@ -79,9 +79,10 @@ function buildMetaPatch(previous: TabMetaSnapshot | undefined, meta: TabMetaSnap
 
 /**
  * Put a tab this instance opened at the position it was created in instead of at the end of
- * the record. A fork or a clone is created right after its source, so the nearest local tab
- * that follows it in the record marks where it belongs; a new tab with none after it (the last
- * one locally) keeps the record's end, which is where a peer's own tabs stay put.
+ * the record. A fork, a clone, or a `/new-session` from an agent tab is created right after
+ * its source, so the nearest local tab that follows it in the record marks where it belongs;
+ * a tab with none after it (the last one locally) keeps the record's end, which is where a
+ * peer's own tabs stay put.
  */
 function keepLocalPlacementOfAddedTabs(
 	ordered: string[],
