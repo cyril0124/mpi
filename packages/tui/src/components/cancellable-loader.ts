@@ -26,11 +26,16 @@ export class CancellableLoader extends Loader {
 		return this.abortController.signal.aborted;
 	}
 
+	/** Abort the loader and notify `onAbort`. */
+	cancel(): void {
+		this.abortController.abort();
+		this.onAbort?.();
+	}
+
 	handleInput(data: string): void {
 		const kb = getKeybindings();
 		if (kb.matches(data, "tui.select.cancel")) {
-			this.abortController.abort();
-			this.onAbort?.();
+			this.cancel();
 		}
 	}
 

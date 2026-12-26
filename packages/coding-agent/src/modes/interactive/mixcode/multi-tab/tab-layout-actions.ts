@@ -75,6 +75,8 @@ export interface TabLayoutActionHost {
 	promptLayoutName?: () => Promise<string | undefined>;
 	/** Override the layout file picker overlay. */
 	pickLayoutFile?: () => Promise<string | undefined>;
+	/** Optional TSP-native layout file picker hook. */
+	openTspTabLayoutPicker?: (startDir: string, onChoose: (filePath: string) => void, onCancel: () => void) => boolean;
 }
 
 /** Open the centered modal prompt asking for a `.pi/<name>.tabs.json` filename. */
@@ -106,7 +108,7 @@ export function showSaveLayoutNamePrompt(
 
 /** Open the centered picker overlay to choose a saved tab layout file. */
 export function showLoadLayoutPicker(
-	host: Pick<TabLayoutActionHost, "ui" | "tabsWorkdir" | "setExtensionDialogBlock">,
+	host: Pick<TabLayoutActionHost, "ui" | "tabsWorkdir" | "setExtensionDialogBlock" | "openTspTabLayoutPicker">,
 ): Promise<string | undefined> {
 	if (host.ui.hasCapturingOverlay()) return Promise.resolve(undefined);
 	const defaultDir = defaultTabLayoutsDir(host.tabsWorkdir);
@@ -122,6 +124,15 @@ export function showLoadLayoutPicker(
 				handle?.hide();
 				resolve(filePath);
 			};
+			if (
+				host.openTspTabLayoutPicker?.(
+					startDir,
+					(filePath) => finish(filePath),
+					() => finish(undefined),
+				)
+			) {
+				return;
+			}
 			handle = host.ui.showOverlay(
 				new TabLayoutPickerComponent({
 					startDir,

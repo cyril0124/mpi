@@ -37,6 +37,7 @@ type PanelWiringContext = {
 	ui: {
 		mode: string;
 		hasOverlay: () => boolean;
+		hasCapturingOverlay: () => boolean;
 		requestRender: () => void;
 		terminal: { columns: number };
 	};
@@ -125,6 +126,7 @@ async function bootPanel(options: {
 		ui: {
 			mode: "fullscreen",
 			hasOverlay: () => false,
+			hasCapturingOverlay: () => false,
 			requestRender: () => tui.requestRender(),
 			terminal,
 		},

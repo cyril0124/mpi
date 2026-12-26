@@ -969,6 +969,14 @@ export abstract class TuiBase extends Container implements TUI {
 		};
 	}
 
+	protected getOverlayEntries(): readonly {
+		readonly component: Component;
+		readonly options?: OverlayOptions;
+		readonly hidden: boolean;
+	}[] {
+		return this.overlayStack;
+	}
+
 	/** Hide the topmost overlay and restore previous focus. */
 	hideOverlay(): void {
 		const overlay = this.overlayStack[this.overlayStack.length - 1];
@@ -1159,6 +1167,11 @@ export abstract class TuiBase extends Container implements TUI {
 
 	setSuspendSignalHandler(handler: (() => void) | undefined): void {
 		this.suspendSignalHandler = handler;
+		this.updateSuspendSignalListener();
+	}
+
+	protected setTerminalOwnership(owns: boolean): void {
+		this.ownsTerminal = owns;
 		this.updateSuspendSignalListener();
 	}
 

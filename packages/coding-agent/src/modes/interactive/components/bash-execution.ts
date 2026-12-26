@@ -2,7 +2,7 @@
  * Component for displaying bash command execution with streaming output.
  */
 
-import { Container, Loader, Spacer, Text, type TUI } from "@earendil-works/pi-tui";
+import { Container, isTspRenderer, Loader, Spacer, Text, type TUI } from "@earendil-works/pi-tui";
 import { bashTruncationNote } from "../../../core/messages.ts";
 import {
 	DEFAULT_MAX_BYTES,
@@ -32,11 +32,13 @@ export class BashExecutionComponent extends Container {
 	private contentContainer: Container;
 	/** `dim` marks `!!` commands, whose output is excluded from the model context. */
 	private readonly colorKey: "dim" | "bashMode";
+	private readonly excludeFromContext: boolean;
 	private outputPad: number;
 
 	constructor(command: string, ui: TUI, excludeFromContext = false, outputPad = 1) {
 		super();
 		this.command = command;
+		this.excludeFromContext = excludeFromContext;
 		this.colorKey = excludeFromContext ? "dim" : "bashMode";
 		this.outputPad = outputPad;
 		const borderColor = (str: string) => theme.fg(this.colorKey, str);
@@ -56,6 +58,7 @@ export class BashExecutionComponent extends Container {
 			(spinner) => theme.fg(this.colorKey, spinner),
 			(text) => theme.fg("muted", text),
 			`Running... (${keyText("app.interrupt")} to cancel)`, // Plain text for loader
+			isTspRenderer(ui) ? { frames: [] } : undefined,
 		);
 
 		// Bottom border
@@ -228,5 +231,28 @@ export class BashExecutionComponent extends Container {
 	 */
 	getCommand(): string {
 		return this.command;
+	}
+
+	/** Read-only TSP snapshot of live or finished bash execution state. */
+	getTspSnapshot(): {
+		readonly command: string;
+		readonly output: string;
+		readonly status: "running" | "complete" | "cancelled" | "error";
+		readonly exitCode: number | undefined;
+		readonly excludeFromContext: boolean;
+		readonly truncated: boolean;
+		readonly fullOutputPath?: string;
+		readonly fullOutputError?: string;
+	} {
+		return {
+			command: this.command,
+			output: this.outputLines.join("\n"),
+			status: this.status,
+			exitCode: this.exitCode,
+			excludeFromContext: this.excludeFromContext,
+			truncated: Boolean(this.truncationResult?.truncated),
+			fullOutputPath: this.fullOutputPath,
+			fullOutputError: this.fullOutputError,
+		};
 	}
 }

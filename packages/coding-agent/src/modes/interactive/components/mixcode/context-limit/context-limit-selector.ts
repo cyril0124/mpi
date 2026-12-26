@@ -38,6 +38,7 @@ const CUSTOM_ERROR = "Invalid: enter a number (e.g. 32k, 40000)";
  * caller applies it and closes the selector.
  */
 export class ContextLimitSelectorComponent extends Container implements Focusable {
+	private readonly modelContextWindow: number;
 	private readonly onSelect: (value: ContextLimitValue) => void;
 	private readonly onCancel: () => void;
 	private readonly items: SelectItem[];
@@ -49,6 +50,7 @@ export class ContextLimitSelectorComponent extends Container implements Focusabl
 	private readonly bodyStart: number;
 	private bodyLength = 0;
 	private customMode = false;
+	private errorMessage = "";
 	private _focused = false;
 
 	get focused(): boolean {
@@ -63,6 +65,7 @@ export class ContextLimitSelectorComponent extends Container implements Focusabl
 
 	constructor(modelContextWindow: number, onSelect: (value: ContextLimitValue) => void, onCancel: () => void) {
 		super();
+		this.modelContextWindow = modelContextWindow;
 		this.onSelect = onSelect;
 		this.onCancel = onCancel;
 		this.items = contextLimitPickerItems(modelContextWindow).map((item) => ({
@@ -121,15 +124,18 @@ export class ContextLimitSelectorComponent extends Container implements Focusabl
 	private submitCustomValue(text: string): void {
 		const value = parseContextLimitValue(text);
 		if (value === undefined) {
+			this.errorMessage = CUSTOM_ERROR;
 			this.errorText.setText(theme.fg("error", CUSTOM_ERROR));
 			return;
 		}
+		this.errorMessage = "";
 		this.onSelect(value);
 	}
 
 	private showCustomInput(): void {
 		this.customMode = true;
 		this.customInput.setValue("");
+		this.errorMessage = "";
 		this.errorText.setText("");
 		this.setBody([new Text(CUSTOM_PROMPT, 0, 0), new Spacer(1), this.customInput, this.errorText]);
 		this.customInput.focused = this._focused;
@@ -138,6 +144,7 @@ export class ContextLimitSelectorComponent extends Container implements Focusabl
 
 	private showList(): void {
 		this.customMode = false;
+		this.errorMessage = "";
 		this.setBody(this.listBody());
 		this.updateHint();
 	}
@@ -165,5 +172,67 @@ export class ContextLimitSelectorComponent extends Container implements Focusabl
 		}
 		// The rows handle up/down, confirm and cancel, and ignore every other key.
 		this.selectList.handleInput(keyData);
+	}
+
+	/** Read-only snapshot for TSP native context-limit dialog projection. */
+	getTspSnapshot(): {
+		readonly modelContextWindow: number;
+		readonly customMode: boolean;
+		readonly items: readonly SelectItem[];
+		readonly selectedIndex: number;
+		readonly customValue: string;
+		readonly customCursor: number;
+		readonly errorMessage?: string;
+	} {
+		const listSnap = this.selectList.getTspListSnapshot();
+		const inputSnap = this.customInput.getTspInputSnapshot();
+		return {
+			modelContextWindow: this.modelContextWindow,
+			customMode: this.customMode,
+			items: listSnap.items,
+			selectedIndex: listSnap.selectedIndex,
+			customValue: inputSnap.value,
+			customCursor: inputSnap.cursor,
+			...(this.errorMessage ? { errorMessage: this.errorMessage } : {}),
+		};
+	}
+
+	handleTspSelect(index: number): void {
+		this.selectList.selectTspIndex(index);
+	}
+
+	handleTspActivate(index: number): void {
+		this.selectList.activateTspIndex(index);
+	}
+
+	handleTspCustomEdit(from: number, to: number, text: string, cursor?: number, expectedLen?: number): void {
+		const prev = this.customInput.getValue();
+		this.customInput.applyTspRangeEdit(from, to, text, cursor, expectedLen);
+		if (this.customInput.getValue() !== prev) {
+			this.errorMessage = "";
+			this.errorText.setText("");
+		}
+	}
+
+	handleTspCustomUndo(): void {
+		this.customInput.applyTspUndo();
+		this.errorMessage = "";
+		this.errorText.setText("");
+	}
+
+	handleTspSubmitCustom(): void {
+		this.submitCustomValue(this.customInput.getValue());
+	}
+
+	handleTspBack(): void {
+		if (this.customMode) {
+			this.showList();
+		} else {
+			this.onCancel();
+		}
+	}
+
+	handleTspCancel(): void {
+		this.onCancel();
 	}
 }

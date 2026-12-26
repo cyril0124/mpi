@@ -9,6 +9,7 @@ import {
 	type EditorOptions,
 	type Focusable,
 	getKeybindings,
+	isTspRenderer,
 	Spacer,
 	Text,
 	type TUI,
@@ -30,6 +31,9 @@ export class ExtensionEditorComponent extends Container implements Focusable {
 	private tui: TUI;
 	private keybindings: KeybindingsManager;
 	private externalEditorCommand: string;
+	private readonly title: string;
+	private readonly description: string | undefined;
+	private externalEditorMessage = "";
 	/** Shows external editor failures; renders nothing while empty. */
 	private externalEditorStatus = new Text("", 1, 0);
 
@@ -64,6 +68,8 @@ export class ExtensionEditorComponent extends Container implements Focusable {
 		this.onSubmitCallback = onSubmit;
 		this.onCancelCallback = onCancel;
 		const { description, ...editorOptions } = options ?? {};
+		this.title = title;
+		this.description = description;
 
 		// Add top border
 		this.addChild(new DynamicBorder());
@@ -127,19 +133,67 @@ export class ExtensionEditorComponent extends Container implements Focusable {
 
 	private async handleOpenExternalEditor(): Promise<void> {
 		const content = this.editor.getText();
-		this.tui.stop();
+		const tspRenderer = isTspRenderer(this.tui) ? this.tui : undefined;
+		const didSuspendTsp = tspRenderer !== undefined && !tspRenderer.isSuspended();
+		if (didSuspendTsp) await tspRenderer.suspendSurfaceAndDrain();
+		else if (!tspRenderer) this.tui.stop();
 		try {
 			const result = await editInExternalEditor({
 				command: this.externalEditorCommand,
 				content,
 			});
-			this.externalEditorStatus.setText(result.status === "failed" ? theme.fg("warning", result.message) : "");
+			const message = result.status === "failed" ? result.message : "";
+			this.externalEditorMessage = message;
+			this.externalEditorStatus.setText(message ? theme.fg("warning", message) : "");
 			if (result.status === "complete") {
 				this.editor.setText(result.content);
 			}
 		} finally {
-			this.tui.start();
+			if (didSuspendTsp) tspRenderer.resumeSurface();
+			else if (!tspRenderer) this.tui.start();
 			this.tui.requestRender(true);
 		}
+	}
+
+	/** Read-only TSP snapshot of multi-line editor dialog state. */
+	getTspSnapshot(): {
+		readonly title: string;
+		readonly description?: string;
+		readonly text: string;
+		readonly cursor: number;
+		readonly externalEditorError?: string;
+	} {
+		return {
+			title: this.title,
+			description: this.description,
+			text: this.editor.getText(),
+			cursor: this.editor.getTspCursorOffset(),
+			...(this.externalEditorMessage ? { externalEditorError: this.externalEditorMessage } : {}),
+		};
+	}
+
+	/** Apply a Tern native range edit to the inner multi-line editor. */
+	handleTspEdit(from: number, to: number, text: string, cursor?: number, expectedLen?: number): boolean {
+		return this.editor.applyTspRangeEdit(from, to, text, cursor, expectedLen);
+	}
+
+	/** Apply a Tern native undo to the inner multi-line editor. */
+	handleTspUndo(): void {
+		this.editor.applyTspUndo();
+	}
+
+	/** Submit current text from a TSP Submit button. */
+	handleTspSubmit(): void {
+		this.onSubmitCallback(this.editor.getText());
+	}
+
+	/** Cancel editor dialog from a TSP Cancel/Close button or outside click. */
+	handleTspCancel(): void {
+		this.onCancelCallback();
+	}
+
+	/** Trigger external editor from a TSP toolbar button. */
+	handleTspExternalEditor(): void {
+		void this.handleOpenExternalEditor();
 	}
 }

@@ -99,7 +99,7 @@ export interface InlineWidgetsOptions {
 }
 
 /** One widget this frame renders, with its body measured at the body width. */
-interface InlineWidgetEntry {
+export interface InlineWidgetEntry {
 	key: string;
 	component: Component;
 	/** Registration order across both placements; breaks equal-recency ties. */
@@ -109,7 +109,7 @@ interface InlineWidgetEntry {
 	lines: readonly string[];
 }
 
-interface InlineWidgetPlan {
+export interface InlineWidgetPlan {
 	/** Body rows per widget key; 0 renders the widget as its header alone. */
 	bodyRows: Map<string, number>;
 	/** Keys the automatic budget collapsed this frame. */
@@ -238,7 +238,7 @@ export class InlineWidgetsComponent implements Component {
  * Without a budget (the caller owns its clipping) only manual collapse state
  * applies and the automatic decisions stay untouched.
  */
-function planInlineWidgetBlock(
+export function planInlineWidgetBlock(
 	state: InlineWidgetTabState,
 	entries: readonly InlineWidgetEntry[],
 	budget: number | undefined,
@@ -343,8 +343,7 @@ function allocateBodies(
 	hidden: ReadonlySet<string>,
 	autoCollapsed: Set<string>,
 ): InlineWidgetPlan {
-	// A manually expanded widget keeps its body: the user asked for it, so the row
-	// budget makes the other widgets give way instead.
+	// A manually expanded widget keeps its body so the row budget makes the other widgets give way instead.
 	const pinnedBodies = new Map<string, number>();
 	for (const entry of entries) {
 		if (pinned.has(entry.key)) pinnedBodies.set(entry.key, naturalBodies.get(entry.key) ?? 0);

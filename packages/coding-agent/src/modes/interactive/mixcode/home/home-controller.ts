@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { type Api, getSupportedThinkingLevels, type Model } from "@earendil-works/pi-ai";
+import { type Api, getSupportedThinkingLevels, type ImageContent, type Model } from "@earendil-works/pi-ai";
 import type { Component, Container, EditorComponent, TUI } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import { THINKING_LEVEL_OPTIONS } from "../../../../core/defaults.ts";
@@ -39,6 +39,7 @@ import {
 	mapHomeMessages,
 } from "../../components/mixcode/home/home-model.ts";
 import type { HomeAction, HomeView, HomeViewModel } from "../../components/mixcode/home/home-view.ts";
+import { MixcodePromptEditor } from "../../components/mixcode/input-dock/prompt-editor.ts";
 import type { WindowedTranscript } from "../../components/mixcode/windowed-chat/windowed-transcript.ts";
 import type { StatusIndicator } from "../../components/status-indicator.ts";
 
@@ -128,7 +129,13 @@ export interface HomeControllerHost {
 	showError(message: string): void;
 	submitHomeCommand(text: string): Promise<void>;
 	recordPromptHistory(text: string, tab: AgentTab | undefined): void;
-	restoreFailedPrompt(text: string, tab: AgentTab | undefined, session: AgentSession, error: unknown): void;
+	restoreFailedPrompt(
+		text: string,
+		tab: AgentTab | undefined,
+		session: AgentSession,
+		error: unknown,
+		images?: ImageContent[],
+	): void;
 	runInTabConsole<T>(tab: AgentTab | undefined, fn: () => Promise<T>): Promise<T>;
 	isShowingAutocomplete(): boolean;
 	homeRoster(): HomeRosterEntry[];
@@ -137,6 +144,7 @@ export interface HomeControllerHost {
 	hideStatusForHome(): void;
 	restoreFooterAfterHome(): void;
 	restoreStatusAfterHome(): void;
+	onTspHomeSurfaceChanged?(active: boolean): void;
 }
 
 /** `!shell` runs through the shared bash handling, which acts on the active session. */
@@ -375,6 +383,7 @@ export class HomeController {
 			this.host.windowedTranscript?.resetMeasurements();
 			this.host.transcriptScrollView?.scrollToStart();
 			this.host.updateTerminalTitle();
+			this.host.onTspHomeSurfaceChanged?.(true);
 			this.host.ui.requestRender();
 		});
 	}
@@ -398,6 +407,7 @@ export class HomeController {
 		// Back to the agent transcript: the height table describes Home now, but the
 		// blocks themselves are unchanged, so their rendered lines are kept.
 		this.host.windowedTranscript?.resetMeasurements();
+		this.host.onTspHomeSurfaceChanged?.(false);
 	}
 
 	/** Home shows no footer: cwd, usage, and extension statuses are per-agent chrome. */
@@ -552,7 +562,8 @@ export class HomeController {
 	/** `up`/`down` on Agents. Declines the key on Home or tabs so the editor keeps it. */
 	handleSelect(delta: number): boolean {
 		const manager = this.host.tabManager;
-		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasOverlay()) return false;
+		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasCapturingOverlay())
+			return false;
 		if (this.host.isShowingAutocomplete()) return false;
 		const roster = this.host.homeRoster();
 		if (roster.length === 0) return false;
@@ -566,7 +577,8 @@ export class HomeController {
 	/** Step Agents selection without wrapping for mouse wheel scrolling. */
 	handleWheel(delta: number): boolean {
 		const manager = this.host.tabManager;
-		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasOverlay()) return false;
+		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasCapturingOverlay())
+			return false;
 		const roster = this.host.homeRoster();
 		const visible = visibleRosterIndices(this.host.homeSelection.nonIdleOnly, roster);
 		if (visible.length === 0) return false;
@@ -579,10 +591,28 @@ export class HomeController {
 		return true;
 	}
 
+	/** Jump Agents selection to the first or last visible roster row without wrapping. */
+	handleJumpToEdge(edge: "start" | "end"): boolean {
+		const manager = this.host.tabManager;
+		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasCapturingOverlay())
+			return false;
+		if (this.host.isShowingAutocomplete()) return false;
+		const roster = this.host.homeRoster();
+		const visible = visibleRosterIndices(this.host.homeSelection.nonIdleOnly, roster);
+		if (visible.length === 0) return false;
+		const nextIndex = edge === "start" ? visible[0]! : visible[visible.length - 1]!;
+		if (this.host.homeSelection.selectedIndex !== nextIndex) {
+			this.host.homeSelection.selectedIndex = nextIndex;
+			this.host.ui.requestRender();
+		}
+		return true;
+	}
+
 	/** Select a visible roster row on Agents from a pointer click. */
 	handleSelectIndex(index: number): boolean {
 		const manager = this.host.tabManager;
-		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasOverlay()) return false;
+		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasCapturingOverlay())
+			return false;
 		const roster = this.host.homeRoster();
 		if (!visibleRosterIndices(this.host.homeSelection.nonIdleOnly, roster).includes(index)) return false;
 		if (this.host.homeSelection.selectedIndex === index) return false;
@@ -594,7 +624,8 @@ export class HomeController {
 	/** Select and attach to a visible roster row on Agents from a pointer click. */
 	handleAttachIndex(index: number): boolean {
 		const manager = this.host.tabManager;
-		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasOverlay()) return false;
+		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasCapturingOverlay())
+			return false;
 		const roster = this.host.homeRoster();
 		if (!visibleRosterIndices(this.host.homeSelection.nonIdleOnly, roster).includes(index)) return false;
 		this.host.homeSelection.selectedIndex = index;
@@ -607,7 +638,8 @@ export class HomeController {
 
 	handleToggleNonIdle(): boolean {
 		const manager = this.host.tabManager;
-		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasOverlay()) return false;
+		if (!manager || !isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasCapturingOverlay())
+			return false;
 		if (this.host.isShowingAutocomplete()) return false;
 		const roster = this.host.homeRoster();
 		if (roster.length === 0) return false;
@@ -623,7 +655,7 @@ export class HomeController {
 	 */
 	handleAttach(): boolean {
 		const manager = this.host.tabManager;
-		if (!manager || !this.host.homeSelection.active || this.host.ui.hasOverlay()) return false;
+		if (!manager || !this.host.homeSelection.active || this.host.ui.hasCapturingOverlay()) return false;
 		if (this.host.isShowingAutocomplete()) return false;
 		if (this.host.editorText().length > 0) return false;
 		const roster = this.host.homeRoster();
@@ -650,13 +682,40 @@ export class HomeController {
 	 */
 	handleSend(data: string): boolean {
 		const manager = this.host.tabManager;
-		if (!manager || !this.host.homeSelection.active || this.host.ui.hasOverlay()) return false;
+		if (!manager || !this.host.homeSelection.active || this.host.ui.hasCapturingOverlay()) return false;
 		if (this.host.isShowingAutocomplete()) return false;
 		if (data === "\n") return false;
 		if (isHomeLauncherActive(this.host.homeSelection)) {
 			return this.handleLaunchSend();
 		}
 		return this.handleAttach();
+	}
+
+	/** Submit a Home Launcher prompt or command directly from a TSP `send` event. */
+	submitLauncherFromTsp(text?: string): boolean {
+		if (!this.host.tabManager || !isHomeLauncherActive(this.host.homeSelection)) return false;
+		if (text !== undefined && text.trim() !== this.host.editorText().trim()) {
+			this.host.setEditorText(text);
+		}
+		return this.handleLaunchSend();
+	}
+
+	/** Invoke a Home Launcher action button (`agents`, `resume`, or `new-session`) from TSP. */
+	runLauncherButton(action: "agents" | "resume" | "new-session"): void {
+		if (action === "agents") {
+			if (this.host.homeRoster().length === 0) {
+				this.host.notifyToast("info", "No active agent sessions yet.");
+				this.host.ui.requestRender();
+				return;
+			}
+			void this.host.activateAgents();
+			return;
+		}
+		if (action === "resume") {
+			void this.host.submitHomeCommand("/resume");
+			return;
+		}
+		void this.host.submitHomeCommand("/new-session");
 	}
 
 	private handleLaunchSend(): boolean {
@@ -684,19 +743,26 @@ export class HomeController {
 			void this.host.submitHomeCommand(text);
 			return true;
 		}
+		const draft = this.host.editor instanceof MixcodePromptEditor ? this.host.editor.tspImages : undefined;
+		const images = draft?.take(text);
 		this.host.setEditorText("");
-		void this.launchPrompt(text);
+		void this.launchPrompt(text, images);
 		return true;
 	}
 
-	private async launchPrompt(text: string): Promise<void> {
+	private async launchPrompt(text: string, images?: ImageContent[]): Promise<void> {
 		const manager = this.host.tabManager;
 		if (!manager) return;
 		const targetWorkdir = this.resolvedLaunchWorkdir();
 		const tab = this.findReusableEmptyTab(targetWorkdir) ?? (await this.host.createLaunchTab(targetWorkdir));
 		if (!tab?.runtime) {
 			if (isHomeLauncherActive(this.host.homeSelection) && !this.host.editorText()) {
-				this.host.setEditorText(text);
+				const editor = this.host.editor;
+				this.host.setEditorText(
+					images && editor instanceof MixcodePromptEditor
+						? (editor.tspImages?.restore(text, images) ?? text)
+						: text,
+				);
 			}
 			return;
 		}
@@ -714,10 +780,10 @@ export class HomeController {
 		await this.host.activateTab(tab);
 		this.host.recordPromptHistory(text, tab);
 		this.host
-			.runInTabConsole(tab, () => session.prompt(text))
+			.runInTabConsole(tab, () => (images ? session.prompt(text, { images }) : session.prompt(text)))
 			.then(
 				() => this.host.ui.requestRender(),
-				(error: unknown) => this.host.restoreFailedPrompt(text, tab, session, error),
+				(error: unknown) => this.host.restoreFailedPrompt(text, tab, session, error, images),
 			);
 	}
 
@@ -745,7 +811,7 @@ export class HomeController {
 	 */
 	handleReturn(): boolean {
 		const manager = this.host.tabManager;
-		if (!manager || this.host.ui.hasOverlay()) return false;
+		if (!manager || this.host.ui.hasCapturingOverlay()) return false;
 		if (this.host.isShowingAutocomplete()) return false;
 		if (this.host.editorText().length > 0) return false;
 		if (!this.host.homeSelection.active) {

@@ -47,4 +47,14 @@ export class QuitConfirmComponent implements Component {
 			this.onCancel();
 		}
 	}
+
+	/** Confirm quit from a TSP dialog action button. */
+	confirm(): void {
+		this.onConfirm();
+	}
+
+	/** Cancel quit from a TSP dialog button or outside click. */
+	cancel(): void {
+		this.onCancel();
+	}
 }

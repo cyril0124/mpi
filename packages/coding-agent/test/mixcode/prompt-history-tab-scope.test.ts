@@ -10,6 +10,7 @@ import { CustomEditor } from "../../src/modes/interactive/components/custom-edit
 import { MixcodePromptEditor } from "../../src/modes/interactive/components/mixcode/input-dock/prompt-editor.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import type { TabExtensionUi } from "../../src/modes/interactive/mixcode/extensions/extension-ui-controller.ts";
+import { DeferredTranscriptHistory } from "../../src/modes/interactive/mixcode/multi-tab/deferred-transcript-history.ts";
 import { getEditorTheme, initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { createHarness, type Harness } from "../suite/harness.ts";
 
@@ -162,6 +163,7 @@ async function createFixture(): Promise<HistoryFixture> {
 		},
 		// Transcript rendering and chrome are independent of the editor and submit paths,
 		// so the tab handover parks and rebuilds into empty surfaces.
+		deferredHistory: new DeferredTranscriptHistory(),
 		chatContainer: new Container(),
 		loadedResourcesContainer: new Container(),
 		pendingMessagesContainer: new Container(),

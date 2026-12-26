@@ -30,6 +30,9 @@ export interface SelectSubmenuOptions {
  * With `searchable: true`, typing filters the list using fuzzy matching.
  */
 export class SelectSubmenu extends Container {
+	private readonly titleText: string;
+	private readonly descriptionText: string;
+	private readonly searchable: boolean;
 	private selectList: SelectList;
 	private listChildIndex: number;
 	private allOptions: SelectItem[];
@@ -51,6 +54,9 @@ export class SelectSubmenu extends Container {
 	) {
 		super();
 
+		this.titleText = title;
+		this.descriptionText = description;
+		this.searchable = submenuOptions?.searchable === true;
 		this.allOptions = options;
 		this.listLayout = submenuOptions?.layout ?? SUBMENU_SELECT_LIST_LAYOUT;
 		this.onSelectCb = onSelect;
@@ -139,6 +145,55 @@ export class SelectSubmenu extends Container {
 		} else {
 			this.selectList.handleInput(data);
 		}
+	}
+
+	/** Read-only snapshot for TSP native submenu projection. */
+	getTspSnapshot(): {
+		readonly title: string;
+		readonly description: string;
+		readonly searchable: boolean;
+		readonly query: string;
+		readonly queryCursor: number;
+		readonly items: readonly SelectItem[];
+		readonly selectedIndex: number;
+		readonly totalCount: number;
+	} {
+		const inputSnap = this.searchInput?.getTspInputSnapshot();
+		const listSnap = this.selectList.getTspListSnapshot();
+		return {
+			title: this.titleText,
+			description: this.descriptionText,
+			searchable: this.searchable,
+			query: inputSnap?.value ?? "",
+			queryCursor: inputSnap?.cursor ?? 0,
+			items: listSnap.items,
+			selectedIndex: listSnap.selectedIndex,
+			totalCount: this.allOptions.length,
+		};
+	}
+
+	handleTspSelect(index: number): void {
+		this.selectList.selectTspIndex(index);
+	}
+
+	handleTspActivate(index: number): void {
+		this.selectList.activateTspIndex(index);
+	}
+
+	handleTspQueryEdit(from: number, to: number, text: string, cursor?: number, expectedLen?: number): void {
+		if (!this.searchInput) return;
+		this.searchInput.applyTspRangeEdit(from, to, text, cursor, expectedLen);
+		this.applyFilter(this.searchInput.getValue());
+	}
+
+	handleTspQueryUndo(): void {
+		if (!this.searchInput) return;
+		this.searchInput.applyTspUndo();
+		this.applyFilter(this.searchInput.getValue());
+	}
+
+	handleTspCancel(): void {
+		this.onCancelCb();
 	}
 }
 
@@ -259,5 +314,10 @@ export class SteppedSubmenu extends Container {
 
 	invalidate(): void {
 		this.activeComponent.invalidate?.();
+	}
+
+	/** Expose current step component for TSP native dialog projection. */
+	getTspActiveComponent(): Component {
+		return this.activeComponent;
 	}
 }

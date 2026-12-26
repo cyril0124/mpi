@@ -111,6 +111,8 @@ export {
 // LaTeX rendering
 export { type RenderLatexOptions, renderLatex } from "./latex.ts";
 export { countGraphemes } from "./mixcode/text-metrics.ts";
+// Tern Surface Protocol (MixCode)
+export * from "./mixcode/tsp/index.ts";
 // Windowed layout content (components that render only a line window)
 export {
 	getWindowedNode,

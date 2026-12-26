@@ -189,8 +189,10 @@ const NOTICE_TOGGLES: readonly ToggleSetting<keyof NoticeSettings>[] = [
 /**
  * A submenu of true/false settings that are stored together in one settings object, such as `warnings`.
  */
-class ToggleSettingsSubmenu<K extends string> extends Container {
+export class ToggleSettingsSubmenu<K extends string> extends Container {
 	private settingsList: SettingsPanelBody;
+	private readonly titleText: string;
+	private readonly descriptionText?: string;
 
 	constructor(
 		toggles: readonly ToggleSetting<K>[],
@@ -198,8 +200,11 @@ class ToggleSettingsSubmenu<K extends string> extends Container {
 		defaults: Record<K, boolean>,
 		onChange: (key: K, value: boolean) => void,
 		onCancel: () => void,
+		meta?: { readonly title?: string; readonly description?: string },
 	) {
 		super();
+		this.titleText = meta?.title ?? "Settings";
+		this.descriptionText = meta?.description;
 
 		const items: SettingItem[] = toggles.map((toggle) => ({
 			id: toggle.key,
@@ -223,6 +228,19 @@ class ToggleSettingsSubmenu<K extends string> extends Container {
 
 	handleInput(data: string): void {
 		this.settingsList.handleInput(data);
+	}
+
+	/** Read-only snapshot for TSP native switch-sheet projection. */
+	getTspSnapshot(): {
+		readonly title: string;
+		readonly description?: string;
+		readonly body: SettingsPanelBody;
+	} {
+		return {
+			title: this.titleText,
+			...(this.descriptionText ? { description: this.descriptionText } : {}),
+			body: this.settingsList,
+		};
 	}
 }
 
@@ -290,7 +308,7 @@ function defaultAutomaticThemes(
 	return { lightTheme: themeName, darkTheme: themeName };
 }
 
-class ThemeSubmenu extends Container {
+export class ThemeSubmenu extends Container {
 	private inputComponent: Component | undefined;
 	private readonly callbacks: SettingsCallbacks;
 	private readonly availableThemes: string[];
@@ -496,6 +514,24 @@ class ThemeSubmenu extends Container {
 		this.callbacks.onThemePreview?.(this.originalThemeSetting);
 		this.onDone();
 	}
+
+	/** Read-only snapshot for TSP native theme submenu projection. */
+	getTspSnapshot(): {
+		readonly mode: "single" | "automatic";
+		readonly title: string;
+		readonly description: string;
+		readonly activeComponent: Component | undefined;
+	} {
+		return {
+			mode: this.mode,
+			title: this.mode === "automatic" ? "Automatic Theme" : "Theme",
+			description:
+				this.mode === "automatic"
+					? "Choose themes for terminal light and dark appearance. Light/dark detection requires terminal support."
+					: "Select a theme, or choose automatic to follow terminal appearance.",
+			activeComponent: this.inputComponent,
+		};
+	}
 }
 
 /**
@@ -638,6 +674,7 @@ export class SettingsSelectorComponent extends Container {
 							callbacks.onSettingsChanged?.();
 						},
 						() => done(),
+						{ title: "Warnings", description: "Enable or disable individual warnings" },
 					),
 			},
 			{
@@ -656,6 +693,10 @@ export class SettingsSelectorComponent extends Container {
 							callbacks.onSettingsChanged?.();
 						},
 						() => done(),
+						{
+							title: "Notices",
+							description: "Notices about cache misses, cache warming, compaction costs and dropped reasoning",
+						},
 					),
 			},
 			{
@@ -806,6 +847,7 @@ export class SettingsSelectorComponent extends Container {
 				label: "Theme",
 				description: "Color theme for the interface",
 				currentValue: config.currentTheme,
+				values: [SYSTEM_THEME_NAME, ...config.availableThemes.filter((t) => t !== SYSTEM_THEME_NAME)],
 				submenu: (currentValue, done) =>
 					new ThemeSubmenu(currentValue, config.terminalTheme, config.availableThemes, callbacks, done),
 			},

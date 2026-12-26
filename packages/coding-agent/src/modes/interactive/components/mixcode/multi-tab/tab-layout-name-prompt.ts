@@ -101,6 +101,46 @@ export class TabLayoutNamePromptComponent implements Component, Focusable {
 		this.errorMessage = undefined;
 		this.onSubmit(result.fileName);
 	}
+
+	/** Read-only snapshot for TSP native input modal projection. */
+	getTspSnapshot(): {
+		readonly directoryLabel: string;
+		readonly value: string;
+		readonly cursor: number;
+		readonly errorMessage?: string;
+	} {
+		const snap = this.input.getTspInputSnapshot();
+		return {
+			directoryLabel: this.directoryLabel,
+			value: snap.value,
+			cursor: snap.cursor,
+			...(this.errorMessage ? { errorMessage: this.errorMessage } : {}),
+		};
+	}
+
+	handleTspEdit(from: number, to: number, text: string, cursor?: number, expectedLen?: number): void {
+		const previous = this.input.getValue();
+		this.input.applyTspRangeEdit(from, to, text, cursor, expectedLen);
+		if (this.input.getValue() !== previous) {
+			this.errorMessage = undefined;
+		}
+	}
+
+	handleTspUndo(): void {
+		const previous = this.input.getValue();
+		this.input.applyTspUndo();
+		if (this.input.getValue() !== previous) {
+			this.errorMessage = undefined;
+		}
+	}
+
+	handleTspSubmit(): void {
+		this.submit();
+	}
+
+	handleTspCancel(): void {
+		this.onCancel();
+	}
 }
 
 export type SaveLayoutBeforeCloseChoice = "save" | "skip" | "cancel";
@@ -180,5 +220,28 @@ export class SaveLayoutBeforeCloseComponent implements Component {
 		} else if (lower === "n") {
 			this.onChoose("skip");
 		}
+	}
+
+	/** Read-only snapshot for TSP native save-before-close modal projection. */
+	getTspSnapshot(): {
+		readonly tabCount: number;
+		readonly options: readonly { readonly value: SaveLayoutBeforeCloseChoice; readonly label: string }[];
+		readonly selectedIndex: number;
+	} {
+		return {
+			tabCount: this.tabCount,
+			options: SAVE_BEFORE_CLOSE_OPTIONS,
+			selectedIndex: this.selectedIndex,
+		};
+	}
+
+	handleTspSelect(index: number): void {
+		if (index >= 0 && index < SAVE_BEFORE_CLOSE_OPTIONS.length) {
+			this.selectedIndex = index;
+		}
+	}
+
+	handleTspChoose(choice: SaveLayoutBeforeCloseChoice): void {
+		this.onChoose(choice);
 	}
 }

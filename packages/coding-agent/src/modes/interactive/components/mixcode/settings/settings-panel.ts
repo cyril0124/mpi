@@ -187,6 +187,61 @@ export class SettingsPanelBody implements Component {
 	private selectedId: string | undefined;
 	private filterQuery = "";
 	private submenu: Component | null = null;
+
+	getTspSettingsSnapshot(): {
+		readonly items: readonly SettingItem[];
+		readonly onChange: (id: string, value: string) => void;
+	} {
+		return { items: this.items, onChange: this.onChange };
+	}
+
+	/** Read-only snapshot of live submenu / list state for TSP native submenu projection. */
+	getTspBodySnapshot(): {
+		readonly submenu: Component | null;
+		readonly items: readonly SettingItem[];
+		readonly selectedIndex: number;
+		readonly cancelLabel: "close" | "back";
+	} {
+		const visible = this.visibleItems();
+		return {
+			submenu: this.submenu,
+			items: visible,
+			selectedIndex: this.selectedPosition(visible),
+			cancelLabel: this.cancelLabel,
+		};
+	}
+
+	/** Select a visible row by index from a TSP list click. */
+	handleTspSelectIndex(index: number): void {
+		const visible = this.visibleItems();
+		const item = visible[index];
+		if (item) this.selectedId = item.id;
+	}
+
+	/** Activate a visible row by index (opens submenu or cycles values). */
+	handleTspActivateIndex(index: number): void {
+		const visible = this.visibleItems();
+		const item = visible[index];
+		if (!item) return;
+		this.selectedId = item.id;
+		this.activate();
+	}
+
+	/** Set a boolean setting directly from a TSP `switch` change event. */
+	handleTspSetBoolean(id: string, value: boolean): void {
+		const item = this.items.find((candidate) => candidate.id === id);
+		if (!item) return;
+		this.selectedId = item.id;
+		const next = value ? "true" : "false";
+		if (item.currentValue === next) return;
+		item.currentValue = next;
+		this.onChange(item.id, next);
+	}
+
+	/** Dismiss this settings body from a TSP Back/Close button. */
+	handleTspCancel(): void {
+		this.onCancel();
+	}
 	private submenuItemId: string | undefined;
 	/** Visible index of each line of the last render, or null for chrome rows. */
 	private lastRows: Array<number | null> = [];
@@ -542,5 +597,13 @@ export class SettingsPanel implements Component {
 	/** Rewrite an item's displayed value without firing `onChange`. */
 	updateValue(id: string, value: string): void {
 		this.body.updateValue(id, value);
+	}
+
+	/** Expose settings items and change callback for native TSP `prefs` projection. */
+	getTspSettingsSnapshot(): {
+		readonly items: readonly SettingItem[];
+		readonly onChange: (id: string, value: string) => void;
+	} {
+		return this.body.getTspSettingsSnapshot();
 	}
 }

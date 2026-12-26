@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { AssistantMessageComponent } from "../../src/modes/interactive/components/assistant-message.ts";
 import { UserMessageComponent } from "../../src/modes/interactive/components/user-message.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
+import { DeferredTranscriptHistory } from "../../src/modes/interactive/mixcode/multi-tab/deferred-transcript-history.ts";
 import {
 	getActiveThemeName,
 	getMarkdownTheme,
@@ -111,6 +112,7 @@ describe("message block grammar invalidation", () => {
 		const parkedChat = new Container();
 		parkedChat.addChild(parkedBlock);
 		const host = {
+			deferredHistory: new DeferredTranscriptHistory(),
 			chatContainer: parkedChat,
 			loadedResourcesContainer: new Container(),
 			// The fixture carries no compaction notice, so parking a transcript clears nothing.

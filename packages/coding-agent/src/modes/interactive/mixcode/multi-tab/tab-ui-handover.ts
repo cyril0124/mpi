@@ -1,10 +1,10 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai/compat";
-import { type Component, Container, type TUI } from "@earendil-works/pi-tui";
+import { type Component, Container, isTspRenderer, type TUI } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../../../../core/agent-session-runtime.ts";
 import type { ExtensionRunner } from "../../../../core/extensions/index.ts";
 import type { AgentTab, TabManager } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
-import { applySessionCopiedSettings } from "../../../../core/mixcode/settings-tab-sync.ts";
+import { applySessionCopiedSettings, reloadSettingsIfChanged } from "../../../../core/mixcode/settings-tab-sync.ts";
 import type { SessionEntry } from "../../../../core/session-manager.ts";
 import type { AssistantMessageComponent } from "../../components/assistant-message.ts";
 import type { ScrollAnchor } from "../../components/mixcode/windowed-chat/windowed-transcript.ts";
@@ -35,6 +35,7 @@ export interface TabUiTranscriptPort {
 	streamingMessage: AssistantMessage | undefined;
 	beforeCapture(): void;
 	rebuild(): void;
+	syncEditorHistory?(): void;
 	showCompactionHistory(): void;
 	renderEntries(entries: SessionEntry[], options: { updateFooter: false; deferHistory?: boolean }): void;
 	resyncQueues(): void;
@@ -82,6 +83,8 @@ export interface TabUiViewPort {
 	updateTitle(): void;
 	syncToast(): void;
 	hidePreview(): void;
+	/** Optional TSP notification when switching active tabs. */
+	onTspTabSwitched?(outgoingTabId: string | undefined, incomingTabId: string): void;
 	showError(message: string): void;
 }
 
@@ -165,12 +168,31 @@ export class TabUiHandover {
 
 		this.mountingTab = true;
 		try {
-			await runtime.current.session.settingsManager.reload();
+			await reloadSettingsIfChanged(runtime.current.session, runtime.current.services?.agentDir);
 			applySessionCopiedSettings(runtime.current.session);
 			runtime.applySettings();
 			// Replay reads this field before extension chrome mounts. Cached blocks keep their own state.
 			if (surfaceSwapped) view.toolOutputExpanded = controller.tabUi.get(tab.id)?.toolsExpanded ?? false;
-			if (!this.restoreTranscript(tab.id)) transcript.rebuild();
+			if (!this.restoreTranscript(tab.id)) {
+				if (isTspRenderer(view.ui)) {
+					// TSP projects directly from `SessionManager` + live state; building 200 TUI
+					// transcript components on a cold tab switch adds pure host latency without
+					// changing anything Tern renders.
+					transcript.chat.clear();
+					transcript.loaded.clear();
+					transcript.pending.clear();
+					transcript.pendingTools.clear();
+					transcript.restoreDeferredHistory?.(undefined);
+					const streaming = tabRuntime.session.agent.state.streamingMessage;
+					transcript.streamingComponent = undefined;
+					transcript.streamingMessage = streaming?.role === "assistant" ? streaming : undefined;
+					transcript.syncEditorHistory?.();
+					transcript.resyncQueues();
+					transcript.updatePending();
+				} else {
+					transcript.rebuild();
+				}
+			}
 		} finally {
 			this.mountingTab = false;
 		}
@@ -202,7 +224,8 @@ export class TabUiHandover {
 		view.syncToast();
 		view.hidePreview();
 		controller.focusTabInteractions(tab.id);
-		view.ui.requestRender();
+		if (surfaceSwapped) view.onTspTabSwitched?.(outgoingId, tab.id);
+		view.ui.requestRender(isTspRenderer(view.ui));
 		this.ensureSessionBound(tab);
 	}
 
@@ -293,7 +316,7 @@ export class TabUiHandover {
 	warmTabTranscript(tab: AgentTab): void {
 		if (!tab.runtime || tab.runtime.session.isStreaming) return;
 		const { runtime, transcript, extensions, view } = this.ports;
-		if (!view.homeActive) return;
+		if (!view.homeActive || isTspRenderer(view.ui)) return;
 		const controller = extensions.controller;
 		const previousId = controller.activeTabIdForUi;
 		if (previousId === tab.id) return;

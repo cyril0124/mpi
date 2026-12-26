@@ -285,4 +285,15 @@ export { TabUiHandover, type TabUiHandoverPorts } from "./multi-tab/tab-ui-hando
 export { chronologicalTranscriptEntries } from "./multi-tab/transcript-entries.ts";
 export { OverlayPickerController } from "./overlays/overlay-picker-controller.ts";
 export { createMouseSelectionOptions } from "./selection/selection-surface.ts";
+export {
+	bindInteractiveModeTsp,
+	InteractiveModeTspHost,
+	tryOpenTspForkPicker,
+	tryOpenTspModelPicker,
+	tryOpenTspScopedModelsPicker,
+	tryOpenTspSessionPicker,
+	tryOpenTspThinkingPicker,
+	tryOpenTspTrashPicker,
+	tryOpenTspTreePicker,
+} from "./tsp/index.ts";
 export { WorkdirController } from "./workdir/workdir-controller.ts";

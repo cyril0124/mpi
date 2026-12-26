@@ -2,6 +2,7 @@ import type { AutocompleteProvider, AutocompleteSuggestions } from "../autocompl
 import { getKeybindings } from "../keybindings.ts";
 import { decodePrintableKey, matchesKey } from "../keys.ts";
 import { KillRing } from "../kill-ring.ts";
+import { computeTspRangeEdit } from "../mixcode/tsp/editor-bridge.ts";
 import {
 	type Component,
 	CURSOR_MARKER,
@@ -336,6 +337,7 @@ export class Editor implements Component, Focusable {
 	private autocompleteTriggerPattern = buildTriggerPattern(this.autocompleteTriggerCharacters);
 	private autocompleteDebouncePattern = buildDebouncePattern(this.autocompleteTriggerCharacters);
 	private autocompleteList?: SelectList;
+	private autocompleteItemCount = 0;
 	private autocompleteState: "regular" | "force" | null = null;
 	private autocompletePrefix: string = "";
 	private autocompleteMaxVisible: number = 5;
@@ -2436,6 +2438,7 @@ export class Editor implements Component, Focusable {
 	private applyAutocompleteSuggestions(suggestions: AutocompleteSuggestions, state: "regular" | "force"): void {
 		this.autocompletePrefix = suggestions.prefix;
 		this.autocompleteList = this.createAutocompleteList(suggestions.prefix, suggestions.items);
+		this.autocompleteItemCount = suggestions.items.length;
 
 		const bestMatchIndex = this.getBestAutocompleteMatchIndex(suggestions.items, suggestions.prefix);
 		if (bestMatchIndex >= 0) {
@@ -2458,6 +2461,7 @@ export class Editor implements Component, Focusable {
 	private clearAutocompleteUi(): void {
 		this.autocompleteState = null;
 		this.autocompleteList = undefined;
+		this.autocompleteItemCount = 0;
 		this.autocompletePrefix = "";
 	}
 
@@ -2516,6 +2520,107 @@ export class Editor implements Component, Focusable {
 
 	public isShowingAutocomplete(): boolean {
 		return this.autocompleteState !== null;
+	}
+
+	private reconcilePastes(): void {
+		if (this.pastes.size === 0) return;
+		const full = this.state.lines.join("\n");
+		const presentIds = new Set<number>();
+		for (const match of full.matchAll(PASTE_MARKER_REGEX)) {
+			presentIds.add(Number(match[1]));
+		}
+		for (const id of [...this.pastes.keys()]) {
+			if (!presentIds.has(id)) {
+				this.pastes.delete(id);
+			}
+		}
+		if (this.pastes.size === 0) {
+			this.pasteCounter = 0;
+		}
+	}
+
+	/** Current UTF-16 caret offset in `getText()`. */
+	public getTspCursorOffset(): number {
+		let offset = 0;
+		for (let i = 0; i < this.state.cursorLine && i < this.state.lines.length; i++) {
+			offset += this.state.lines[i]!.length + 1;
+		}
+		const line = this.state.lines[this.state.cursorLine] ?? "";
+		return offset + Math.min(this.state.cursorCol, line.length);
+	}
+
+	public applyTspRangeEdit(from: number, to: number, text: string, cursor?: number, expectedLen?: number): boolean {
+		const full = this.state.lines.join("\n");
+		if (expectedLen !== undefined && expectedLen !== full.length) {
+			return false;
+		}
+		const normalized = this.normalizeText(text);
+		const adjustedCursor =
+			cursor !== undefined && normalized.length !== text.length
+				? cursor >= from + text.length
+					? cursor + (normalized.length - text.length)
+					: cursor > from
+						? undefined
+						: cursor
+				: cursor;
+		const res = computeTspRangeEdit(full, from, to, normalized, adjustedCursor);
+		const caretChanged = res.cursorLine !== this.state.cursorLine || res.cursorCol !== this.state.cursorCol;
+		if (res.changed) {
+			this.pushUndoSnapshot();
+			this.lastAction = null;
+			this.exitHistoryBrowsing();
+			this.state.lines = res.lines;
+			this.reconcilePastes();
+		} else if (caretChanged) {
+			this.exitHistoryBrowsing();
+		}
+		this.state.cursorLine = res.cursorLine;
+		this.setCursorCol(res.cursorCol);
+		if (res.changed) {
+			if (this.autocompleteState) {
+				this.updateAutocomplete();
+			} else {
+				const before = (this.state.lines[this.state.cursorLine] ?? "").slice(0, this.state.cursorCol);
+				if (this.isInSlashCommandContext(before) || this.autocompleteTriggerPattern.test(before)) {
+					this.tryTriggerAutocomplete();
+				}
+			}
+			this.onChange?.(this.getText());
+		}
+		return true;
+	}
+	public applyTspUndo(): void {
+		this.undo();
+	}
+	protected getTspAutocompleteList(): SelectList | undefined {
+		return this.autocompleteState ? this.autocompleteList : undefined;
+	}
+	protected getTspAutocompletePrefix(): string {
+		return this.autocompleteState ? this.autocompletePrefix : "";
+	}
+	protected applyTspAutocompleteIndex(index: number): boolean {
+		if (!this.autocompleteState || !this.autocompleteList) return false;
+		if (!Number.isInteger(index) || index < 0 || index >= this.autocompleteItemCount) return false;
+		this.autocompleteList.setSelectedIndex(index);
+		const outcome = this.confirmAutocomplete();
+		if (outcome === "none") return false;
+		if (outcome === "submit" && !this.disableSubmit) {
+			this.submitValue();
+		}
+		return true;
+	}
+	protected submitTspText(text?: string): void {
+		this.cancelAutocomplete();
+		if (text !== undefined) {
+			const current = this.getText();
+			const normalized = this.normalizeText(text);
+			const sameContent = normalized === current || (this.pastes.size > 0 && normalized.trim() === current.trim());
+			if (!sameContent) {
+				this.state.lines = normalized.split("\n");
+				this.reconcilePastes();
+			}
+		}
+		this.submitValue();
 	}
 
 	private updateAutocomplete(): void {

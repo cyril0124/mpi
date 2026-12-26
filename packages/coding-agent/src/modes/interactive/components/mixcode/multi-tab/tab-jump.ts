@@ -86,7 +86,7 @@ function statusStyle(entry: TabJumpEntry): ((text: string) => string) | undefine
 	return tabStatusPaint(entry.status, entry.unread, entry.waiting === true);
 }
 
-function formatActivityAge(lastActivityAt: number | undefined): string {
+export function formatActivityAge(lastActivityAt: number | undefined): string {
 	if (lastActivityAt === undefined) return "-";
 	const age = Math.max(0, Date.now() - lastActivityAt);
 	if (age < 60_000) return "now";

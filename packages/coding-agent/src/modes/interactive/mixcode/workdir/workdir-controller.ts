@@ -26,6 +26,7 @@ export interface WorkdirControllerHost {
 	notifyToast(type: ToastType, message: string): void;
 	showError(message: string): void;
 	showStatus(message: string): void;
+	openTspWorkdirPicker?(startDir: string, onChoose: (dir: string) => void): boolean;
 }
 
 /** Owns `/workdir` command dispatch, the workdir picker overlay, and session reopen on directory changes. */
@@ -65,17 +66,22 @@ export class WorkdirController {
 		// Refuse before browsing when targeting the active tab while it cannot switch.
 		const targetsActiveTab = options?.onChoose === undefined;
 		if (targetsActiveTab && !this.canSwitchActiveTab()) return;
+		const startDir = options?.startDir ?? this.host.sessionManager.getCwd();
+		const handleChoose = (dir: string) => {
+			if (options?.onChoose) {
+				options.onChoose(dir);
+				return;
+			}
+			void this.applyWorkdir(dir);
+		};
+		if (this.host.openTspWorkdirPicker?.(startDir, handleChoose)) return;
 		let handle: OverlayHandle | undefined;
 		const picker = new WorkdirPickerComponent({
-			startDir: options?.startDir ?? this.host.sessionManager.getCwd(),
+			startDir,
 			terminalRows: () => this.host.ui.terminal.rows,
 			onChoose: (dir) => {
 				handle?.hide();
-				if (options?.onChoose) {
-					options.onChoose(dir);
-					return;
-				}
-				void this.applyWorkdir(dir);
+				handleChoose(dir);
 			},
 			onCancel: () => handle?.hide(),
 		});

@@ -7,10 +7,12 @@ import { keyHint } from "./keybinding-hints.ts";
 export class BorderedLoader extends Container {
 	private loader: CancellableLoader | Loader;
 	private cancellable: boolean;
+	private readonly message: string;
 	private signalController?: AbortController;
 
 	constructor(tui: TUI, theme: Theme, message: string, options?: { cancellable?: boolean }) {
 		super();
+		this.message = message;
 		this.cancellable = options?.cancellable ?? true;
 		const borderColor = (s: string) => theme.fg("border", s);
 		this.addChild(new DynamicBorder(borderColor));
@@ -63,6 +65,18 @@ export class BorderedLoader extends Container {
 			this.loader.dispose();
 		} else if ("stop" in this.loader && typeof this.loader.stop === "function") {
 			this.loader.stop();
+		}
+	}
+
+	/** Read-only snapshot for TSP native progress dialog projection. */
+	getTspSnapshot(): { readonly message: string; readonly cancellable: boolean } {
+		return { message: this.message, cancellable: this.cancellable };
+	}
+
+	/** Cancel the loader from a TSP Cancel button click. */
+	handleTspCancel(): void {
+		if (this.cancellable && this.loader instanceof CancellableLoader) {
+			this.loader.cancel();
 		}
 	}
 }

@@ -30,6 +30,8 @@ function formatDecision(trustPath: string | undefined, decision: ProjectTrustSto
 }
 
 export class TrustSelectorComponent extends Container {
+	private readonly cwd: string;
+	private readonly projectTrusted: boolean;
 	private selectedIndex: number;
 	private readonly listContainer: Container;
 	private readonly trustOptions: ProjectTrustOption[];
@@ -40,6 +42,8 @@ export class TrustSelectorComponent extends Container {
 	constructor(options: TrustSelectorOptions) {
 		super();
 
+		this.cwd = options.cwd;
+		this.projectTrusted = options.projectTrusted;
 		this.savedDecision = options.savedDecision;
 		this.trustOptions = getProjectTrustOptions(options.cwd);
 		this.selectedIndex = Math.max(
@@ -130,5 +134,43 @@ export class TrustSelectorComponent extends Container {
 		} else if (kb.matches(keyData, "tui.select.cancel")) {
 			this.onCancelCallback();
 		}
+	}
+
+	/** Read-only snapshot for TSP native trust dialog projection. */
+	getTspSnapshot(): {
+		readonly cwd: string;
+		readonly savedDecisionText: string;
+		readonly projectTrusted: boolean;
+		readonly options: readonly { readonly label: string; readonly isSaved: boolean; readonly trusted: boolean }[];
+		readonly selectedIndex: number;
+	} {
+		return {
+			cwd: this.cwd,
+			savedDecisionText: formatDecision(this.trustOptions[0]?.savedPath, this.savedDecision),
+			projectTrusted: this.projectTrusted,
+			options: this.trustOptions.map((option) => ({
+				label: option.label,
+				isSaved: this.isSavedOption(option),
+				trusted: option.trusted,
+			})),
+			selectedIndex: this.selectedIndex,
+		};
+	}
+
+	handleTspSelect(index: number): void {
+		if (this.trustOptions.length === 0) return;
+		this.selectedIndex = Math.max(0, Math.min(index, this.trustOptions.length - 1));
+		this.updateList();
+	}
+
+	handleTspActivate(index: number): void {
+		const option = this.trustOptions[index];
+		if (!option) return;
+		this.selectedIndex = index;
+		this.onSelectCallback({ trusted: option.trusted, updates: option.updates });
+	}
+
+	handleTspCancel(): void {
+		this.onCancelCallback();
 	}
 }

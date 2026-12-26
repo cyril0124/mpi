@@ -35,4 +35,12 @@ export class UserMessagePreviewPanel implements Component {
 			rowBackground: (row) => (row === this.highlightedIndex ? "selectedBg" : "toolPendingBg"),
 		});
 	}
+
+	/** Read-only snapshot for TSP native preview sheet projection. */
+	getTspSnapshot(): { readonly lines: readonly string[]; readonly highlightedIndex: number } {
+		return {
+			lines: this.lines,
+			highlightedIndex: this.highlightedIndex,
+		};
+	}
 }

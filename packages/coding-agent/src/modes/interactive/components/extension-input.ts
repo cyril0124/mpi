@@ -21,6 +21,9 @@ export class ExtensionInputComponent extends Container implements Focusable {
 	private onCancelCallback: () => void;
 	private titleText: Text;
 	private baseTitle: string;
+	private readonly placeholder: string | undefined;
+	private readonly description: string | undefined;
+	private remainingSeconds: number | undefined;
 	private countdown: CountdownTimer | undefined;
 
 	// Focusable implementation - propagate to input for IME cursor positioning
@@ -45,6 +48,8 @@ export class ExtensionInputComponent extends Container implements Focusable {
 		this.onSubmitCallback = onSubmit;
 		this.onCancelCallback = onCancel;
 		this.baseTitle = title;
+		this.placeholder = _placeholder;
+		this.description = opts?.description;
 
 		this.addChild(new DynamicBorder());
 		this.addChild(new Spacer(1));
@@ -58,10 +63,14 @@ export class ExtensionInputComponent extends Container implements Focusable {
 		this.addChild(new Spacer(1));
 
 		if (opts?.timeout && opts.timeout > 0 && opts.tui) {
+			this.remainingSeconds = Math.ceil(opts.timeout / 1000);
 			this.countdown = new CountdownTimer(
 				opts.timeout,
 				opts.tui,
-				(s) => this.titleText.setText(theme.fg("accent", `${this.baseTitle} (${s}s)`)),
+				(s) => {
+					this.remainingSeconds = s;
+					this.titleText.setText(theme.fg("accent", `${this.baseTitle} (${s}s)`));
+				},
 				() => this.onCancelCallback(),
 			);
 		}
@@ -86,6 +95,46 @@ export class ExtensionInputComponent extends Container implements Focusable {
 		} else {
 			this.input.handleInput(keyData);
 		}
+	}
+
+	/** Read-only TSP snapshot of input title, value, cursor, placeholder, and countdown. */
+	getTspSnapshot(): {
+		readonly title: string;
+		readonly description?: string;
+		readonly placeholder?: string;
+		readonly value: string;
+		readonly cursor: number;
+		readonly remainingSeconds?: number;
+	} {
+		const snap = this.input.getTspInputSnapshot();
+		return {
+			title: this.baseTitle,
+			description: this.description,
+			placeholder: this.placeholder || snap.placeholder || undefined,
+			value: snap.value,
+			cursor: snap.cursor,
+			remainingSeconds: this.remainingSeconds,
+		};
+	}
+
+	/** Apply a Tern native range edit to the inner single-line input. */
+	handleTspEdit(from: number, to: number, text: string, cursor?: number, expectedLen?: number): boolean {
+		return this.input.applyTspRangeEdit(from, to, text, cursor, expectedLen);
+	}
+
+	/** Apply a Tern native undo to the inner single-line input. */
+	handleTspUndo(): void {
+		this.input.applyTspUndo();
+	}
+
+	/** Submit current input text from a TSP Submit button. */
+	handleTspSubmit(): void {
+		this.onSubmitCallback(this.input.getValue());
+	}
+
+	/** Cancel input from a TSP Cancel/Close button or outside click. */
+	handleTspCancel(): void {
+		this.onCancelCallback();
 	}
 
 	dispose(): void {

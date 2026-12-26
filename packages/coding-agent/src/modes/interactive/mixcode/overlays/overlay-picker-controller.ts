@@ -131,6 +131,14 @@ export interface OverlayPickerControllerHost {
 	showError(message: string): void;
 	showWarning(message: string): void;
 	showSelector(create: (done: () => void) => { component: Component; focus: Component; dispose?: () => void }): void;
+	/** Optional native TSP picker hooks (returning true handles the overlay natively). */
+	openTspCommandPalette?(entries: readonly CommandPaletteEntry[], onRun: (name: string) => void): boolean;
+	openTspTabJump?(
+		entries: readonly TabJumpEntry[],
+		activeId: string,
+		onActivate: (tabId: string) => void,
+		initialSelectedId?: string,
+	): boolean;
 }
 
 /** Owns transient overlays (toast, user-message preview) and quick pickers (palette, tab jump, context limit). */
@@ -255,6 +263,7 @@ export class OverlayPickerController {
 			.filter((command) => command.name !== "palette")
 			.map((command) => ({ name: command.name, description: command.description }));
 		if (commands.length === 0) return;
+		if (this.host.openTspCommandPalette?.(commands, (name) => this.host.runCommandFromPalette(name))) return;
 
 		// The overlay takes this share of the terminal, and clamps to the terminal as well, so a
 		// window shorter than the panel's own chrome still loses the frame.
@@ -294,19 +303,31 @@ export class OverlayPickerController {
 		if (!this.host.tabManager || this.host.activeSelectorToken !== undefined) return;
 		if (this.host.ui.hasCapturingOverlay() && !this.host.hasFocusedExtensionDialog()) return;
 		const model = this.host.getTabBarModel();
+		const entries = this.tabJumpEntries(model);
+		const activeId = model.activeId || HOME_TAB_ID;
+		const initialTargetId =
+			options?.focusHidden === true
+				? (entries
+						.filter((entry) => entry.hidden === true)
+						.sort((left, right) => (right.lastActivityAt ?? 0) - (left.lastActivityAt ?? 0))[0]?.id ?? activeId)
+				: activeId;
+		if (
+			this.host.openTspTabJump?.(
+				entries,
+				activeId,
+				(id) => {
+					void this.host.activateTabById(id);
+				},
+				initialTargetId,
+			)
+		) {
+			return;
+		}
 
 		const maxVisibleRows = Math.max(
 			TAB_JUMP_MIN_VISIBLE_ROWS,
 			Math.floor(this.host.ui.terminal.rows * TAB_JUMP_MAX_ROWS_SHARE),
 		);
-		const entries = this.tabJumpEntries(model);
-		const initialTargetId =
-			options?.focusHidden === true
-				? (entries
-						.filter((entry) => entry.hidden === true)
-						.sort((left, right) => (right.lastActivityAt ?? 0) - (left.lastActivityAt ?? 0))[0]?.id ??
-					(model.activeId || HOME_TAB_ID))
-				: model.activeId || HOME_TAB_ID;
 		let handle: OverlayHandle | undefined;
 		const overlay = new TabJumpComponent(
 			entries,

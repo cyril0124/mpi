@@ -92,10 +92,14 @@ export const RULE_CHAR = "\u2500";
  * Returns a disposer; the interval is unref'd, so it never keeps the process
  * alive on its own.
  */
-export function bindWorkingIndicatorRedraw(requestRender: () => void, shouldAnimate: () => boolean): () => void {
+export function bindWorkingIndicatorRedraw(
+	requestRender: () => void,
+	shouldAnimate: () => boolean,
+	intervalMs: number = WORKING_INDICATOR_INTERVAL_MS,
+): () => void {
 	const interval = setInterval(() => {
 		if (shouldAnimate()) requestRender();
-	}, WORKING_INDICATOR_INTERVAL_MS);
+	}, intervalMs);
 	interval.unref?.();
 	return () => clearInterval(interval);
 }

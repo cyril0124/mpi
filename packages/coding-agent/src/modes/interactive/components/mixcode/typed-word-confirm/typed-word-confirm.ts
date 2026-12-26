@@ -69,4 +69,47 @@ export class TypedWordConfirmComponent implements Component {
 		this.input = candidate;
 		if (candidate === this.options.word) this.options.onConfirm();
 	}
+
+	/** Read-only snapshot for TSP native typed-word confirm dialog projection. */
+	getTspSnapshot(): {
+		readonly title: string;
+		readonly word: string;
+		readonly body: readonly string[];
+		readonly input: string;
+	} {
+		return {
+			title: this.options.title,
+			word: this.options.word,
+			body: this.options.body,
+			input: this.input,
+		};
+	}
+
+	/** Apply a TSP `input` range edit while preserving the strict prefix-only safety rule. */
+	handleTspEdit(from: number, to: number, text: string): void {
+		const start = Math.max(0, Math.min(from, this.input.length));
+		const end = Math.max(start, Math.min(to, this.input.length));
+		if (text.length === 0) {
+			this.input = this.input.slice(0, start) + this.input.slice(end);
+			return;
+		}
+		// Reject multi-char paste bursts when they try to complete the entire word at once;
+		// allow single-letter typing (and single-char replacements) strictly along the target prefix.
+		if (text.length > 1) return;
+		const next = (this.input.slice(0, start) + text + this.input.slice(end)).toLowerCase();
+		if (!/^[a-z]*$/.test(next)) return;
+		if (!this.options.word.startsWith(next)) return;
+		this.input = next;
+		if (next === this.options.word) this.options.onConfirm();
+	}
+
+	handleTspConfirm(): void {
+		if (this.input === this.options.word) {
+			this.options.onConfirm();
+		}
+	}
+
+	handleTspCancel(): void {
+		this.options.onCancel();
+	}
 }

@@ -1,0 +1,1941 @@
+/**
+ * TSP `dock` region projector (`mode: "inline", chat: true`).
+ *
+ * Uses Tern's native `omp-composer.css` / `omp-chat-reader.css` structure:
+ * - `omp.composer.context` 1px top hairline meter + running comet when streaming/running
+ * - `omp.editor.bash` + `omp.composer.mode` top-left bud + `lang: "bash"` for `!`/`!!` shell mode
+ * - Clickable model/thinking pills (with `effort` glyph), usage counter, widgets toggle,
+ *   and distinct Send/Stop IDs for Tern's cross-fade morph
+ * - Top-pinned windowed Multi-Tab strip (`mpi.tabs`) with directional overflow buttons opening Tab Jump
+ */
+
+import * as os from "node:os";
+import type { EditorComponent, TspEvent, TspNode, TspRenderContext } from "@earendil-works/pi-tui";
+import { truncateToWidth } from "@earendil-works/pi-tui";
+import type { AgentSession } from "../../../../core/agent-session.ts";
+import type { ReadonlyFooterDataProvider } from "../../../../core/footer-data-provider.ts";
+import { isWorkingStatus } from "../../../../core/mixcode/multi-tab/types.ts";
+import { stripAnsi } from "../../../../utils/ansi.ts";
+import { formatCwdForFooter, formatTokens } from "../../components/footer.ts";
+import { formatKeyText, keyDisplayText } from "../../components/keybinding-hints.ts";
+import { singleLinePreview } from "../../components/mixcode/home/home-model.ts";
+import type { InlineWidgetTabState } from "../../components/mixcode/inline-widgets/inline-widgets.ts";
+import { MixcodePromptEditor } from "../../components/mixcode/input-dock/prompt-editor.ts";
+import {
+	keepsStaleTabVisible,
+	MIN_TABS_BEFORE_STALE_HIDE,
+	partitionInlineTabs,
+	RECENT_CHIP_RANKS,
+	resolveTabBarWindow,
+	TAB_HIDE_AFTER_MS,
+	type TabBarItem,
+	type TabBarMeasureOptions,
+	type TabBarModel,
+} from "../../components/mixcode/multi-tab/tab-bar.ts";
+import { TAB_STATUS_GLYPHS, tabStatusGlyph } from "../../components/mixcode/multi-tab/tab-glyphs.ts";
+import { formatActivityAge } from "../../components/mixcode/multi-tab/tab-jump.ts";
+import type { ZenStatusMarker } from "../../components/mixcode/multi-tab/zen-status.ts";
+import { TAB_BAR_MAX_ROWS_SHARE } from "../interactive-helpers.ts";
+import { sanitizeTuiRows } from "./overlay-projector.ts";
+import { resolveComposerModelIcon } from "./provider-icons.ts";
+import { resolveAutocompleteItemIcon } from "./ui-icons.ts";
+import { type TspWidgetItem, TspWidgetProjector } from "./widget-projector.ts";
+
+export const TSP_TABS_NODE_ID = "mpi.tabs";
+export const TSP_EDITOR_NODE_ID = "mpi.composer.editor";
+export const TSP_AUTOCOMPLETE_OVERLAY_ID = "mpi.composer.autocomplete";
+export const TSP_MODEL_CHIP_ID = "mpi.composer.model";
+export const TSP_EFFORT_CHIP_ID = "mpi.composer.effort";
+export const TSP_SEND_BTN_ID = "mpi.composer.send";
+export const TSP_STOP_BTN_ID = "mpi.composer.stop";
+
+export interface TspTabPreview {
+	readonly workdir?: string;
+	readonly model?: string;
+	readonly thinking?: string;
+	readonly elapsed?: string;
+	readonly context?: string;
+	readonly recentUser?: string;
+}
+
+export type TabPreviewReader = (id: string) => TspTabPreview | undefined;
+
+const SUMMARY_STATUSES = [
+	{ kind: "error", name: "x-circle", tone: "error", label: "Error" },
+	{ kind: "waiting", name: "clock", tone: "warning", label: "Waiting" },
+	{ kind: "running", name: "play", tone: "pending", label: "Running" },
+	{ kind: "loading", tone: "muted", label: "Loading" },
+	{ kind: "done", name: "check", tone: "success", label: "Unread done" },
+] as const;
+
+type HiddenTabKind = (typeof SUMMARY_STATUSES)[number]["kind"];
+type Edge = "left" | "right";
+
+function hiddenTabKind(item: TabBarItem): HiddenTabKind | undefined {
+	if (item.status === "loading") return "loading";
+	if (item.status === "error") return "error";
+	if (item.waiting) return "waiting";
+	if (isWorkingStatus(item.status)) return "running";
+	if (item.unread) return "done";
+	return undefined;
+}
+
+function previewLine(role: "title" | "status" | "meta" | "user", text: string, tone?: string) {
+	return { k: "text", p: { text, role: `mpi.tab.preview.${role}`, ...(tone ? { tone } : {}) } };
+}
+
+// Hovercards are unaddressable prop trees, not TspNodes in the document diff.
+function hovercard(title: string, lines: ReturnType<typeof previewLine>[]) {
+	return { k: "col", p: { role: "mpi.tab.preview", gap: "xs" }, c: [previewLine("title", title), ...lines] };
+}
+
+function tabHovercard(title: string, status: string, tone?: string, preview?: TspTabPreview, lastActivityAt?: number) {
+	const lines = [previewLine("status", status, tone)];
+	if (preview?.workdir) lines.push(previewLine("meta", preview.workdir));
+	if (preview?.model) lines.push(previewLine("meta", `Model: ${preview.model}`));
+	if (preview?.thinking) lines.push(previewLine("meta", `Thinking: ${preview.thinking}`));
+	if (preview?.elapsed) lines.push(previewLine("meta", `Elapsed: ${preview.elapsed}`));
+	else if (lastActivityAt !== undefined)
+		lines.push(previewLine("meta", `Last active: ${formatActivityAge(lastActivityAt)}`));
+	if (preview?.context) lines.push(previewLine("meta", `Context: ${preview.context}`));
+	const recentUser = singleLinePreview(preview?.recentUser);
+	if (recentUser) lines.push(previewLine("user", stripAnsi(truncateToWidth(recentUser, 180, "…"))));
+	return hovercard(title, lines);
+}
+
+function tabJumpHint(label: string): string {
+	const key = keyDisplayText("app.tab.jump");
+	return key ? `${label} (${key})` : label;
+}
+
+function isStaleOmittedTab(tab: TabBarItem, totalTabs: number, now: number): boolean {
+	return (
+		totalTabs > MIN_TABS_BEFORE_STALE_HIDE &&
+		!keepsStaleTabVisible(tab) &&
+		tab.lastActivityAt !== undefined &&
+		now - tab.lastActivityAt > TAB_HIDE_AFTER_MS
+	);
+}
+
+function buildOverflowCauseLine(
+	rightOffscreenCount: number,
+	omittedTabs: readonly TabBarItem[],
+	totalTabs: number,
+	now: number,
+): string | undefined {
+	if (omittedTabs.length === 0) return undefined;
+	let staleCount = 0;
+	for (const tab of omittedTabs) {
+		if (isStaleOmittedTab(tab, totalTabs, now)) staleCount++;
+	}
+	const overLimitCount = omittedTabs.length - staleCount;
+	const parts: string[] = [];
+	if (rightOffscreenCount > 0) parts.push(`${rightOffscreenCount} off-screen right`);
+	if (staleCount > 0) parts.push(`${staleCount} inactive >7d`);
+	if (overLimitCount > 0) parts.push(`${overLimitCount} over strip limit`);
+	return parts.length > 0 ? parts.join(" · ") : undefined;
+}
+
+function buildOverflowChip(
+	hiddenItems: readonly TabBarItem[],
+	totalTabs: number,
+	side: Edge,
+	iconLimit: number,
+	options?: {
+		readonly omittedTabs?: readonly TabBarItem[];
+		readonly rightOffscreenCount?: number;
+		readonly now?: number;
+	},
+): TspNode {
+	const count = hiddenItems.length;
+	const omittedTabs = side === "right" ? (options?.omittedTabs ?? []) : [];
+	const hasOmitted = omittedTabs.length > 0;
+	const counts = { loading: 0, error: 0, waiting: 0, running: 0, done: 0 };
+	for (const item of hiddenItems) {
+		const kind = hiddenTabKind(item);
+		if (kind) counts[kind]++;
+	}
+	const id = side === "left" ? "mpi.tabs.more.left" : "mpi.tabs.more";
+	const heading = hasOmitted ? `${count} hidden ${count === 1 ? "tab" : "tabs"}` : `${count} hidden on the ${side}`;
+	const causeLine = hasOmitted
+		? buildOverflowCauseLine(options?.rightOffscreenCount ?? 0, omittedTabs, totalTabs, options?.now ?? Date.now())
+		: undefined;
+	const jump = tabJumpHint(`Show all ${totalTabs} tabs`);
+	const statuses = SUMMARY_STATUSES.filter(({ kind }) => counts[kind] > 0);
+	const details = statuses.map(({ label, kind }) => `${label}: ${counts[kind]}`);
+	const icons = statuses.slice(0, iconLimit).map((status, index) => ({
+		id: `${id}.${status.kind}`,
+		k: status.kind === "loading" ? "spinner" : "icon",
+		p: {
+			...(status.kind === "loading" ? { style: "dots" } : { name: status.name }),
+			role: "mpi.tab.status",
+			tone: status.tone,
+			aria: details[index],
+		},
+	}));
+	const text = side === "left" ? `‹ ${count}` : hasOmitted ? `⋯ ${count} hidden` : `${count} ›`;
+	const label = {
+		id: `${id}.t`,
+		k: "text",
+		p: { text, role: "mpi.tab.more.text", wrap: "none" },
+	};
+	return {
+		id,
+		k: "row",
+		p: {
+			role: "mpi.tab.more",
+			title: [heading, ...details, ...(causeLine ? [causeLine] : []), jump].join(" · "),
+			hovercard: hovercard(heading, [
+				...statuses.map(({ tone }, index) => previewLine("status", details[index]!, tone)),
+				...(causeLine ? [previewLine("meta", causeLine)] : []),
+				previewLine("meta", jump),
+			]),
+			actions: { click: hasOmitted ? "open-tab-jump:hidden" : "open-tab-jump" },
+		},
+		c: side === "left" ? [label, ...icons] : [...icons, label],
+	};
+}
+
+const COMPACT_DOCK_COLS = 80;
+const MAX_STATUS_MARKERS = 5;
+const AUTOCOMPLETE_WINDOW_SIZE = 12;
+const TSP_TABBAR_MAX_ROWS_CAP = 2;
+
+function approxTabSansPx(text: string, weight: "regular" | "medium" | "bold" = "regular"): number {
+	let px = 0;
+	for (const ch of text) {
+		const code = ch.codePointAt(0) ?? 0;
+		if (code > 0x2e7f) {
+			px += 12.6;
+		} else if (
+			ch === "i" ||
+			ch === "l" ||
+			ch === "I" ||
+			ch === "j" ||
+			ch === "!" ||
+			ch === "|" ||
+			ch === "." ||
+			ch === "," ||
+			ch === ":" ||
+			ch === ";" ||
+			ch === "'" ||
+			ch === "`" ||
+			ch === " "
+		) {
+			px += 3.25;
+		} else if (
+			ch === "t" ||
+			ch === "r" ||
+			ch === "f" ||
+			ch === "1" ||
+			ch === "/" ||
+			ch === "(" ||
+			ch === ")" ||
+			ch === "[" ||
+			ch === "]"
+		) {
+			px += 4.3;
+		} else if (ch === "-") {
+			px += 5.25;
+		} else if (ch === "W" || ch === "⋯") {
+			px += 11.7;
+		} else if (ch === "m" || ch === "w" || ch === "M" || ch === "@" || ch === "%") {
+			px += 10.7;
+		} else if ((code >= 65 && code <= 90) || (code >= 48 && code <= 57)) {
+			px += 8.4;
+		} else {
+			px += 6.95;
+		}
+	}
+	const mult = weight === "bold" ? 1.06 : weight === "medium" ? 1.025 : 1;
+	return Math.ceil(px * mult);
+}
+
+const TSP_TAB_MEASURE = {
+	gap: 4,
+	edgeHintsOnly: true,
+	pinnedHomeRail: true,
+	chipWidth(item: TabBarItem, isActive: boolean) {
+		const hasStatus = item.status !== "idle" || item.waiting || item.unread;
+		const bold = isActive || tabStatusGlyph(item.status, item.unread, item.waiting) === TAB_STATUS_GLYPHS.done;
+		const recent = !isActive && item.recentRank >= 0 && item.recentRank < RECENT_CHIP_RANKS;
+		const weight = bold ? "bold" : recent ? "medium" : "regular";
+		return approxTabSansPx(item.title, weight) + (isActive ? 20 : 16) + (hasStatus ? 13 + 6 : 0);
+	},
+	homeWidth(label: string, compact: boolean, active: boolean) {
+		// Include the 12px rail padding + divider + gap allowance beyond `gap`.
+		if (compact) return 26 + 12;
+		return approxTabSansPx(label, active ? "bold" : "medium") + (active ? 20 : 16) + 12 + 6 + 12;
+	},
+	overflowWidth(count: number, icons: number) {
+		// The window search needs monotone widths, including transitions like 19 → 20.
+		return count > 0 ? 16 + 11 + Math.ceil(String(count).length * 8) + icons * (13 + 5) + this.gap : 0;
+	},
+	omittedOverflowWidth(count: number, icons: number) {
+		// Monotone width for `⋯ N hidden` (+ optional status summary icons).
+		return count > 0 ? 16 + 12 + 38 + Math.ceil(String(count).length * 8) + icons * (13 + 5) + this.gap : 0;
+	},
+};
+
+const MIN_CLIPPED_ACTIVE_PX = 140;
+
+const MAX_EDGE_ICONS = 2;
+
+// Each edge grows by one icon at the first occurrence of each distinct status.
+// Cache those thresholds so trying more windows never rescans the hidden tabs.
+function edgeThresholds(tabs: readonly TabBarItem[], side: Edge, seededKinds?: ReadonlySet<HiddenTabKind>): number[] {
+	const thresholds: number[] = [];
+	const seen = new Set<HiddenTabKind>(seededKinds);
+	if (seen.size >= MAX_EDGE_ICONS) return thresholds;
+	for (let count = 1; count <= tabs.length; count++) {
+		const kind = hiddenTabKind(tabs[side === "left" ? count - 1 : tabs.length - count]!);
+		if (!kind || seen.has(kind)) continue;
+		seen.add(kind);
+		thresholds.push(count);
+		if (seen.size >= MAX_EDGE_ICONS) break;
+	}
+	return thresholds;
+}
+
+function tabBarMeasure(
+	model: TabBarModel,
+	inlineTabs: readonly TabBarItem[],
+	omittedTabs: readonly TabBarItem[],
+): TabBarMeasureOptions {
+	const thresholds: Partial<Record<Edge, number[]>> = {};
+	const omittedKinds = new Set<HiddenTabKind>();
+	for (const tab of omittedTabs) {
+		const kind = hiddenTabKind(tab);
+		if (!kind) continue;
+		omittedKinds.add(kind);
+		if (omittedKinds.size >= MAX_EDGE_ICONS) break;
+	}
+	const omittedCount = omittedTabs.length;
+	return {
+		...TSP_TAB_MEASURE,
+		homeWidth: (label, compact) => TSP_TAB_MEASURE.homeWidth(label, compact, model.activeId === model.home?.id),
+		overflowWidth(side, count) {
+			if (side === "right" && omittedCount > 0) {
+				thresholds.right ??= edgeThresholds(inlineTabs, "right", omittedKinds);
+				let icons = omittedKinds.size;
+				for (const threshold of thresholds.right) {
+					if (threshold <= count) icons++;
+				}
+				return TSP_TAB_MEASURE.omittedOverflowWidth(count + omittedCount, icons);
+			}
+			if (count <= 0) return 0;
+			thresholds[side] ??= edgeThresholds(inlineTabs, side);
+			let icons = 0;
+			for (const threshold of thresholds[side]) {
+				if (threshold <= count) icons++;
+			}
+			return TSP_TAB_MEASURE.overflowWidth(count, icons);
+		},
+	};
+}
+
+export interface DockProjectorInput {
+	readonly session: AgentSession;
+	readonly tabId?: string;
+	readonly footerData: ReadonlyFooterDataProvider;
+	readonly tabBarModel?: TabBarModel;
+	readonly getTabPreview?: TabPreviewReader;
+	readonly editor: EditorComponent;
+	readonly workingMessage?: string;
+	readonly workingStartedAtMs?: number;
+	readonly pendingMessages?: readonly DockQueueItem[];
+	readonly inlineWidgets?: readonly TspWidgetItem[];
+	readonly inlineWidgetState?: InlineWidgetTabState;
+	readonly hasWidgets?: boolean;
+	readonly widgetCount?: number;
+	readonly widgetDrawerOpen?: boolean;
+	/** Effective dock width in cols after subtracting any open side-by-side widget drawer. */
+	readonly availableDockCols?: number;
+	readonly isBusy?: boolean;
+	readonly composerFocused: boolean;
+	readonly sendableOverride?: boolean;
+	readonly context: TspRenderContext;
+}
+
+export interface DockProjectionResult {
+	readonly dockNodes: readonly TspNode[];
+	readonly tabBarNode?: TspNode;
+	/** Number of visible rows in the top floating tab bar (0 when hidden). */
+	readonly tabBarRows: number;
+	readonly caretOverlay?: TspNode;
+	readonly focusId: string | null;
+}
+
+export interface DockEventHandlers {
+	readonly onSelectTab: (tabId: string) => void;
+	readonly onOpenTabJump?: (options?: { focusHidden?: boolean }) => void;
+	readonly onSendPrompt: (text: string) => void;
+	readonly onSelectAutocomplete?: (index: number) => void;
+	readonly onOpenModelPicker?: () => void;
+	readonly onOpenThinkingPicker?: () => void;
+	readonly onOpenWorkdirPicker?: () => void;
+	readonly onStopTurn?: () => void;
+	readonly onEditQueue?: () => void;
+	readonly onToggleWidgetDrawer?: () => void;
+	readonly onToggleWidgetCollapsed?: (key: string, collapsed: boolean) => void;
+	readonly onExitVimMode?: () => void;
+}
+
+function buildTabStatusNode(tabNodeId: string, item: TabBarItem) {
+	if (item.status === "loading") {
+		return {
+			id: `${tabNodeId}.sp`,
+			k: "spinner",
+			p: { style: "dots", role: "mpi.tab.status", tone: "muted", aria: "Loading" },
+		};
+	}
+	if (item.status === "error") {
+		return {
+			id: `${tabNodeId}.st`,
+			k: "icon",
+			p: { name: "x-circle", role: "mpi.tab.status", tone: "error", aria: "Error" },
+		};
+	}
+	if (item.waiting) {
+		return {
+			id: `${tabNodeId}.st`,
+			k: "icon",
+			p: { name: "clock", role: "mpi.tab.status", tone: "warning", aria: "Waiting" },
+		};
+	}
+	if (isWorkingStatus(item.status)) {
+		return {
+			id: `${tabNodeId}.sp`,
+			k: "spinner",
+			p: {
+				style: "orbit",
+				role: "mpi.tab.status",
+				tone: "pending",
+				aria: item.status === "thinking" ? "Thinking" : "Running",
+			},
+		};
+	}
+	if (item.unread || item.status === "done") {
+		return {
+			id: `${tabNodeId}.st`,
+			k: "icon",
+			p: { name: "check", role: "mpi.tab.status", tone: "success", aria: "Completed" },
+		};
+	}
+	return undefined;
+}
+
+function buildStatusMarkerNodes(prefix: string, markers: readonly ZenStatusMarker[]): TspNode[] {
+	const shown = markers.slice(0, MAX_STATUS_MARKERS);
+	const children: TspNode[] = [];
+	for (let i = 0; i < shown.length; i++) {
+		const marker = shown[i]!;
+		const id = `${prefix}.m.${i}`;
+		switch (marker) {
+			case "working":
+				children.push({
+					id,
+					k: "spinner",
+					p: { style: "orbit", role: "mpi.tab.status", tone: "pending", aria: "Running" },
+				});
+				break;
+			case "waiting":
+				children.push({
+					id,
+					k: "icon",
+					p: { name: "bell", role: "mpi.tab.status", tone: "warning", aria: "Waiting" },
+				});
+				break;
+			case "error":
+				children.push({
+					id,
+					k: "icon",
+					p: { name: "x-circle", role: "mpi.tab.status", tone: "error", aria: "Error" },
+				});
+				break;
+			case "done":
+				children.push({
+					id,
+					k: "icon",
+					p: { name: "check", role: "mpi.tab.status", tone: "success", aria: "Completed" },
+				});
+				break;
+		}
+	}
+	const overflow = markers.length - shown.length;
+	if (overflow > 0) {
+		children.push({
+			id: `${prefix}.more`,
+			k: "text",
+			p: { text: `+${overflow}`, role: "mpi.tab.more.text", wrap: "none" },
+		});
+	}
+	return children;
+}
+
+function buildTabChipNode(tab: TabBarItem, activeId: string, preview: TspTabPreview | undefined): TspNode {
+	const tabNodeId = `${TSP_TABS_NODE_ID}.tab.${tab.id}`;
+	const isActive = activeId === tab.id;
+	const isRecent = !isActive && tab.recentRank >= 0 && tab.recentRank < RECENT_CHIP_RANKS;
+	const glyph = tabStatusGlyph(tab.status, tab.unread, tab.waiting === true);
+	const completed = glyph === TAB_STATUS_GLYPHS.done;
+	const statusNode = buildTabStatusNode(tabNodeId, tab);
+	const children: TspNode[] = [];
+	if (statusNode) children.push(statusNode);
+	const titleRole = completed ? (tab.color ? "mpi.tab.title.bold" : "mpi.tab.title.done") : "mpi.tab.title";
+	children.push({
+		id: `${tabNodeId}.t`,
+		k: "text",
+		p: { text: tab.title, role: titleRole, wrap: "none" },
+	});
+	const statusTone =
+		tab.status === "loading"
+			? "muted"
+			: tab.status === "error"
+				? "error"
+				: tab.waiting === true
+					? "warning"
+					: isWorkingStatus(tab.status)
+						? "pending"
+						: completed
+							? "success"
+							: undefined;
+	const role = isActive ? "mpi.tab.active" : isRecent ? "mpi.tab.recent" : "mpi.tab";
+	return {
+		id: tabNodeId,
+		k: "row",
+		p: {
+			role,
+			actions: { click: `select-tab:${tab.id}` },
+			...(statusTone ? { tone: statusTone } : {}),
+			...(tab.color ? { mark: `tab-color-${tab.color}` } : {}),
+			title: tab.title,
+			hovercard: tabHovercard(
+				tab.title,
+				statusNode?.p.aria ?? "Idle",
+				statusTone,
+				preview,
+				isWorkingStatus(tab.status) || tab.status === "loading" ? undefined : tab.lastActivityAt,
+			),
+		},
+		c: children,
+	};
+}
+
+export interface BuiltTabBar {
+	readonly node?: TspNode;
+	readonly rows: number;
+}
+
+export interface BuildTabBarOptions {
+	/**
+	 * True when mounted on Tern's `mode: "screen"` cover surface (`.tv-cover`),
+	 * which already applies `inset: var(--tv-py) var(--tv-px)` around its `layer`.
+	 */
+	readonly screenSurface?: boolean;
+}
+
+/**
+ * Reusable Multi-Tab strip pinned to the top of `layer`, shared by Chat (`inline`) and Home (`screen`).
+ * Uses the same multi-row packing, Home abbreviation, contiguous windowing around the active tab,
+ * and left/right overflow counts as the TUI `TabBar`.
+ */
+export function buildTabBar(
+	tabBarModel: TabBarModel | undefined,
+	context?: TspRenderContext,
+	getTabPreview?: TabPreviewReader,
+	options?: BuildTabBarOptions,
+): BuiltTabBar {
+	if (!tabBarModel) return { rows: 0 };
+	let inner: TspNode | undefined;
+	let rowCount = 0;
+
+	if (tabBarModel.zen) {
+		const zenNodes: TspNode[] = [
+			{
+				id: "mpi.tabs.zen",
+				k: "row",
+				p: {
+					role: "mpi.tab.active",
+					title: tabJumpHint("Show all tabs"),
+					actions: { click: "open-tab-jump" },
+				},
+				c: [{ id: "mpi.tabs.zen.t", k: "text", p: { text: "ZEN", role: "mpi.tab.title", wrap: "none" } }],
+			},
+		];
+		if (tabBarModel.zen.statusMarkers.length > 0) {
+			zenNodes.push({
+				id: "mpi.tabs.zen.bg",
+				k: "row",
+				p: {
+					role: "mpi.tab.more",
+					title: tabJumpHint("Background tabs"),
+					actions: { click: "open-tab-jump" },
+				},
+				c: buildStatusMarkerNodes("mpi.tabs.zen.bg", tabBarModel.zen.statusMarkers),
+			});
+		}
+		inner = {
+			id: TSP_TABS_NODE_ID,
+			k: "row",
+			p: { role: "mpi.tabbar", gap: "none" },
+			c: zenNodes,
+		};
+		rowCount = 1;
+	} else if (tabBarModel.compact) {
+		if (tabBarModel.compact.statusMarkers.length > 0) {
+			inner = {
+				id: TSP_TABS_NODE_ID,
+				k: "row",
+				p: { role: "mpi.tabbar", gap: "none" },
+				c: [
+					{
+						id: "mpi.tabs.compact.bg",
+						k: "row",
+						p: {
+							role: "mpi.tab.more",
+							title: tabJumpHint("Background tabs"),
+							actions: { click: "open-tab-jump" },
+						},
+						c: buildStatusMarkerNodes("mpi.tabs.compact.bg", tabBarModel.compact.statusMarkers),
+					},
+				],
+			};
+			rowCount = 1;
+		}
+	} else {
+		const cell = context?.capabilities.cell;
+		// Tern reports `cell` in physical pixels (scaled by both DPR and terminal font zoom), while the
+		// TSP surface scales by `--sf-zoom = font/13`. Using `16.8 * (w/h)` cancels both DPR and font
+		// zoom into unzoomed surface CSS px; `.tv`'s ~20px horizontal grid inset offsets most of the
+		// tabbar's 28px horizontal padding, leaving a net ~14px inset.
+		const effectiveCellW =
+			cell && typeof cell.w === "number" && cell.w > 0 && typeof cell.h === "number" && cell.h > 0
+				? Math.min(7.82, Math.max(5.5, 16.8 * (cell.w / cell.h)))
+				: 7.82;
+		const cols = context?.cols ?? 120;
+		const availablePx = Math.max(1, Math.floor(cols * effectiveCellW) - 14);
+		const defaultMaxRows = Math.max(1, Math.floor((context?.rows ?? 30) * TAB_BAR_MAX_ROWS_SHARE));
+		const maxRows = Math.max(1, Math.min(tabBarModel.maxRows ?? defaultMaxRows, TSP_TABBAR_MAX_ROWS_CAP));
+		const now = Date.now();
+		const partition = partitionInlineTabs(tabBarModel, now);
+		const { inlineTabs, omittedTabs } = partition;
+		const totalTabs = tabBarModel.tabs.length;
+		const measure = tabBarMeasure(tabBarModel, inlineTabs, omittedTabs);
+		const layout = resolveTabBarWindow(tabBarModel, availablePx, maxRows, measure, partition);
+		let { rows, hiddenLeft, hiddenRight, compactHome } = layout;
+		let showHome = true;
+		let showOmitted = omittedTabs.length > 0;
+		let rightHintRow = Math.max(0, rows.length - 1);
+		let useFullWidthClippedRows = false;
+		let activeTitleClipped = false;
+		if (layout.activeClipped) {
+			const home = tabBarModel.home;
+			const compactHomePx = home ? measure.homeWidth(home.label, true) + measure.gap : 0;
+			let homePx = home ? measure.homeWidth(home.label, compactHome) + measure.gap : 0;
+			const rightHintPx =
+				omittedTabs.length > 0
+					? TSP_TAB_MEASURE.omittedOverflowWidth(hiddenRight + omittedTabs.length, 0)
+					: TSP_TAB_MEASURE.overflowWidth(hiddenRight, 0);
+			const hintsPx = TSP_TAB_MEASURE.overflowWidth(hiddenLeft, 0) + rightHintPx;
+			const activePx = measure.chipWidth(rows[0]![0]!, true);
+			if (home?.id === tabBarModel.activeId) {
+				rows = [[]];
+				hiddenRight = inlineTabs.length;
+			} else if (homePx + activePx + hintsPx > availablePx) {
+				if (maxRows > 1 && (home || hintsPx > 0)) {
+					// Give the mega-long active title the full width of row 2 instead of narrowing it behind the rail.
+					rows = [[], ...rows];
+					useFullWidthClippedRows = true;
+					activeTitleClipped = activePx > availablePx;
+				} else {
+					if (home && !compactHome && compactHomePx + MIN_CLIPPED_ACTIVE_PX <= availablePx) {
+						compactHome = true;
+						homePx = compactHomePx;
+					}
+					if (homePx + hintsPx + MIN_CLIPPED_ACTIVE_PX <= availablePx) {
+						showHome = home !== undefined;
+						activeTitleClipped = activePx > availablePx - homePx - hintsPx;
+					} else if (home && homePx + MIN_CLIPPED_ACTIVE_PX <= availablePx) {
+						showHome = true;
+						hiddenLeft = 0;
+						hiddenRight = 0;
+						showOmitted = false;
+						activeTitleClipped = activePx > availablePx - homePx;
+					} else {
+						showHome = false;
+						hiddenLeft = 0;
+						hiddenRight = 0;
+						showOmitted = false;
+						activeTitleClipped = activePx > availablePx;
+					}
+				}
+			}
+			rightHintRow = 0;
+		}
+
+		let homeNode: TspNode | undefined;
+		if (tabBarModel.home && showHome) {
+			const homeId = tabBarModel.home.id;
+			const isActive = tabBarModel.activeId === homeId;
+			const iconOnly = compactHome && !isActive;
+			const homeChildren: TspNode[] = [
+				{
+					id: `${TSP_TABS_NODE_ID}.home.ico`,
+					k: "icon",
+					p: {
+						name: "pi-mark",
+						role: "mpi.tab.home-icon",
+						tone: "accent",
+					},
+				},
+			];
+			if (!iconOnly) {
+				homeChildren.push({
+					id: `${TSP_TABS_NODE_ID}.home.t`,
+					k: "text",
+					p: { text: tabBarModel.home.label, role: "mpi.tab.title", wrap: "none" },
+				});
+			}
+			homeNode = {
+				id: `${TSP_TABS_NODE_ID}.home`,
+				k: "row",
+				p: {
+					role: isActive ? "mpi.tab.active" : "mpi.tab.home",
+					...(iconOnly ? { mark: "icon-only" } : {}),
+					actions: { click: `select-tab:${homeId}` },
+					title: tabBarModel.home.label,
+					hovercard: hovercard(tabBarModel.home.label, [previewLine("meta", `${totalTabs} tabs`)]),
+				},
+				c: homeChildren,
+			};
+		}
+
+		const iconLimit = layout.activeClipped ? 0 : MAX_EDGE_ICONS;
+		const effectiveOmitted = showOmitted ? omittedTabs : [];
+		const hasRightChip = hiddenRight > 0 || effectiveOmitted.length > 0;
+		const effectiveRows = rows.length > 0 ? rows : homeNode || hasRightChip ? [[]] : [];
+		const useLeftRail = Boolean(homeNode) && effectiveRows.length > 1 && !useFullWidthClippedRows;
+		const rowNodes = effectiveRows.map((items, index) => {
+			const nodes: TspNode[] = [];
+			if (index === 0 && homeNode && !useLeftRail) nodes.push(homeNode);
+			if (index === 0 && hiddenLeft > 0) {
+				nodes.push(buildOverflowChip(inlineTabs.slice(0, hiddenLeft), totalTabs, "left", iconLimit));
+			}
+			for (const tab of items) {
+				nodes.push(buildTabChipNode(tab, tabBarModel.activeId, getTabPreview?.(tab.id)));
+			}
+			if (index === rightHintRow && hasRightChip) {
+				const rightOffscreen = hiddenRight > 0 ? inlineTabs.slice(inlineTabs.length - hiddenRight) : [];
+				const rightHiddenItems =
+					effectiveOmitted.length > 0 ? [...rightOffscreen, ...effectiveOmitted] : rightOffscreen;
+				nodes.push(
+					buildOverflowChip(rightHiddenItems, totalTabs, "right", iconLimit, {
+						omittedTabs: effectiveOmitted,
+						rightOffscreenCount: hiddenRight,
+						now,
+					}),
+				);
+			}
+			return nodes;
+		});
+		rowCount = rowNodes.length;
+		const topChildren: TspNode[] =
+			rowCount > 1
+				? [
+						...(useLeftRail && homeNode
+							? [
+									{
+										id: `${TSP_TABS_NODE_ID}.rail`,
+										k: "col" as const,
+										p: { role: "mpi.tabbar.rail" },
+										c: [homeNode],
+									},
+								]
+							: []),
+						{
+							id: `${TSP_TABS_NODE_ID}.rows`,
+							k: "col",
+							p: { role: "mpi.tabbar.rows" },
+							c: rowNodes.map((nodes, index) => ({
+								id: `${TSP_TABS_NODE_ID}.row.${index}`,
+								k: "row",
+								p: { role: "mpi.tabbar.row" },
+								c: nodes,
+							})),
+						},
+					]
+				: (rowNodes[0] ?? []);
+
+		if (topChildren.length > 0) {
+			inner = {
+				id: TSP_TABS_NODE_ID,
+				k: "row",
+				p: {
+					role: "mpi.tabbar",
+					...(activeTitleClipped ? { mark: "clipped" } : {}),
+				},
+				c: topChildren,
+			};
+		}
+	}
+
+	if (!inner) return { rows: 0 };
+	return {
+		node: {
+			id: "mpi.tabbar.wrap",
+			k: "row",
+			p: {
+				role: "mpi.tabbar.wrap",
+				...(options?.screenSurface ? { mark: "screen" } : {}),
+			},
+			c: [inner],
+		},
+		rows: rowCount,
+	};
+}
+
+type Activity = "working" | "thinking" | "shell" | "compacting" | "retry";
+
+export interface ComposerSectionInput {
+	readonly activity?: Activity;
+	readonly editor: EditorComponent;
+	readonly editorNodeId: string;
+	readonly modelLabel?: string;
+	readonly modelProvider?: string;
+	readonly modelIcon?: string;
+	readonly thinkingLevel?: string;
+	readonly usageLabel?: string;
+	readonly usagePercent?: number;
+	readonly usageWarning?: boolean;
+	readonly usageError?: boolean;
+	readonly isStreaming?: boolean;
+	readonly hasWidgets?: boolean;
+	readonly widgetCount?: number;
+	readonly widgetDrawerOpen?: boolean;
+	readonly availableDockCols?: number;
+	readonly composerFocused: boolean;
+	readonly sendableOverride?: boolean;
+	readonly placeholderFallback?: string;
+	readonly context: TspRenderContext;
+}
+
+export interface ComposerSectionResult {
+	readonly node: TspNode;
+	/** Optional composer toolbar mounted directly below a custom extension editor. */
+	readonly barNode?: TspNode;
+	readonly caretOverlay?: TspNode;
+	readonly focusId: string | null;
+}
+
+interface VimNavBarInput {
+	readonly draftText: string;
+	readonly usageLabel?: string;
+	readonly usagePercent?: number;
+	readonly usageWarning?: boolean;
+	readonly usageError?: boolean;
+	readonly isStreaming?: boolean;
+}
+
+const VIM_SHORTCUT_HINTS: readonly { readonly id: string; readonly key: string; readonly label: string }[] = [
+	{ id: "scroll", key: "j/k", label: "scroll" },
+	{ id: "page", key: "⌃u/d", label: "page" },
+	{ id: "edge", key: "gg/G", label: "top/end" },
+	{ id: "prompt", key: "→/⇧→", label: "prompts" },
+];
+
+/** Single-line flat Vim transcript navigation bar replacing the full composer in Vim mode. */
+function buildVimNavBarNode(input: VimNavBarInput): TspNode {
+	const { draftText, usageLabel, usagePercent, usageWarning, usageError, isStreaming } = input;
+	const children: TspNode[] = [
+		{
+			id: "mpi.vim.badge",
+			k: "text",
+			p: {
+				text: "VIM",
+				role: "mpi.vim.badge",
+				wrap: "none",
+			},
+		},
+		{
+			id: "mpi.vim.sep",
+			k: "spacer",
+			p: { role: "mpi.vim.sep", size: "xs" },
+		},
+		{
+			id: "mpi.vim.hints",
+			k: "row",
+			p: { role: "mpi.vim.hints", gap: "md" },
+			c: VIM_SHORTCUT_HINTS.map((hint) => ({
+				id: `mpi.vim.hint.${hint.id}`,
+				k: "row",
+				p: { role: "mpi.vim.hint", gap: "sm" },
+				c: [
+					{
+						id: `mpi.vim.hint.${hint.id}.k`,
+						k: "text",
+						p: { text: hint.key, role: "mpi.vim.kbd", wrap: "none" },
+					},
+					{
+						id: `mpi.vim.hint.${hint.id}.l`,
+						k: "text",
+						p: { text: hint.label, role: "mpi.vim.label", wrap: "none" },
+					},
+				],
+			})),
+		},
+	];
+
+	const trimmedDraft = draftText.trim();
+	if (trimmedDraft.length > 0) {
+		const charCount = Array.from(trimmedDraft).length;
+		children.push({
+			id: "mpi.vim.draft",
+			k: "text",
+			p: {
+				text: `Draft saved (${charCount})`,
+				role: "mpi.vim.draft",
+				wrap: "none",
+				title: trimmedDraft.slice(0, 120),
+			},
+		});
+	}
+
+	const rightChildren: TspNode[] = [];
+	if (usageLabel) {
+		const ratio = usagePercent !== undefined ? Math.max(0, Math.min(1, usagePercent / 100)) : 0;
+		const ringTone = usageError ? "error" : usageWarning ? "warning" : "accent";
+		rightChildren.push({
+			id: "mpi.vim.usage",
+			k: "row",
+			p: {
+				role: "mpi.vim.usage",
+				gap: "sm",
+				title: `Context: ${usageLabel}`,
+			},
+			c: [
+				{
+					id: "mpi.vim.usage.t",
+					k: "text",
+					p: {
+						text: usageLabel,
+						tone: usageError ? "error" : usageWarning ? "warning" : "muted",
+						wrap: "none",
+					},
+				},
+				{
+					id: "mpi.vim.context",
+					k: "meter",
+					p: {
+						style: "ring",
+						size: "md",
+						value: ratio,
+						thresholds: { warn: 0.85, bad: 0.95 },
+						tone: ringTone,
+						title: `Context: ${usageLabel}`,
+					},
+				},
+			],
+		});
+	}
+
+	if (isStreaming) {
+		rightChildren.push({
+			id: TSP_STOP_BTN_ID,
+			k: "button",
+			p: {
+				role: "omp.composer.stop",
+				text: "Stop",
+				title: "Stop (Esc)",
+				actions: { click: "stop-turn" },
+			},
+		});
+	}
+
+	rightChildren.push({
+		id: "mpi.vim.exit",
+		k: "row",
+		p: {
+			role: "mpi.vim.exit",
+			gap: "xs",
+			actions: { click: "exit-vim" },
+			title: "Exit Vim mode (q)",
+		},
+		c: [
+			{
+				id: "mpi.vim.exit.k",
+				k: "text",
+				p: { text: "q", role: "mpi.vim.exit.key", wrap: "none" },
+			},
+			{
+				id: "mpi.vim.exit.t",
+				k: "text",
+				p: { text: "Exit", role: "mpi.vim.exit.text", wrap: "none" },
+			},
+		],
+	});
+
+	children.push({
+		id: "mpi.vim.right",
+		k: "row",
+		p: { role: "mpi.vim.right", gap: "md" },
+		c: rightChildren,
+	});
+
+	return {
+		id: "mpi.composer.vim",
+		k: "row",
+		p: {
+			role: "mpi.vim.bar",
+			gap: "md",
+			...(isStreaming ? { tone: "pending" } : {}),
+		},
+		c: children,
+	};
+}
+
+/** Build Tern's native `omp.editor` floating glass composer card with inner toolbar. */
+export function buildComposerSection(input: ComposerSectionInput): ComposerSectionResult {
+	const {
+		editor,
+		editorNodeId,
+		modelLabel,
+		modelProvider,
+		modelIcon,
+		thinkingLevel,
+		usageLabel,
+		usagePercent,
+		usageWarning,
+		usageError,
+		isStreaming,
+		hasWidgets,
+		widgetCount,
+		widgetDrawerOpen,
+		availableDockCols,
+		composerFocused,
+		sendableOverride,
+		placeholderFallback,
+		context,
+	} = input;
+
+	const dockCols = availableDockCols ?? context.cols;
+	const compact = dockCols < COMPACT_DOCK_COLS;
+	const isPromptEditor = editor instanceof MixcodePromptEditor;
+	const snap = isPromptEditor ? editor.getTspEditorSnapshot() : undefined;
+	const draftText = snap ? snap.text : editor.getText();
+
+	// Collapse the composer into a single-line flat Vim nav bar while in Vim mode.
+	if (snap?.vimMode) {
+		return {
+			node: buildVimNavBarNode({
+				draftText,
+				usageLabel,
+				usagePercent,
+				usageWarning,
+				usageError,
+				isStreaming,
+			}),
+			focusId: null,
+		};
+	}
+
+	const sendable = snap
+		? snap.autocomplete
+			? false
+			: (sendableOverride ?? snap.sendable)
+		: (sendableOverride ?? true);
+	const barChildren: TspNode[] = [];
+
+	if (modelLabel) {
+		const modelTitle = modelProvider
+			? `${modelProvider} / ${modelLabel} · Switch model (/model)`
+			: compact
+				? `${modelLabel} · Switch model (/model)`
+				: "Switch model (/model)";
+		barChildren.push({
+			id: TSP_MODEL_CHIP_ID,
+			k: "row",
+			p: {
+				role: "omp.composer.model",
+				composerPart: "model",
+				actions: { click: "open-model" },
+				title: modelTitle,
+			},
+			c: [
+				{ id: `${TSP_MODEL_CHIP_ID}.ic`, k: "icon", p: { name: modelIcon ?? "sparkles" } },
+				{ id: `${TSP_MODEL_CHIP_ID}.t`, k: "text", p: { text: modelLabel } },
+				{ id: `${TSP_MODEL_CHIP_ID}.ch`, k: "icon", p: { name: "chev" } },
+			],
+		});
+	}
+
+	if (thinkingLevel) {
+		const effortChildren: TspNode[] = [];
+		if (dockCols >= 55 && context.capabilities.kinds.has("effort")) {
+			effortChildren.push({
+				id: `${TSP_EFFORT_CHIP_ID}.g`,
+				k: "effort",
+				p: { level: thinkingLevel },
+			});
+		}
+		effortChildren.push({ id: `${TSP_EFFORT_CHIP_ID}.t`, k: "text", p: { text: thinkingLevel } });
+		barChildren.push({
+			id: TSP_EFFORT_CHIP_ID,
+			k: "row",
+			p: {
+				role: "omp.composer.effort",
+				composerPart: "effort",
+				actions: { click: "open-thinking" },
+				title: "Change thinking level (/thinking)",
+			},
+			c: effortChildren,
+		});
+	}
+
+	if (hasWidgets) {
+		const count = widgetCount ?? 0;
+		const label = count > 1 ? `Widgets (${count})` : "Widgets";
+		barChildren.push({
+			id: "mpi.composer.widgets",
+			k: "button",
+			p: {
+				icon: "sidebar",
+				...(compact ? { aria: label } : { text: label }),
+				...(widgetDrawerOpen ? { mark: "active" } : {}),
+				size: "sm",
+				title: "Toggle widgets drawer (→)",
+				actions: { click: "toggle-widgets" },
+			},
+		});
+	}
+
+	if (usageLabel) {
+		const percentage = usagePercent === undefined ? "?" : `${Math.round(usagePercent)}%`;
+		const warning = usageError ? "Near limit" : usageWarning ? "High usage" : undefined;
+		const title = warning ? `Context: ${usageLabel} · ${warning}` : `Context: ${usageLabel}`;
+		barChildren.push({
+			id: "mpi.composer.usage",
+			k: "row",
+			p: { role: "mpi.composer.usage", composerPart: "usage", title, aria: title },
+			c: [{ id: "mpi.composer.usage.t", k: "text", p: { text: compact ? percentage : usageLabel, wrap: "none" } }],
+		});
+	}
+
+	if (isStreaming) {
+		barChildren.push({
+			id: TSP_STOP_BTN_ID,
+			k: "button",
+			p: {
+				role: "omp.composer.stop",
+				text: "Stop",
+				title: "Stop (Esc)",
+				actions: { click: "stop-turn" },
+			},
+		});
+	} else {
+		const canSend = sendable && draftText.trim().length > 0;
+		barChildren.push({
+			id: TSP_SEND_BTN_ID,
+			k: "row",
+			p: {
+				role: "omp.composer.send",
+				title: "Send (Enter)",
+				...(canSend ? { actions: { click: "send-prompt" } } : { disabled: true }),
+			},
+			c: [{ id: `${TSP_SEND_BTN_ID}.k`, k: "kbd", p: { keys: ["⏎"] } }],
+		});
+	}
+
+	const barNode: TspNode = {
+		id: "mpi.composer.bar",
+		k: "row",
+		p: {
+			role: "omp.composer.bar",
+			composerPart: "bar",
+			responsive: false,
+			...(compact ? { mark: dockCols < 55 ? "narrow" : "compact" } : {}),
+			hostChips: [],
+		},
+		c: barChildren,
+	};
+
+	if (!snap) {
+		const cols = Math.max(20, Math.min(dockCols - 4, 88));
+		const lines = sanitizeTuiRows(editor.render(cols));
+		return {
+			node: {
+				id: "mpi.composer.custom",
+				k: "rows",
+				p: { lines, cols, composerPart: "composer" },
+			},
+			barNode,
+			focusId: null,
+		};
+	}
+
+	const focusId = composerFocused ? editorNodeId : null;
+	const lineChildren: TspNode[] = [];
+	if (snap.shellMode) {
+		lineChildren.push({
+			id: "mpi.composer.mode",
+			k: "row",
+			p: {
+				role: "omp.composer.mode",
+				tone: snap.shellExcludeFromContext ? "muted" : "warning",
+			},
+			c: [
+				{ id: "mpi.composer.mode.ic", k: "icon", p: { name: "terminal" } },
+				{
+					id: "mpi.composer.mode.t",
+					k: "text",
+					p: { text: snap.shellExcludeFromContext ? "Bash · no context" : "Bash" },
+				},
+			],
+		});
+	}
+
+	const attachments = isPromptEditor ? editor.tspImages?.project(snap.text, context) : undefined;
+	lineChildren.push({
+		id: editorNodeId,
+		k: "editor",
+		p: {
+			text: snap.text,
+			cursor: snap.cursorOffset,
+			...(attachments ? { decor: attachments.decor } : {}),
+			placeholder:
+				dockCols < 55 ? "Ask anything..." : placeholderFallback || stripAnsi(snap.placeholder) || "Ask anything...",
+			sendable,
+			markdown: !snap.shellMode,
+			maxLines: 8,
+			...(snap.shellMode ? { lang: "bash" } : {}),
+		},
+	});
+
+	const composerChildren: TspNode[] = [];
+	if (context.capabilities.kinds.has("meter") && (usageLabel !== undefined || isStreaming)) {
+		const contextRatio = usagePercent !== undefined ? Math.max(0, Math.min(1, usagePercent / 100)) : undefined;
+		composerChildren.push({
+			id: "mpi.composer.context.bar",
+			k: "meter",
+			p: {
+				role: "omp.composer.context",
+				style: "bar",
+				...(contextRatio !== undefined ? { value: contextRatio } : {}),
+				tone: usageError ? "error" : usageWarning ? "warning" : "accent",
+				title: usageLabel ? `Context: ${usageLabel}` : "Context usage",
+			},
+		});
+	}
+	if (attachments) composerChildren.push(attachments.row);
+	composerChildren.push(
+		{
+			id: "mpi.composer.line",
+			k: "row",
+			p: { role: "omp.composer.line" },
+			c: lineChildren,
+		},
+		barNode,
+	);
+
+	const node: TspNode = {
+		id: "mpi.composer",
+		k: "col",
+		p: {
+			role: snap.shellMode ? "omp.editor.bash" : "omp.editor",
+			foldUnfocused: false,
+			...(isStreaming ? { tone: "pending", mark: input.activity ?? "working" } : {}),
+		},
+		c: composerChildren,
+	};
+
+	let caretOverlay: TspNode | undefined;
+	if (composerFocused && snap.autocomplete && snap.autocomplete.items.length > 0) {
+		const items = snap.autocomplete.items;
+		const sel = Math.max(0, Math.min(snap.autocomplete.selectedIndex, items.length - 1));
+		const start = Math.max(0, Math.min(sel - 5, items.length - AUTOCOMPLETE_WINDOW_SIZE));
+		const visibleItems = items.slice(start, start + AUTOCOMPLETE_WINDOW_SIZE);
+		const filterQuery = snap.autocomplete.prefix
+			.trim()
+			.replace(/^[@/$]+/, "")
+			.replace(/^["']/, "");
+		const normalizeDesc = (raw: string | undefined): string | undefined => {
+			if (!raw) return undefined;
+			const clean = raw.replace(/\s+/g, " ").trim();
+			return clean.length > 0 ? clean : undefined;
+		};
+		const hasDescriptions = items.some((item) => normalizeDesc(item.description) !== undefined);
+		let labelColMark: string | undefined;
+		if (hasDescriptions) {
+			let maxLabelChars = 0;
+			for (const item of items) {
+				if (item.label.length > maxLabelChars) maxLabelChars = item.label.length;
+			}
+			labelColMark =
+				maxLabelChars <= 12
+					? "col-xs"
+					: maxLabelChars <= 16
+						? "col-sm"
+						: maxLabelChars <= 20
+							? "col-md"
+							: maxLabelChars <= 24
+								? "col-lg"
+								: "col-xl";
+		}
+
+		const overlayChildren: TspNode[] = [
+			{
+				id: `${TSP_AUTOCOMPLETE_OVERLAY_ID}.list`,
+				k: "list",
+				p: {
+					selected: `ac.${sel}`,
+					...(filterQuery ? { filter: filterQuery } : {}),
+					...(labelColMark ? { mark: labelColMark } : {}),
+					max: { lines: 10 },
+				},
+				c: visibleItems.map((item, offset) => {
+					const icon = resolveAutocompleteItemIcon(item, snap.text, snap.cursorOffset);
+					const detail = normalizeDesc(item.description);
+					return {
+						id: `ac.${start + offset}`,
+						k: "item",
+						p: {
+							label: item.label,
+							...(icon ? { icon } : {}),
+							...(detail ? { detail } : {}),
+						},
+					};
+				}),
+			},
+		];
+
+		let footId: string | undefined;
+		if (hasDescriptions) {
+			const selectedItem = items[sel]!;
+			const selectedDesc = normalizeDesc(selectedItem.description);
+			const selectedIcon = resolveAutocompleteItemIcon(selectedItem, snap.text, snap.cursorOffset);
+			footId = `${TSP_AUTOCOMPLETE_OVERLAY_ID}.foot`;
+			const footHeadChildren: TspNode[] = [];
+			if (selectedIcon) {
+				footHeadChildren.push({
+					id: `${footId}.ic`,
+					k: "icon",
+					p: { name: selectedIcon, role: "mpi.ac.foot.icon" },
+				});
+			}
+			footHeadChildren.push(
+				{
+					id: `${footId}.label`,
+					k: "text",
+					p: { text: selectedItem.label, role: "mpi.ac.foot.label", wrap: "none", truncate: "end" },
+				},
+				{
+					id: `${footId}.meta`,
+					k: "text",
+					p: { text: `${sel + 1} / ${items.length} · ↑↓ · Tab / ⏎`, role: "mpi.ac.foot.meta", wrap: "none" },
+				},
+			);
+			const footChildren: TspNode[] = [
+				{
+					id: `${footId}.head`,
+					k: "row",
+					p: { role: "mpi.ac.foot.head", gap: "sm" },
+					c: footHeadChildren,
+				},
+			];
+			if (selectedDesc) {
+				footChildren.push({
+					id: `${footId}.desc`,
+					k: "text",
+					p: { text: selectedDesc, role: "mpi.ac.foot.desc", wrap: "word" },
+				});
+			}
+			overlayChildren.push({
+				id: footId,
+				k: "col",
+				p: { role: "mpi.ac.foot", gap: "xs" },
+				c: footChildren,
+			});
+		}
+
+		caretOverlay = {
+			id: TSP_AUTOCOMPLETE_OVERLAY_ID,
+			k: "overlay",
+			p: {
+				role: "omp.autocomplete",
+				anchor: { caret: editorNodeId },
+				modal: false,
+				...(footId ? { foot: footId } : {}),
+			},
+			c: overlayChildren,
+		};
+	}
+
+	return { node, caretOverlay, focusId };
+}
+
+/** Quiet single-line footer under the composer (`omp.status`). */
+export function buildFooterStatusNode(
+	cwd: string,
+	footerData: ReadonlyFooterDataProvider,
+	modelLabel?: string,
+): TspNode {
+	const segs: TspNode[] = [];
+	const displayCwd = formatCwdForFooter(cwd, os.homedir());
+	segs.push({
+		id: "mpi.ft.cwd",
+		k: "seg",
+		p: {
+			icon: "folder",
+			spans: [{ t: displayCwd, s: "path" }],
+			role: "omp.status.path",
+			title: `Change working directory: ${displayCwd}`,
+			actions: { click: "open-workdir" },
+			priority: 3,
+			min: { w: "12ch" },
+		},
+	});
+
+	const branch = footerData.getGitBranch();
+	if (branch) {
+		segs.push({
+			id: "mpi.ft.git",
+			k: "seg",
+			p: { icon: "branch", text: branch, role: "omp.status.git", priority: 2 },
+		});
+	}
+
+	const statuses = footerData.getExtensionStatuses();
+	const seenStatusIds = new Set<string>();
+	let extIdx = 0;
+	for (const [key, value] of statuses) {
+		const clean = stripAnsi(value).trim();
+		if (!clean) continue;
+		const sanitizedBase = key.replace(/[^a-zA-Z0-9._-]/g, "_") || String(extIdx);
+		let sanitizedKey = sanitizedBase;
+		let suffix = 1;
+		while (seenStatusIds.has(sanitizedKey)) {
+			sanitizedKey = `${sanitizedBase}_${suffix++}`;
+		}
+		seenStatusIds.add(sanitizedKey);
+		extIdx += 1;
+		segs.push({
+			id: `mpi.ft.ext.${sanitizedKey}`,
+			k: "seg",
+			p: { text: clean, role: `mpi.status.${key}`, priority: 1 },
+		});
+	}
+
+	if (modelLabel) {
+		segs.push({
+			id: "mpi.ft.model",
+			k: "seg",
+			p: {
+				text: modelLabel,
+				side: "right",
+				priority: 2,
+				role: "omp.status.model",
+			},
+		});
+	}
+
+	return {
+		id: "mpi.footer",
+		k: "status",
+		p: { role: "omp.status", transparent: true },
+		c: segs,
+	};
+}
+
+interface CachedContextUsage {
+	readonly session: AgentSession;
+	readonly sessionId: string;
+	readonly leafId: string | null;
+	readonly entryCount: number;
+	readonly limitsModel: AgentSession["model"];
+	readonly busy: boolean;
+	readonly usage: ReturnType<AgentSession["getContextUsage"]>;
+}
+
+function sessionSupportsThinkingPill(session: AgentSession): boolean {
+	if (typeof session.supportsThinking === "function") {
+		if (session.supportsThinking()) return true;
+		if (typeof session.getAvailableThinkingLevels === "function") {
+			return session.getAvailableThinkingLevels().length > 1;
+		}
+		return false;
+	}
+	if (typeof session.getAvailableThinkingLevels === "function") {
+		return session.getAvailableThinkingLevels().length > 1;
+	}
+	return Boolean(session.thinkingLevel && session.thinkingLevel !== "off");
+}
+
+const WORKING_HINT_PATTERN = /^(.*?)\s*\(([^()]+?)\s+to\s+(interrupt|cancel|stop|abort)\)\s*$/i;
+
+function workingStatus(session: AgentSession, message: string) {
+	const cleaned = stripAnsi(message).trim();
+	const match = WORKING_HINT_PATTERN.exec(cleaned);
+	const label = match?.[1]?.trim() ?? cleaned;
+	let activity: Activity = "working";
+	if (session.isRetrying || /^retrying\b/i.test(label)) activity = "retry";
+	else if (session.isCompacting) activity = "compacting";
+	else if (session.isBashRunning) activity = "shell";
+	else if (/^thinking\b/i.test(label)) activity = "thinking";
+	const key = match ? formatKeyText(match[2]!, { capitalize: true }) : cleaned ? keyDisplayText("app.interrupt") : "";
+	const cancel = activity === "retry" || activity === "compacting" || /cancel|abort/i.test(match?.[3] ?? "");
+	return { label, activity, key: key.replace(/\bEscape\b/g, "Esc"), cancel, hasHint: Boolean(match) };
+}
+
+const QUEUE_LABELS = {
+	"follow-up": { text: "Follow-up", icon: "forward" },
+	steer: { text: "Steer", icon: "bolt" },
+	paused: { text: "Paused", icon: "clock" },
+} as const;
+
+export interface DockQueueItem {
+	readonly kind: keyof typeof QUEUE_LABELS;
+	readonly text: string;
+}
+
+function buildQueue(messages: readonly DockQueueItem[], collapsed: boolean, compact: boolean): TspNode {
+	const edit: TspNode = {
+		id: "mpi.dock.queue.edit",
+		k: "row",
+		p: { role: "omp.queue.edit", gap: "xs", title: "Edit queued messages", actions: { click: "edit-queue" } },
+		c: [
+			{ id: "mpi.dock.queue.edit.ic", k: "icon", p: { name: "pen" } },
+			{ id: "mpi.dock.queue.edit.t", k: "text", p: { text: "Edit", wrap: "none" } },
+		],
+	};
+	const children: TspNode[] = [];
+	if (messages.length > 1) {
+		const toggle: TspNode = {
+			id: "mpi.dock.queue.toggle",
+			k: "row",
+			p: {
+				role: "mpi.queue.toggle",
+				gap: "xs",
+				aria: collapsed ? `Show ${messages.length} queued messages` : "Collapse queued messages",
+				title: collapsed ? messages[0]!.text : "Collapse queued messages",
+				actions: { click: "toggle-queue" },
+			},
+			c: [
+				{ id: "mpi.dock.queue.label", k: "text", p: { text: "Queue" } },
+				{
+					id: "mpi.dock.queue.count",
+					k: "text",
+					p: { role: "mpi.queue.count", text: `${messages.length} messages`, wrap: "none" },
+				},
+				{ id: "mpi.dock.queue.more", k: "text", p: { role: "mpi.queue.more", text: collapsed ? "▸" : "▾" } },
+			],
+		};
+		const header = [toggle];
+		if (collapsed && messages.some((item) => item.kind === "paused")) {
+			header.push({
+				id: "mpi.dock.queue.paused",
+				k: "text",
+				p: { text: "Paused", role: "mpi.queue.paused", wrap: "none" },
+			});
+		}
+		header.push(edit);
+		children.push({ id: "mpi.dock.queue.header", k: "row", p: { role: "mpi.queue.header", gap: "sm" }, c: header });
+	}
+	const count = collapsed && messages.length > 1 ? 0 : messages.length;
+	for (let index = 0; index < count; index++) {
+		const { kind, text } = messages[index]!;
+		const label = QUEUE_LABELS[kind];
+		const id = `mpi.dock.queue.${index}`;
+		const parts: TspNode[] = [];
+		if (!compact) parts.push({ id: `${id}.ic`, k: "icon", p: { name: label.icon } });
+		parts.push(
+			{ id: `${id}.kind`, k: "text", p: { role: "mpi.queue.kind", text: label.text, mark: kind, wrap: "none" } },
+			{
+				id: `${id}.t`,
+				k: "text",
+				p: { role: "mpi.queue.preview", text: text.replace(/[\r\n\t]+/g, " "), title: text, wrap: "none" },
+			},
+		);
+		if (messages.length === 1) parts.push(edit);
+		children.push({ id, k: "row", p: { role: "omp.queue.item", gap: "sm" }, c: parts });
+	}
+	return {
+		id: "mpi.dock.queue",
+		k: "col",
+		p: { role: "omp.queue", chatPart: "queue", ...(compact ? { mark: "compact" } : {}) },
+		c: children,
+	};
+}
+
+export class TspDockProjector {
+	private contextUsageCache: CachedContextUsage | undefined;
+	private workingRunId = 0;
+	private readonly widgetProjector = new TspWidgetProjector();
+	private readonly queueCollapsedByTab = new Map<string, boolean>();
+	private visibleQueue: { tabId: string; collapsed: boolean } | undefined;
+	private activeWorkingRun:
+		| {
+				readonly session: AgentSession;
+				readonly tabId: string | undefined;
+				readonly startMs: number | undefined;
+				readonly elapsed: TspNode;
+		  }
+		| undefined;
+
+	clearTab(tabId: string): void {
+		this.queueCollapsedByTab.delete(tabId);
+		this.widgetProjector.clearTab(tabId);
+		if (this.visibleQueue?.tabId === tabId) this.visibleQueue = undefined;
+	}
+
+	private getCachedContextUsage(session: AgentSession, busy: boolean): ReturnType<AgentSession["getContextUsage"]> {
+		// Like the footer, track the persisted branch and routed limits, not streaming text deltas.
+		const manager = session.sessionManager;
+		const sessionId = manager.getSessionId();
+		const leafId = manager.getLeafId();
+		const entryCount = manager.getEntryCount();
+		const limitsModel = session.routedModel?.model ?? session.model;
+		const cached = this.contextUsageCache;
+		if (
+			cached &&
+			cached.session === session &&
+			cached.sessionId === sessionId &&
+			cached.leafId === leafId &&
+			cached.entryCount === entryCount &&
+			cached.limitsModel === limitsModel &&
+			cached.busy === busy
+		) {
+			return cached.usage;
+		}
+		const usage = session.getContextUsage();
+		this.contextUsageCache = { session, sessionId, leafId, entryCount, limitsModel, busy, usage };
+		return usage;
+	}
+
+	private elapsedNode(input: DockProjectorInput): TspNode {
+		const { session, workingStartedAtMs } = input;
+		const tabId = input.tabId ?? input.tabBarModel?.activeId;
+		const startMs =
+			workingStartedAtMs !== undefined && Number.isFinite(workingStartedAtMs) && workingStartedAtMs > 0
+				? workingStartedAtMs
+				: undefined;
+		const run = this.activeWorkingRun;
+		if (run && run.session === session && run.tabId === tabId && run.startMs === startMs) return run.elapsed;
+
+		// Tern advances age locally. A new ID restarts its clock even when both runs start at zero.
+		const age = startMs === undefined ? 0 : Math.max(0, Date.now() - startMs);
+		const elapsed: TspNode = {
+			id: `mpi.dock.working.elapsed.${++this.workingRunId}`,
+			k: "elapsed",
+			p: { age, format: "short" },
+		};
+		this.activeWorkingRun = { session, tabId, startMs, elapsed };
+		return elapsed;
+	}
+
+	project(input: DockProjectorInput): DockProjectionResult {
+		const {
+			session,
+			footerData,
+			tabBarModel,
+			editor,
+			workingMessage,
+			pendingMessages,
+			inlineWidgets,
+			inlineWidgetState,
+			hasWidgets,
+			widgetCount,
+			widgetDrawerOpen,
+			availableDockCols,
+			isBusy,
+			composerFocused,
+			sendableOverride,
+			context,
+		} = input;
+
+		const dockNodes: TspNode[] = [];
+		const tabId = input.tabId ?? tabBarModel?.activeId ?? session.sessionManager.getSessionId();
+		const compact = (availableDockCols ?? context.cols) < COMPACT_DOCK_COLS;
+		const busy =
+			isBusy ?? Boolean(session.isStreaming || session.isBashRunning || session.isCompacting || session.isRetrying);
+		const status = workingStatus(session, workingMessage ?? "");
+
+		this.visibleQueue = undefined;
+		if (!pendingMessages || pendingMessages.length < 2) this.queueCollapsedByTab.delete(tabId);
+		if (pendingMessages?.length) {
+			const collapsed = this.queueCollapsedByTab.get(tabId) ?? (compact || pendingMessages.length > 2);
+			if (pendingMessages.length > 1) this.visibleQueue = { tabId, collapsed };
+			dockNodes.push(buildQueue(pendingMessages, collapsed, compact));
+		}
+
+		if (inlineWidgets && inlineWidgets.length > 0) {
+			const widgetsNode = this.widgetProjector.projectDock({
+				tabId,
+				widgets: inlineWidgets,
+				inlineState: inlineWidgetState,
+				availableDockCols,
+				context,
+			});
+			if (widgetsNode) {
+				dockNodes.push(widgetsNode);
+			}
+		}
+
+		if (workingMessage) {
+			const { label, activity, cancel, key } = status;
+			if (label.length > 0) {
+				const isRetrying = activity === "retry";
+				const indicator: TspNode = isRetrying
+					? { id: "mpi.dock.working.spin", k: "icon", p: { name: "clock", aria: "Retrying" } }
+					: { id: "mpi.dock.working.spin", k: "spinner", p: { style: "orbit", tone: "accent", aria: label } };
+				const workingChildren: TspNode[] = [
+					indicator,
+					{
+						id: "mpi.dock.working.text",
+						k: "text",
+						p: { role: "omp.working.label", text: label, title: label, wrap: "none" },
+					},
+				];
+				if (context.capabilities.kinds.has("elapsed")) {
+					workingChildren.push(
+						{
+							id: "mpi.dock.working.sep",
+							k: "text",
+							p: { role: "omp.working.sep", text: "·", wrap: "none" },
+						},
+						this.elapsedNode(input),
+					);
+				}
+
+				const activityChildren: TspNode[] = [
+					{
+						id: "mpi.dock.working",
+						k: "row",
+						p: {
+							role: isRetrying ? "omp.hint.retry" : "omp.working",
+							aria: label,
+							chatPart: "working",
+							gap: "sm",
+						},
+						c: workingChildren,
+					},
+				];
+				if (status.hasHint || busy) {
+					const action = cancel ? "Cancel" : "Stop";
+					const hint: TspNode[] = [];
+					if (key) hint.push({ id: "mpi.dock.working.hint.kbd", k: "kbd", p: { keys: [key] } });
+					hint.push({
+						id: "mpi.dock.working.hint.t",
+						k: "text",
+						p: { text: action, wrap: "none" },
+					});
+					activityChildren.push({
+						id: "mpi.dock.working.hint",
+						k: "row",
+						p: {
+							role: "mpi.working.hint",
+							gap: "xs",
+							title: key ? `${action} (${key})` : action,
+							actions: { click: "stop-turn" },
+						},
+						c: hint,
+					});
+				}
+				dockNodes.push({
+					id: "mpi.dock.activity",
+					k: "row",
+					p: { role: "omp.hud.activity", mark: activity, gap: "sm" },
+					c: activityChildren,
+				});
+			} else {
+				this.activeWorkingRun = undefined;
+			}
+		} else {
+			this.activeWorkingRun = undefined;
+		}
+
+		const model = session.model?.provider === "unknown" ? undefined : session.model;
+		const shortModel = model?.id;
+		const showThinking = model && sessionSupportsThinkingPill(session);
+		const thinking = session.thinkingLevel;
+		const usage = this.getCachedContextUsage(session, busy);
+		const rawPercent =
+			usage && usage.tokens !== null && usage.contextWindow > 0
+				? typeof usage.percent === "number"
+					? usage.percent
+					: (usage.tokens / usage.contextWindow) * 100
+				: undefined;
+		const usageLabel =
+			usage && usage.contextWindow > 0
+				? usage.tokens !== null
+					? `${formatTokens(usage.tokens)} / ${formatTokens(usage.contextWindow)} · ${Math.round(rawPercent!)}%`
+					: `? / ${formatTokens(usage.contextWindow)}`
+				: undefined;
+
+		const tabBar = buildTabBar(tabBarModel, context, (id) => {
+			const preview = input.getTabPreview?.(id);
+			if (id !== tabId) return preview;
+			return {
+				...preview,
+				workdir: preview?.workdir ?? session.sessionManager.getCwd(),
+				model: preview?.model ?? shortModel,
+				thinking: preview?.thinking ?? (model ? thinking : undefined),
+				context: usageLabel ?? preview?.context,
+			};
+		});
+		const composerResult = buildComposerSection({
+			editor,
+			editorNodeId: TSP_EDITOR_NODE_ID,
+			modelLabel: shortModel ?? "Choose model",
+			modelProvider: model?.provider,
+			modelIcon: resolveComposerModelIcon(model),
+			thinkingLevel: showThinking ? thinking || "off" : undefined,
+			usageLabel,
+			usagePercent: rawPercent,
+			usageWarning: rawPercent !== undefined && rawPercent >= 85,
+			usageError: rawPercent !== undefined && rawPercent >= 95,
+			isStreaming: busy,
+			activity: status.activity,
+			hasWidgets,
+			widgetCount,
+			widgetDrawerOpen,
+			availableDockCols,
+			composerFocused,
+			sendableOverride,
+			context,
+		});
+		dockNodes.push(composerResult.node);
+		if (composerResult.barNode) {
+			dockNodes.push(composerResult.barNode);
+		}
+
+		dockNodes.push(
+			buildFooterStatusNode(
+				session.sessionManager.getCwd(),
+				footerData,
+				composerResult.node.id === "mpi.composer.vim" && model ? `${model.provider}/${model.id}` : undefined,
+			),
+		);
+
+		return {
+			dockNodes,
+			tabBarNode: tabBar.node,
+			tabBarRows: tabBar.rows,
+			caretOverlay: composerResult.caretOverlay,
+			focusId: composerResult.focusId,
+		};
+	}
+
+	handleEvent(
+		event: TspEvent,
+		editor: EditorComponent,
+		handlers: DockEventHandlers,
+		editorNodeId = TSP_EDITOR_NODE_ID,
+	): boolean {
+		if (
+			this.widgetProjector.handleEvent(event, {
+				onToggleWidgetCollapsed: handlers.onToggleWidgetCollapsed,
+			})
+		) {
+			return true;
+		}
+		if (event.ev === "select" && event.id === TSP_TABS_NODE_ID && typeof event.item === "string") {
+			handlers.onSelectTab(event.item);
+			return true;
+		}
+		if (event.ev === "action") {
+			if (typeof event.act === "string" && event.act.startsWith("select-tab:")) {
+				handlers.onSelectTab(event.act.slice("select-tab:".length));
+				return true;
+			}
+			if (event.act === "open-tab-jump") {
+				handlers.onOpenTabJump?.();
+				return true;
+			}
+			if (event.act === "open-tab-jump:hidden") {
+				handlers.onOpenTabJump?.({ focusHidden: true });
+				return true;
+			}
+			if (event.act === "open-workdir" && event.id === "mpi.ft.cwd") {
+				handlers.onOpenWorkdirPicker?.();
+				return true;
+			}
+			if (event.act === "open-model") {
+				handlers.onOpenModelPicker?.();
+				return true;
+			}
+			if (event.act === "open-thinking") {
+				handlers.onOpenThinkingPicker?.();
+				return true;
+			}
+			if (event.act === "stop-turn") {
+				handlers.onStopTurn?.();
+				return true;
+			}
+			if (event.act === "edit-queue") {
+				handlers.onEditQueue?.();
+				return true;
+			}
+			if (event.act === "toggle-queue" && event.id === "mpi.dock.queue.toggle" && this.visibleQueue) {
+				const { tabId, collapsed } = this.visibleQueue;
+				this.queueCollapsedByTab.set(tabId, !collapsed);
+				return true;
+			}
+			if (event.act === "toggle-widgets") {
+				handlers.onToggleWidgetDrawer?.();
+				return true;
+			}
+			if (event.act === "exit-vim") {
+				handlers.onExitVimMode?.();
+				return true;
+			}
+			if (event.act === "remove-image" && typeof event.id === "string" && editor instanceof MixcodePromptEditor) {
+				editor.tspImages?.remove(event.id);
+				return true;
+			}
+			if (event.act === "send-prompt") {
+				if (editor instanceof MixcodePromptEditor) {
+					const snap = editor.getTspEditorSnapshot();
+					if (!snap.sendable || snap.vimMode || snap.autocomplete) return true;
+				}
+				const text = editor.getText();
+				if (text.trim().length > 0) handlers.onSendPrompt(text);
+				return true;
+			}
+		}
+		if (
+			event.ev === "select" &&
+			event.id === `${TSP_AUTOCOMPLETE_OVERLAY_ID}.list` &&
+			typeof event.item === "string"
+		) {
+			const match = /^ac\.(\d+)$/.exec(event.item);
+			if (match) {
+				handlers.onSelectAutocomplete?.(Number.parseInt(match[1]!, 10));
+				return true;
+			}
+		}
+		if (event.id === editorNodeId && editor instanceof MixcodePromptEditor) {
+			if (
+				event.ev === "edit" &&
+				typeof event.from === "number" &&
+				typeof event.to === "number" &&
+				typeof event.text === "string"
+			) {
+				const cursor = typeof event.cursor === "number" ? event.cursor : undefined;
+				const expectedLen = typeof event.len === "number" ? event.len : undefined;
+				editor.handleTspEdit(event.from, event.to, event.text, cursor, expectedLen);
+				return true;
+			}
+			if (event.ev === "undo") {
+				editor.handleTspUndo();
+				return true;
+			}
+			if (event.ev === "send" && typeof event.text === "string") {
+				const snap = editor.getTspEditorSnapshot();
+				if (!snap.sendable || snap.vimMode || snap.autocomplete) return true;
+				handlers.onSendPrompt(event.text);
+				return true;
+			}
+		}
+		return false;
+	}
+}

@@ -1,6 +1,7 @@
 import { getKeybindings } from "../keybindings.ts";
 import { decodePrintableKey } from "../keys.ts";
 import { KillRing } from "../kill-ring.ts";
+import { computeTspRangeEdit } from "../mixcode/tsp/editor-bridge.ts";
 import {
 	type Component,
 	CURSOR_MARKER,
@@ -414,6 +415,41 @@ export class Input implements Component, Focusable {
 		// Insert at cursor position
 		this.value = this.value.slice(0, this.cursor) + cleanText + this.value.slice(this.cursor);
 		this.cursor += cleanText.length;
+	}
+
+	/** Read-only TSP snapshot of single-line input text, UTF-16 cursor, and placeholder. */
+	getTspInputSnapshot(): { readonly value: string; readonly cursor: number; readonly placeholder: string } {
+		return { value: this.value, cursor: this.cursor, placeholder: this.placeholder };
+	}
+
+	/** Apply a Tern native editing range replacement against UTF-16 offsets. */
+	applyTspRangeEdit(from: number, to: number, text: string, cursor?: number, expectedLen?: number): boolean {
+		if (expectedLen !== undefined && expectedLen !== this.value.length) {
+			return false;
+		}
+		const cleanText = text.replace(/\r\n/g, "").replace(/\r/g, "").replace(/\n/g, "").replace(/\t/g, "    ");
+		const adjustedCursor =
+			cursor !== undefined && cleanText.length !== text.length
+				? cursor >= from + text.length
+					? cursor + (cleanText.length - text.length)
+					: cursor > from
+						? undefined
+						: cursor
+				: cursor;
+		const res = computeTspRangeEdit(this.value, from, to, cleanText, adjustedCursor);
+		const nextValue = res.lines.join("");
+		if (res.changed) {
+			this.pushUndo();
+			this.lastAction = null;
+			this.value = nextValue;
+		}
+		this.cursor = Math.max(0, Math.min(res.cursorCol, this.value.length));
+		return true;
+	}
+
+	/** Apply a Tern native undo event to this input's undo stack. */
+	applyTspUndo(): void {
+		this.undo();
 	}
 
 	invalidate(): void {

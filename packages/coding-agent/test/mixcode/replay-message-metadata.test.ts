@@ -9,6 +9,7 @@ import {
 	UserMessageComponent,
 } from "../../src/modes/interactive/components/user-message.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
+import { DeferredTranscriptHistory } from "../../src/modes/interactive/mixcode/multi-tab/deferred-transcript-history.ts";
 import { getMarkdownTheme, initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../src/utils/ansi.ts";
 
@@ -20,6 +21,7 @@ describe("InteractiveMode replay message metadata", () => {
 		const chatContainer = new Container();
 		const context = Object.setPrototypeOf(
 			{
+				deferredHistory: new DeferredTranscriptHistory(),
 				chatContainer,
 				pendingTools: new Map(),
 				editor,

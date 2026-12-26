@@ -11,6 +11,7 @@
  * belong to the editor's menu, not to its body.
  */
 import { type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { TspComposerImages } from "../../../mixcode/tsp/composer-images.ts";
 import { theme } from "../../../theme/theme.ts";
 import { CustomEditor } from "../../custom-editor.ts";
 import type { StatusIndicator } from "../../status-indicator.ts";
@@ -82,9 +83,145 @@ export class MixcodePromptEditor extends CustomEditor {
 	/** Layout used by the last render, so mouse clicks translate to the base editor's rows. */
 	private lastRenderLayout: PromptRenderLayout = { kind: "plain" };
 
+	private imageOwner?: () => object;
+	private imageCwd?: () => string;
+	private readonly drafts = new WeakMap<object, TspComposerImages>();
+
+	enableTspImages(owner: () => object, cwd: () => string): void {
+		this.imageOwner = owner;
+		this.imageCwd = cwd;
+	}
+
+	get tspImages(): TspComposerImages | undefined {
+		return this.imageOwner ? this.imagesFor(this.imageOwner()) : undefined;
+	}
+
+	imagesFor(owner: object): TspComposerImages | undefined {
+		if (!this.imageCwd) return undefined;
+		let draft = this.drafts.get(owner);
+		if (!draft) {
+			draft = new TspComposerImages(this, this.imageCwd);
+			this.drafts.set(owner, draft);
+		}
+		return draft;
+	}
+
+	override handleInput(data: string): void {
+		const draft = this.tspImages;
+		if (draft?.deferInput(data)) return;
+		if (
+			draft &&
+			!this.shouldBlockEditorInput?.() &&
+			(data.startsWith("\x1b[200~") || draft.hasImages(this.getText())) &&
+			!this.chrome().vimMode
+		) {
+			if (
+				data.startsWith("\x1b[200~") &&
+				data.endsWith("\x1b[201~") &&
+				!this.getText().trimStart().startsWith("!") &&
+				draft.pastePaths(data.slice(6, -6))
+			) {
+				this.tui.requestRender();
+				return;
+			}
+			if (draft.handleDelete(data)) return;
+		}
+		super.handleInput(data);
+	}
+
 	/** Live card labels; read once per frame, so a caller can hand over current state. */
 	setCardChrome(provider: () => EditorCardChrome): void {
 		this.chrome = provider;
+	}
+
+	/** TSP snapshot of editor text, UTF-16 caret offset, chrome, and active autocomplete menu. */
+	getTspEditorSnapshot(): {
+		readonly text: string;
+		readonly cursorOffset: number;
+		readonly placeholder: string;
+		readonly vimMode: boolean;
+		readonly shellMode: boolean;
+		readonly shellExcludeFromContext: boolean;
+		readonly sendable: boolean;
+		readonly autocomplete?: {
+			readonly prefix: string;
+			readonly selectedIndex: number;
+			readonly items: readonly { readonly value: string; readonly label: string; readonly description?: string }[];
+		};
+	} {
+		const lines = this.getLines();
+		const { line, col } = this.getCursor();
+		let cursorOffset = 0;
+		for (let i = 0; i < line && i < lines.length; i++) {
+			cursorOffset += lines[i]!.length + 1;
+		}
+		cursorOffset += Math.min(col, lines[line]?.length ?? 0);
+		const chrome = this.chrome();
+		const acList = this.getTspAutocompleteList();
+		let autocomplete:
+			| {
+					readonly prefix: string;
+					readonly selectedIndex: number;
+					readonly items: readonly {
+						readonly value: string;
+						readonly label: string;
+						readonly description?: string;
+					}[];
+			  }
+			| undefined;
+		if (acList) {
+			const selected = acList.getSelectedItem();
+			const rawItems = acList as unknown as {
+				filteredItems?: Array<{ value: string; label: string; description?: string }>;
+				selectedIndex?: number;
+			};
+			const items = Array.isArray(rawItems.filteredItems) ? rawItems.filteredItems : selected ? [selected] : [];
+			autocomplete = {
+				prefix: this.getTspAutocompletePrefix(),
+				selectedIndex: typeof rawItems.selectedIndex === "number" ? rawItems.selectedIndex : 0,
+				items,
+			};
+		}
+		const text = this.getText();
+		const shellMode = Boolean(chrome.shellMode) || text.trimStart().startsWith("!");
+		const shellExcludeFromContext = shellMode && text.trimStart().startsWith("!!");
+		return {
+			text,
+			cursorOffset,
+			placeholder: this.getPlaceholder?.() ?? "",
+			vimMode: Boolean(chrome.vimMode),
+			shellMode,
+			shellExcludeFromContext,
+			sendable: !this.disableSubmit && !this.tspImages?.busy && !this.shouldBlockEditorInput?.() && !autocomplete,
+			...(autocomplete ? { autocomplete } : {}),
+		};
+	}
+
+	/** Apply a TSP native `edit` event (`from`/`to` UTF-16 offsets) to this editor. */
+	handleTspEdit(from: number, to: number, text: string, cursor?: number, expectedLen?: number): boolean {
+		const applied = this.applyTspRangeEdit(from, to, text, cursor, expectedLen);
+		this.tui.requestRender();
+		return applied;
+	}
+
+	/** Apply a TSP native `undo` event to this editor. */
+	handleTspUndo(): void {
+		this.applyTspUndo();
+		this.tui.requestRender();
+	}
+
+	/** Submit editor text via TSP using full paste-marker expansion and undo-stack reset. */
+	handleTspSubmit(text?: string): void {
+		if (this.disableSubmit) return;
+		this.submitTspText(text);
+		this.tui.requestRender();
+	}
+
+	/** Apply an item picked from the TSP caret-anchored autocomplete overlay. */
+	handleTspAutocompleteSelect(index: number): boolean {
+		const applied = this.applyTspAutocompleteIndex(index);
+		if (applied) this.tui.requestRender();
+		return applied;
 	}
 
 	override setWorkingStatusIndicator(indicator: StatusIndicator | undefined): void {

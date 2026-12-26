@@ -196,4 +196,42 @@ describe("app chrome shortcuts over an extension dialog", () => {
 		expect(host.handleExtensionDialogShortcut("\t")).toBeUndefined();
 		expect(host.handleExtensionDialogShortcut("\x1b[Z")).toBeUndefined();
 	});
+
+	test("open console notice does not steal dismiss/copy keys while an extension dialog owns focus", async () => {
+		const host = createHost();
+		let dismissed = 0;
+		const noticeHost = host as unknown as {
+			consoleNotice:
+				| { component: { getText(): string }; handle: { hide(): void }; unsubscribe(): void; width: number }
+				| undefined;
+			handleConsoleNoticeKey(data: string): { consume: boolean } | undefined;
+		};
+		Object.defineProperty(host, "session", {
+			value: { isStreaming: false, isBashRunning: false },
+			configurable: true,
+		});
+		noticeHost.consoleNotice = {
+			component: { getText: () => "[warn] background notice" },
+			handle: {
+				hide: () => {
+					dismissed++;
+				},
+			},
+			unsubscribe: () => {},
+			width: 40,
+		};
+
+		// While an extension dialog owns the editor slot, Esc/q/c/y must reach the dialog.
+		await openSlottedDialog(host);
+		expect(noticeHost.handleConsoleNoticeKey("\x1b")).toBeUndefined();
+		expect(noticeHost.handleConsoleNoticeKey("q")).toBeUndefined();
+		expect(noticeHost.handleConsoleNoticeKey("c")).toBeUndefined();
+		expect(noticeHost.handleConsoleNoticeKey("y")).toBeUndefined();
+		expect(dismissed).toBe(0);
+
+		// Once no dialog or overlay owns focus, notice dismiss works normally.
+		host.tabInteractions.clear();
+		expect(noticeHost.handleConsoleNoticeKey("q")).toEqual({ consume: true });
+		expect(dismissed).toBe(1);
+	});
 });

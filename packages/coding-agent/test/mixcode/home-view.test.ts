@@ -559,6 +559,7 @@ describe("Agents overview styling and grouped navigation", () => {
 			homeSelection,
 			ui: {
 				hasOverlay: () => overlay,
+				hasCapturingOverlay: () => overlay,
 				requestRender: () => {
 					renders += 1;
 				},

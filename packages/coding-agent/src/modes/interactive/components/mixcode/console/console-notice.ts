@@ -98,12 +98,19 @@ export function renderConsoleNotice(text: string, width: number, maxHeight: numb
 	return panel(CONSOLE_NOTICE_TITLE, [...body, "", theme.fg("dim", consoleNoticeHint())], width);
 }
 
+export interface ConsoleNoticeActions {
+	readonly onCopy?: () => void;
+	readonly onDismiss?: () => void;
+}
+
 /** The panel's text, one line per console call, grown as lines arrive. */
 export class ConsoleNotice implements Component {
 	private text: string;
+	private readonly actions?: ConsoleNoticeActions;
 
-	constructor(line: string) {
+	constructor(line: string, actions?: ConsoleNoticeActions) {
 		this.text = line;
+		this.actions = actions;
 	}
 
 	append(line: string): void {
@@ -112,6 +119,27 @@ export class ConsoleNotice implements Component {
 
 	getText(): string {
 		return this.text;
+	}
+
+	/** Read-only snapshot for TSP native non-modal notice projection. */
+	getTspSnapshot(): {
+		readonly text: string;
+		readonly hasCopy: boolean;
+		readonly hasDismiss: boolean;
+	} {
+		return {
+			text: this.text,
+			hasCopy: typeof this.actions?.onCopy === "function",
+			hasDismiss: typeof this.actions?.onDismiss === "function",
+		};
+	}
+
+	handleTspCopy(): void {
+		this.actions?.onCopy?.();
+	}
+
+	handleTspDismiss(): void {
+		this.actions?.onDismiss?.();
 	}
 
 	invalidate(): void {

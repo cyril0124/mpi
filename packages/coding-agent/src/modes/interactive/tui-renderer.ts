@@ -1,5 +1,13 @@
 import type { Terminal, TuiSelectionOptions, WheelScrollLines } from "@earendil-works/pi-tui";
-import { type ClipboardResult, ProcessTerminal, type TUI, TuiAltScreen, TuiMainScreen } from "@earendil-works/pi-tui";
+import {
+	type ClipboardResult,
+	isTspTerminalAdapter,
+	ProcessTerminal,
+	type TUI,
+	TuiAltScreen,
+	TuiMainScreen,
+	TuiTspRenderer,
+} from "@earendil-works/pi-tui";
 import { copyToClipboard } from "../../utils/clipboard.ts";
 import { openBrowser } from "../../utils/open-browser.ts";
 import { keyDisplayText } from "./components/keybinding-hints.ts";
@@ -23,9 +31,16 @@ export interface InteractiveTuiOptions {
 /** Composition root shared by coding-agent presentations. */
 export function createInteractiveTui(options: InteractiveTuiOptions & { readonly tuiMode: "fullscreen" }): TuiAltScreen;
 export function createInteractiveTui(options: InteractiveTuiOptions & { readonly tuiMode: "regular" }): TuiMainScreen;
-export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScreen | TuiAltScreen;
-export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScreen | TuiAltScreen {
+export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScreen | TuiAltScreen | TuiTspRenderer;
+export function createInteractiveTui(options: InteractiveTuiOptions): TuiMainScreen | TuiAltScreen | TuiTspRenderer {
 	const terminal = options.terminal ?? new ProcessTerminal();
+	if (isTspTerminalAdapter(terminal)) {
+		return new TuiTspRenderer(terminal, options.showHardwareCursor, options.logDirectory, {
+			title: "mpi",
+			chat: true,
+			font: "sans",
+		});
+	}
 	if (options.tuiMode === "fullscreen") {
 		const styleSearchMatch = (text: string) => theme.bg("searchMatchBg", theme.fg("searchMatchText", text));
 		return new TuiAltScreen(terminal, options.showHardwareCursor, options.logDirectory, {

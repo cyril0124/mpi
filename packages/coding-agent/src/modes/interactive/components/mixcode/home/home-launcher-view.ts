@@ -79,9 +79,9 @@ const WIDE_INSET = 3;
 const NARROW_INSET_WIDTH = 4;
 const NARROW_INSET = 1;
 const ROOMY_MASTHEAD_ROWS = 18;
-const PACKAGE_UPDATE_COMMAND = "pi update --extensions";
+export const PACKAGE_UPDATE_COMMAND = "pi update --extensions";
 const OPTICAL_CENTER_RATIO = 0.42;
-const HERO_LOGO_LINES = [
+export const HERO_LOGO_LINES = [
 	"█▄ ▄█  ▀█▀  ▀▄ ▄▀  ▄▀▀▀▄  ▄▀▀▀▄  █▀▀▀▄  █▀▀▀▀",
 	"█ █ █   █     █    █      █   █  █   █  █▀▀▀ ",
 	"█   █  ▄█▄  ▄▀ ▀▄  ▀▄▄▄▀  ▀▄▄▄▀  █▄▄▄▀  █▄▄▄▄",

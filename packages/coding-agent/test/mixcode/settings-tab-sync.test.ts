@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentTab } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
-import { reloadSettingsAcrossTabs } from "../../src/core/mixcode/settings-tab-sync.ts";
+import { reloadSettingsAcrossTabs, reloadSettingsIfChanged } from "../../src/core/mixcode/settings-tab-sync.ts";
 import { SettingsManager } from "../../src/core/settings-manager.ts";
 
 /**
@@ -111,5 +111,32 @@ describe("re-reading a settings change across every open tab", () => {
 
 		expect(active.getHideThinkingBlock()).toBe(true);
 		expect(background.getHideThinkingBlock()).toBe(false);
+	});
+
+	it("reloadSettingsIfChanged skips redundant reloads when files are unchanged and reloads after external edits", async () => {
+		const agentDir = join(tempDir(), "agent");
+		const cwd = tempDir();
+		const settings = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
+		const session = {
+			settingsManager: settings,
+			sessionManager: { getCwd: () => cwd },
+		} as unknown as Parameters<typeof reloadSettingsIfChanged>[0];
+		const reloadSpy = vi.spyOn(settings, "reload");
+
+		// First call primes the fingerprint.
+		await reloadSettingsIfChanged(session, agentDir);
+		expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+		// Unchanged files on subsequent tab switches skip reload completely.
+		await reloadSettingsIfChanged(session, agentDir);
+		await reloadSettingsIfChanged(session, agentDir);
+		expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+		// Writing a change to global settings.json invalidates the fingerprint and triggers reload.
+		mkdirSync(agentDir, { recursive: true });
+		writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ hideThinkingBlock: true }));
+		await reloadSettingsIfChanged(session, agentDir);
+		expect(reloadSpy).toHaveBeenCalledTimes(2);
+		expect(settings.getHideThinkingBlock()).toBe(true);
 	});
 });

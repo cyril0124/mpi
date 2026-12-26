@@ -25,15 +25,60 @@ function webLink(text: string, url: string): string {
 	return target === undefined ? text : hyperlink(text, target);
 }
 
+export interface LoginDialogTspSnapshot {
+	readonly title: string;
+	readonly providerId: string;
+	readonly authUrl?: string;
+	readonly instructions?: string;
+	readonly deviceCode?: {
+		readonly verificationUri: string;
+		readonly userCode: string;
+		readonly status?: string;
+		readonly canActivate: boolean;
+		readonly actionLabel?: string;
+	};
+	readonly details: readonly string[];
+	readonly infos: readonly { readonly message: string; readonly links: readonly AuthInfoLink[] }[];
+	readonly waiting?: string;
+	readonly progress: readonly string[];
+	readonly prompt?: {
+		readonly message: string;
+		readonly placeholder?: string;
+		readonly manual: boolean;
+	};
+	readonly submittedValues: readonly string[];
+	readonly inputValue: string;
+	readonly inputCursor: number;
+	readonly awaitingInput: boolean;
+	readonly closeOnly: boolean;
+}
+
 /**
  * Login dialog component - replaces editor during OAuth login flow
  */
 export class LoginDialogComponent extends Container implements Focusable {
+	private readonly titleText: string;
+	private readonly providerId: string;
 	private contentContainer: Container;
 	private input: Input;
 	private tui: TUI;
 	/** The shown sign-in URL, which `app.message.copy` copies. */
 	private authUrl?: AuthUrlComponent;
+	private tspAuthUrl?: string;
+	private tspInstructions?: string;
+	private tspDeviceCode?: {
+		verificationUri: string;
+		userCode: string;
+		status?: string;
+		actionLabel?: string;
+	};
+	private tspDetails: string[] = [];
+	private tspInfos: { message: string; links: readonly AuthInfoLink[] }[] = [];
+	private tspWaiting?: string;
+	private tspProgress: string[] = [];
+	private tspPrompt?: { message: string; placeholder?: string; manual: boolean };
+	private tspSubmittedValues: string[] = [];
+	private tspCloseOnly = false;
 	private abortController = new AbortController();
 	private inputResolver?: (value: string) => void;
 	private inputRejecter?: (error: Error) => void;
@@ -60,10 +105,12 @@ export class LoginDialogComponent extends Container implements Focusable {
 	) {
 		super();
 		this.tui = tui;
+		this.providerId = providerId;
 		this.onComplete = onComplete;
 
 		const providerName = providerNameOverride || providerId;
 		const title = titleOverride ?? `Login to ${providerName}`;
+		this.titleText = title;
 
 		// Top border
 		this.addChild(new DynamicBorder());
@@ -99,9 +146,24 @@ export class LoginDialogComponent extends Container implements Focusable {
 	}
 
 	private replaceInputWithSubmittedText(value: string): void {
+		this.tspSubmittedValues.push(value);
+		this.tspPrompt = undefined;
 		this.contentContainer.children = this.contentContainer.children.map((child) =>
 			child === this.input ? new Text(`> ${value}`, 0, 0) : child,
 		);
+	}
+
+	private clearTspViewState(): void {
+		this.tspAuthUrl = undefined;
+		this.tspInstructions = undefined;
+		this.tspDeviceCode = undefined;
+		this.tspDetails = [];
+		this.tspInfos = [];
+		this.tspWaiting = undefined;
+		this.tspProgress = [];
+		this.tspPrompt = undefined;
+		this.tspSubmittedValues = [];
+		this.tspCloseOnly = false;
 	}
 
 	private clearDeviceCodeAction(): void {
@@ -128,10 +190,14 @@ export class LoginDialogComponent extends Container implements Focusable {
 	 */
 	showAuth(url: string, instructions?: string): void {
 		this.clearDeviceCodeAction();
+		this.clearTspViewState();
 		this.contentContainer.clear();
 		this.contentContainer.addChild(new Spacer(1));
 		const target = webUrl(url);
-		this.authUrl = new AuthUrlComponent(this.tui, target ?? replaceControlCharacters(url));
+		const shownUrl = target ?? replaceControlCharacters(url);
+		this.tspAuthUrl = shownUrl;
+		this.tspInstructions = instructions;
+		this.authUrl = new AuthUrlComponent(this.tui, shownUrl);
 		this.contentContainer.addChild(this.authUrl);
 
 		if (instructions) {
@@ -154,6 +220,7 @@ export class LoginDialogComponent extends Container implements Focusable {
 			copyCodeOnConfirm: info.copyCodeOnConfirm ?? true,
 		};
 		this.clearDeviceCodeAction();
+		this.clearTspViewState();
 		this.contentContainer.clear();
 		this.contentContainer.addChild(new Spacer(1));
 		const shownUrl = displayUrl(info.verificationUri);
@@ -164,8 +231,9 @@ export class LoginDialogComponent extends Container implements Focusable {
 		this.contentContainer.addChild(new Spacer(1));
 		this.contentContainer.addChild(new Text(theme.fg("warning", `Enter code: ${info.userCode}`), 1, 0));
 
+		let actionLabel: string | undefined;
 		if (!this.signal.aborted && (info.openBrowserOnConfirm || info.copyCodeOnConfirm)) {
-			const actionLabel = info.openBrowserOnConfirm
+			actionLabel = info.openBrowserOnConfirm
 				? info.copyCodeOnConfirm
 					? "to open browser and copy code"
 					: "to open browser"
@@ -177,10 +245,16 @@ export class LoginDialogComponent extends Container implements Focusable {
 			this.deviceCodeHint = hint;
 			this.deviceCodeAction = { info, hint };
 		}
+		this.tspDeviceCode = {
+			verificationUri: shownUrl,
+			userCode: info.userCode,
+			...(actionLabel ? { actionLabel } : {}),
+		};
 		this.tui.requestRender();
 	}
 
 	private setDeviceCodeStatus(hint: Container, message: string): void {
+		if (this.tspDeviceCode) this.tspDeviceCode.status = message;
 		if (this.signal.aborted || !this.focused || !this.contentContainer.children.includes(hint)) return;
 		hint.children = [new TruncatedText(theme.fg("dim", message), 1, 0)];
 		this.tui.requestRender();
@@ -209,6 +283,7 @@ export class LoginDialogComponent extends Container implements Focusable {
 	 */
 	showManualInput(prompt: string): Promise<string> {
 		this.clearDeviceCodeAction();
+		this.tspPrompt = { message: prompt, manual: true };
 		this.input.setValue("");
 		this.contentContainer.addChild(new Spacer(1));
 		this.contentContainer.addChild(new Text(theme.fg("dim", prompt), 1, 0));
@@ -228,6 +303,7 @@ export class LoginDialogComponent extends Container implements Focusable {
 	 */
 	showPrompt(message: string, placeholder?: string): Promise<string> {
 		this.clearDeviceCodeAction();
+		this.tspPrompt = { message, ...(placeholder ? { placeholder } : {}), manual: false };
 		this.contentContainer.addChild(new Spacer(1));
 		this.contentContainer.addChild(new Text(theme.fg("text", message), 1, 0));
 		if (placeholder) {
@@ -255,6 +331,8 @@ export class LoginDialogComponent extends Container implements Focusable {
 	showDetails(lines: string[]): void {
 		this.authUrl = undefined;
 		this.clearDeviceCodeAction();
+		this.clearTspViewState();
+		this.tspDetails = [...lines];
 		this.contentContainer.clear();
 		this.contentContainer.addChild(new Spacer(1));
 		for (const line of lines) {
@@ -265,6 +343,8 @@ export class LoginDialogComponent extends Container implements Focusable {
 
 	/** Show provider-owned information and links without starting an auth callback flow. */
 	showInfo(message: string, links: readonly AuthInfoLink[] = [], showCloseHint = false): void {
+		this.tspInfos.push({ message, links: [...links] });
+		if (showCloseHint) this.tspCloseOnly = true;
 		this.contentContainer.addChild(new Spacer(1));
 		this.contentContainer.addChild(new Text(theme.fg("text", message), 1, 0));
 		for (const link of links) {
@@ -283,6 +363,7 @@ export class LoginDialogComponent extends Container implements Focusable {
 	 * Show waiting message (for polling flows like GitHub Copilot)
 	 */
 	showWaiting(message: string): void {
+		this.tspWaiting = message;
 		this.contentContainer.addChild(new Spacer(1));
 		this.contentContainer.addChild(new Text(theme.fg("dim", message), 1, 0));
 		this.contentContainer.addChild(new Text(`(${keyHint("tui.select.cancel", "to cancel")})`, 1, 0));
@@ -293,6 +374,7 @@ export class LoginDialogComponent extends Container implements Focusable {
 	 * Called by onProgress callback
 	 */
 	showProgress(message: string): void {
+		this.tspProgress.push(message);
 		this.contentContainer.addChild(new Text(theme.fg("dim", message), 1, 0));
 		this.tui.requestRender();
 	}
@@ -326,5 +408,89 @@ export class LoginDialogComponent extends Container implements Focusable {
 
 		// Pass to input
 		this.input.handleInput(data);
+	}
+
+	/** Read-only snapshot for TSP native OAuth login dialog projection. */
+	getTspSnapshot(): LoginDialogTspSnapshot {
+		const inputSnap = this.input.getTspInputSnapshot();
+		return {
+			title: this.titleText,
+			providerId: this.providerId,
+			...(this.tspAuthUrl ? { authUrl: this.tspAuthUrl } : {}),
+			...(this.tspInstructions ? { instructions: this.tspInstructions } : {}),
+			...(this.tspDeviceCode
+				? {
+						deviceCode: {
+							verificationUri: this.tspDeviceCode.verificationUri,
+							userCode: this.tspDeviceCode.userCode,
+							...(this.tspDeviceCode.status ? { status: this.tspDeviceCode.status } : {}),
+							canActivate: Boolean(this.deviceCodeAction && !this.inputResolver && !this.signal.aborted),
+							...(this.tspDeviceCode.actionLabel ? { actionLabel: this.tspDeviceCode.actionLabel } : {}),
+						},
+					}
+				: {}),
+			details: this.tspDetails,
+			infos: this.tspInfos,
+			...(this.tspWaiting ? { waiting: this.tspWaiting } : {}),
+			progress: this.tspProgress,
+			...(this.tspPrompt ? { prompt: this.tspPrompt } : {}),
+			submittedValues: this.tspSubmittedValues,
+			inputValue: inputSnap.value,
+			inputCursor: inputSnap.cursor,
+			awaitingInput: this.inputResolver !== undefined,
+			closeOnly: this.tspCloseOnly,
+		};
+	}
+
+	handleTspCopyAuthUrl(): void {
+		if (this.authUrl) {
+			void this.authUrl.copy();
+		} else if (this.tspAuthUrl) {
+			void copyToClipboard(this.tspAuthUrl).catch(() => {});
+		}
+	}
+
+	handleTspActivateDeviceCode(): void {
+		if (!this.deviceCodeAction || this.inputResolver || this.signal.aborted) return;
+		const action = this.deviceCodeAction;
+		this.deviceCodeAction = undefined;
+		this.activateDeviceCode(action.info, action.hint);
+		this.tui.requestRender();
+	}
+
+	handleTspCopyDeviceCode(): void {
+		if (!this.tspDeviceCode) return;
+		void copyToClipboard(this.tspDeviceCode.userCode)
+			.then(() => {
+				if (this.tspDeviceCode) this.tspDeviceCode.status = "Code copied to clipboard";
+				this.tui.requestRender();
+			})
+			.catch(() => {
+				if (this.tspDeviceCode) this.tspDeviceCode.status = "Copy code manually";
+				this.tui.requestRender();
+			});
+	}
+
+	handleTspEdit(from: number, to: number, text: string, cursor?: number, expectedLen?: number): void {
+		this.input.applyTspRangeEdit(from, to, text, cursor, expectedLen);
+	}
+
+	handleTspUndo(): void {
+		this.input.applyTspUndo();
+	}
+
+	handleTspSubmit(): void {
+		if (this.inputResolver) {
+			const value = this.input.getValue();
+			this.replaceInputWithSubmittedText(value);
+			this.inputResolver(value);
+			this.inputResolver = undefined;
+			this.inputRejecter = undefined;
+			this.tui.requestRender();
+		}
+	}
+
+	handleTspCancel(): void {
+		this.cancel();
 	}
 }

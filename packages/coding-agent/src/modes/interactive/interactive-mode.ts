@@ -52,6 +52,7 @@ import {
 	TuiMainScreen,
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
+	type TuiTspRenderer,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
 import { spawn } from "child_process";
@@ -203,6 +204,7 @@ import {
 	bashAlreadyRunningWarning,
 	bindActiveTabShimmerRedraw,
 	bindHomeBackdropRedraw,
+	bindInteractiveModeTsp,
 	bindRuntimeCallbacksImpl,
 	bindTabLoadingRedraw,
 	bindWorkingIndicatorRedraw,
@@ -269,6 +271,7 @@ import {
 	type InlineWidgetTabState,
 	type InputMetaData,
 	InteractiveCtlHost,
+	type InteractiveModeTspHost,
 	inlineTabIds,
 	inlineTabLimitForColumns,
 	interruptArmMessage,
@@ -361,6 +364,13 @@ import {
 	tabSessionId,
 	tabSessionLastActivityAt,
 	trashDir,
+	tryOpenTspForkPicker,
+	tryOpenTspModelPicker,
+	tryOpenTspScopedModelsPicker,
+	tryOpenTspSessionPicker,
+	tryOpenTspThinkingPicker,
+	tryOpenTspTrashPicker,
+	tryOpenTspTreePicker,
 	unwireConsoleSink,
 	userMessagePreviewLabel,
 	type VimKeyHost,
@@ -713,7 +723,7 @@ function getDroppedReasoning(message: AssistantMessage): DroppedReasoning | unde
 
 export class InteractiveMode {
 	private runtimeHost: AgentSessionRuntime;
-	private renderer: TuiMainScreen | TuiAltScreen;
+	private renderer: TuiMainScreen | TuiAltScreen | TuiTspRenderer;
 	private ui: TUI;
 	private mainScreenRenderState: TuiMainScreenRenderState | undefined;
 	private loadedResourcesContainer: Container;
@@ -833,6 +843,7 @@ export class InteractiveMode {
 	private workdirController: WorkdirController | undefined;
 	private tabExtensionLoader: TabExtensionLoader | undefined;
 	private ctlHost: InteractiveCtlHost | undefined;
+	private tspHost: InteractiveModeTspHost | undefined;
 	private tabManager: TabManager | undefined;
 	private readonly tabs: TabController;
 	private tabBarContainer: Container | undefined;
@@ -1210,7 +1221,10 @@ export class InteractiveMode {
 		this.chatContainer.addChild(new DynamicBorder());
 	}
 
-	private mountInteractiveTui(tui: TuiMainScreen | TuiAltScreen, components: readonly Component[]): void {
+	private mountInteractiveTui(
+		tui: TuiMainScreen | TuiAltScreen | TuiTspRenderer,
+		components: readonly Component[],
+	): void {
 		for (const component of components) tui.addChild(component);
 		if (TuiLayouts.isViewportTUI(tui)) {
 			if (!this.fullscreenLayoutRoot) throw new Error("Fullscreen layout is not initialized");
@@ -1229,6 +1243,7 @@ export class InteractiveMode {
 
 	private switchTuiMode(mode: TuiMode, restoreProgress = true, startRenderer = true): boolean {
 		const previousUi = this.renderer;
+		if (this.tspHost?.bridge.isActive) return false;
 		if (mode === previousUi.mode) return true;
 		if (previousUi.hasOverlayEntries) return false;
 
@@ -1330,6 +1345,22 @@ export class InteractiveMode {
 		this.transcriptScrollView = viewport.transcript;
 		this.initMixcodeTabChrome();
 		this.fullscreenLayoutRoot = this.buildMixcodeFullscreenRoot(viewport.root);
+		this.tspHost = bindInteractiveModeTsp(this, {
+			getLogDirectory: () => getAgentDir(),
+			getToastHost: () => InteractiveMode.overlayPickerFor(this).toastHost(),
+			onHomeSelect: (idx) => InteractiveMode.homeFor(this).handleSelectIndex(idx),
+			onHomeAttach: (idx) => InteractiveMode.homeFor(this).handleAttachIndex(idx),
+		});
+		if (await this.tspHost.maybeUpgradeRendererBeforeStart()) {
+			this.defaultEditor.enableTspImages(
+				() => (this.homeSelection.active ? this.homeSelection : this.session),
+				() =>
+					this.homeSelection.active
+						? (this.homeController?.getLaunchConfig().workdir ?? this.tabsWorkdir)
+						: this.sessionManager.getCwd(),
+			);
+			this.themeController.rebindTui();
+		}
 		this.mountInteractiveTui(this.renderer, [
 			this.tabBarContainer!,
 			this.documentContainer,
@@ -2814,6 +2845,7 @@ export class InteractiveMode {
 
 	private showStatusIndicator(indicator: StatusIndicator): void {
 		this.activeStatusIndicator?.dispose();
+		if (this.tspHost?.bridge.isActive) indicator.setIndicator({ frames: [] });
 		this.activeStatusIndicator = indicator;
 		this.activeWorkingIndicatorEmbedded = false;
 		this.statusContainer.clear();
@@ -2880,7 +2912,7 @@ export class InteractiveMode {
 	private setWorkingIndicator(options?: WorkingIndicatorOptions): void {
 		this.workingIndicatorOptions = options;
 		if (this.activeStatusIndicator?.kind === "working") {
-			this.activeStatusIndicator.setIndicator(options);
+			this.activeStatusIndicator.setIndicator(this.tspHost?.bridge.isActive ? { frames: [] } : options);
 		}
 		this.ui.requestRender();
 	}
@@ -3137,7 +3169,22 @@ export class InteractiveMode {
 		// Handle clipboard paste (triggered on Ctrl+V). Copied files use their original paths,
 		// images are attached via temporary files, and plain text is the final fallback.
 		this.defaultEditor.onPasteImage = () => {
-			void this.handleClipboardPaste();
+			if (
+				this.defaultEditor.tspImages &&
+				(process.env.SSH_CONNECTION || process.env.SSH_TTY || process.env.SSH_CLIENT)
+			) {
+				this.notifyToast("info", "Use Tern’s Paste command to paste from your local clipboard over SSH.");
+				return;
+			}
+			const draft = this.editor === this.defaultEditor ? this.defaultEditor.tspImages : undefined;
+			if (draft)
+				void draft
+					.pasteClipboard(
+						() => this.handleClipboardPaste(),
+						() => !this.ui.hasCapturingOverlay() && !this.tspHost?.bridge.hasActiveNativeOverlay,
+					)
+					.finally(() => this.ui.requestRender());
+			else void this.handleClipboardPaste();
 		};
 
 		// The app-chrome shortcuts above live on the editor, which a focused extension dialog
@@ -3167,11 +3214,22 @@ export class InteractiveMode {
 	}
 
 	private async handleClipboardPaste(): Promise<void> {
+		const draft = this.editor === this.defaultEditor && !this.isBashMode ? this.defaultEditor.tspImages : undefined;
+		const stale = () =>
+			draft &&
+			(this.editor !== this.defaultEditor ||
+				draft !== this.defaultEditor.tspImages ||
+				this.ui.hasCapturingOverlay());
 		try {
 			const filePaths = await readClipboardFilePaths();
+			if (stale()) return;
 			if (filePaths) {
 				if (filePaths.some((filePath) => /\p{Cc}/u.test(filePath))) {
 					throw new Error("Clipboard file path contains control characters");
+				}
+				if (draft?.pastePaths(filePaths.join("\n"))) {
+					this.ui.requestRender();
+					return;
 				}
 				const paths = this.isBashMode ? filePaths.map(quoteIfNeeded).join(" ") : filePaths.join("\n");
 				const cursor = hasCursor(this.editor) ? this.editor.getCursor() : undefined;
@@ -3186,6 +3244,12 @@ export class InteractiveMode {
 			}
 
 			const image = await readClipboardImage();
+			if (stale()) return;
+			if (image && draft) {
+				if (!draft.insert([image])) this.showWarning("Image attachments exceed the draft limit.");
+				this.ui.requestRender();
+				return;
+			}
 			if (image) {
 				const tmpDir = os.tmpdir();
 				const ext = extensionForImageMimeType(image.mimeType) ?? "png";
@@ -3199,8 +3263,9 @@ export class InteractiveMode {
 			}
 
 			const text = await readClipboardText();
+			if (stale()) return;
 			if (text) {
-				this.editor.insertTextAtCursor?.(text);
+				if (!draft?.pastePaths(text)) this.editor.insertTextAtCursor?.(text);
 				this.ui.requestRender();
 			}
 		} catch (error) {
@@ -3218,6 +3283,13 @@ export class InteractiveMode {
 			text = text.trim();
 			if (!text) return;
 
+			const draft = this.editor === this.defaultEditor ? this.defaultEditor.tspImages : undefined;
+			if (draft?.hasImages(text) && (text.startsWith("!") || text.startsWith("/") || this.session.isCompacting)) {
+				this.setEditorText(text);
+				this.showWarning("Send images as a regular prompt outside compaction.");
+				return;
+			}
+			const images = draft?.take(text);
 			const resolved = await InteractiveMode.resolveMixcodeSubmitTarget(this, text);
 			if (!resolved) return;
 			const { submitTab, submitSession } = resolved;
@@ -3400,9 +3472,11 @@ export class InteractiveMode {
 				this.recordPromptHistory(text, submitTab);
 				if (ownsComposer && this.editor.getText().trim() === text) this.setEditorText("");
 				try {
-					await runInTabConsole(submitTab, () => submitSession.prompt(text, { streamingBehavior: "steer" }));
+					await runInTabConsole(submitTab, () =>
+						submitSession.prompt(text, { streamingBehavior: "steer", ...(images ? { images } : {}) }),
+					);
 				} catch (error) {
-					this.restoreFailedPrompt(text, submitTab, submitSession, error);
+					this.restoreFailedPrompt(text, submitTab, submitSession, error, images);
 				}
 				if (!submitTab || (!this.homeSelection.active && this.activeTabIdForUi === submitTab.id)) {
 					this.updatePendingMessagesDisplay();
@@ -3415,10 +3489,12 @@ export class InteractiveMode {
 			this.recordPromptHistory(text, submitTab);
 
 			// Send now; the shared queue below serves only a session without tabs.
-			if (submitTab) {
-				runInTabConsole(submitTab, () => submitSession.prompt(text)).then(
+			if (submitTab || images) {
+				runInTabConsole(submitTab, () =>
+					images ? submitSession.prompt(text, { images }) : submitSession.prompt(text),
+				).then(
 					() => this.ui.requestRender(),
-					(error: unknown) => this.restoreFailedPrompt(text, submitTab, submitSession, error),
+					(error: unknown) => this.restoreFailedPrompt(text, submitTab, submitSession, error, images),
 				);
 				return;
 			}
@@ -3557,7 +3633,9 @@ export class InteractiveMode {
 			case "message_update":
 				if (this.streamingComponent && event.message.role === "assistant") {
 					this.streamingMessage = event.message;
-					this.streamingComponent.updateContent(this.streamingMessage, true);
+					if (!this.tspHost?.bridge.isActive) {
+						this.streamingComponent.updateContent(this.streamingMessage, true);
+					}
 					InteractiveMode.turnFor(this).onAssistantOutput(this.streamingMessage);
 
 					for (const content of this.streamingMessage.content) {
@@ -4149,7 +4227,7 @@ export class InteractiveMode {
 		// Selection coordinates point into the transcript being replaced (#9311).
 		if (this.renderer instanceof TuiAltScreen) this.renderer.resetTextSelection();
 		let visibleEntries = entries;
-		if (options.deferHistory && TuiLayouts.isViewportTUI(this.renderer)) {
+		if (options.deferHistory && (TuiLayouts.isViewportTUI(this.renderer) || this.tspHost?.bridge.isActive)) {
 			visibleEntries = this.deferredHistory.beginRender(entries, this.chatContainer);
 		} else if (!options.preserveDeferredHistory) {
 			this.deferredHistory.clear();
@@ -4539,6 +4617,7 @@ export class InteractiveMode {
 			this.showStatus("Suspend to background is not supported on Windows");
 			return;
 		}
+		if (this.tspHost?.handleCtrlZ()) return;
 
 		// Keep the event loop alive while suspended. Without this, stopping the TUI
 		// can leave Node with no ref'ed handles, causing the process to exit on fg
@@ -5353,6 +5432,7 @@ export class InteractiveMode {
 	}
 
 	private showThinkingSelector(): void {
+		if (tryOpenTspThinkingPicker(this.tspHost, this)) return;
 		this.showSelector((done) => {
 			const selectLevel = (level: ThinkingLevel, persist: boolean) => {
 				this.selectThinkingLevel(level, persist);
@@ -5524,6 +5604,7 @@ export class InteractiveMode {
 	}
 
 	private showModelSelector(initialSearchInput?: string): void {
+		if (tryOpenTspModelPicker(this.tspHost, this, initialSearchInput)) return;
 		this.showSelector((done) => {
 			const selectModel = async (model: Model<any>, persist: boolean) => {
 				if (InteractiveMode.homeFor(this).trySelectLaunchModel(model, persist, done)) return;
@@ -5562,6 +5643,7 @@ export class InteractiveMode {
 	}
 
 	private showModelsSelector(): void {
+		if (tryOpenTspScopedModelsPicker(this.tspHost, this)) return;
 		let availableModels = [...this.session.modelRuntime.getAvailableSnapshot()];
 		let availableModelIds = new Set(availableModels.map((model) => `${model.provider}/${model.id}`));
 		const configuredPatterns = this.settingsManager.getEnabledModels();
@@ -5689,6 +5771,7 @@ export class InteractiveMode {
 	 * tab's stored draft alone instead of parking that text on it.
 	 */
 	private showUserMessageSelector(options?: { composerHoldsCommand?: boolean }): void {
+		if (tryOpenTspForkPicker(this.tspHost, this, options)) return;
 		const userMessages = this.session.getUserMessagesForForking();
 
 		if (userMessages.length === 0) {
@@ -5797,6 +5880,7 @@ export class InteractiveMode {
 			this.showStatus("No entries in session");
 			return;
 		}
+		if (tryOpenTspTreePicker(this.tspHost, this, initialSelectedId)) return;
 
 		this.showSelector((done) => {
 			const selector = new TreeSelectorComponent(
@@ -5961,6 +6045,7 @@ export class InteractiveMode {
 	}
 
 	private showSessionSelector(): void {
+		if (tryOpenTspSessionPicker(this.tspHost, this)) return;
 		this.showSelector((done) => {
 			const selector = new SessionSelectorComponent(
 				(onProgress, signal) =>
@@ -7684,6 +7769,7 @@ export class InteractiveMode {
 				},
 				beforeCapture: () => mode.clearCompactionHistoryNotice(),
 				rebuild: () => mode.renderCurrentSessionState(),
+				syncEditorHistory: () => mode.syncEditorHistory(),
 				showCompactionHistory: () => mode.showCompactionHistoryNotice(),
 				renderEntries: (entries, options) => mode.renderSessionEntries(entries, options),
 				resyncQueues: () => mode.resyncQueuedMessageMirrors(),
@@ -7737,6 +7823,7 @@ export class InteractiveMode {
 				updateTitle: () => mode.updateTerminalTitle(),
 				syncToast: () => mode.syncToast(),
 				hidePreview: () => mode.hideUserMessagePreview(),
+				onTspTabSwitched: (fromId, toId) => mode.tspHost?.bridge.onTabSwitched(fromId, toId),
 				showError: (message) => mode.showError(message),
 			},
 		};
@@ -8080,7 +8167,8 @@ export class InteractiveMode {
 			showError: (message) => mode.showError(message),
 			submitHomeCommand: (text) => mode.submitHomeCommand(text),
 			recordPromptHistory: (text, tab) => mode.recordPromptHistory(text, tab),
-			restoreFailedPrompt: (text, tab, session, error) => mode.restoreFailedPrompt(text, tab, session, error),
+			restoreFailedPrompt: (text, tab, session, error, images) =>
+				mode.restoreFailedPrompt(text, tab, session, error, images),
 			runInTabConsole: (tab, fn) => runInTabConsole(tab, fn),
 			isShowingAutocomplete: () => isShowingAutocomplete(mode.editor),
 			homeRoster: () => mode.homeRoster(),
@@ -8089,6 +8177,7 @@ export class InteractiveMode {
 			hideStatusForHome: () => mode.hideStatusForHome(),
 			restoreFooterAfterHome: () => mode.restoreFooterAfterHome(),
 			restoreStatusAfterHome: () => mode.restoreStatusAfterHome(),
+			onTspHomeSurfaceChanged: (active) => mode.tspHost?.bridge.onHomeSurfaceChanged(active),
 		});
 		mode.homeController = home;
 		return home;
@@ -8208,6 +8297,9 @@ export class InteractiveMode {
 			showError: (message) => mode.showError(message),
 			showWarning: (message) => mode.showWarning(message),
 			showSelector: (create) => mode.showSelector(create),
+			openTspCommandPalette: (entries, onRun) => mode.tspHost?.bridge.openCommandPalette(entries, onRun) ?? false,
+			openTspTabJump: (entries, activeId, onActivate, initialSelectedId) =>
+				mode.tspHost?.bridge.openTabJump(entries, activeId, onActivate, initialSelectedId) ?? false,
 		});
 		mode.overlayPickerController = controller;
 		return controller;
@@ -8238,6 +8330,8 @@ export class InteractiveMode {
 			notifyToast: (type, message) => mode.notifyToast(type, message),
 			showError: (message) => mode.showError(message),
 			showStatus: (message) => mode.showStatus(message),
+			openTspWorkdirPicker: (startDir, onChoose) =>
+				mode.tspHost?.bridge.openWorkdirPicker(startDir, onChoose) ?? false,
 		});
 		mode.workdirController = controller;
 		return controller;
@@ -8455,6 +8549,8 @@ export class InteractiveMode {
 			showError: (msg) => this.showError(msg),
 			showWarning: (msg) => this.showWarning(msg),
 			showStatus: (msg) => this.showStatus(msg),
+			openTspTabLayoutPicker: (startDir, onChoose, onCancel) =>
+				this.tspHost?.bridge.openTabLayoutPicker(startDir, onChoose, onCancel) ?? false,
 		};
 	}
 
@@ -9399,14 +9495,21 @@ export class InteractiveMode {
 	}
 
 	/** Recover a failed input on its original session without replacing a later draft. */
-	private restoreFailedPrompt(text: string, tab: AgentTab | undefined, session: AgentSession, error: unknown): void {
+	private restoreFailedPrompt(
+		text: string,
+		tab: AgentTab | undefined,
+		session: AgentSession,
+		error: unknown,
+		images?: ImageContent[],
+	): void {
 		if (tab && (this.tabManager?.get(tab.id) !== tab || tab.runtime?.session !== session)) return;
 		const ownsComposer =
 			!tab || (!this.homeSelection.active && this.activeTabIdForUi === tab.id && this.session === session);
+		const recover = () => (images ? (this.defaultEditor.imagesFor(session)?.restore(text, images) ?? text) : text);
 		if (ownsComposer) {
-			if (!this.editor.getText().trim()) this.setEditorText(text);
+			if (!this.editor.getText().trim()) this.setEditorText(recover());
 		} else if (tab && !tab.draftInput.trim()) {
-			this.tabManager?.setDraft(tab.id, text);
+			this.tabManager?.setDraft(tab.id, recover());
 		}
 		const ownerLabel = tab && !ownsComposer ? `${tab.title}: ` : "";
 		this.showError(`${ownerLabel}Send failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -9536,8 +9639,8 @@ export class InteractiveMode {
 	 */
 	private handleWidgetPanelKey(): boolean {
 		if (this.homeSelection.active) return false;
-		if (this.ui.mode !== "fullscreen") return false;
-		if (this.ui.hasOverlay()) return false;
+		if (this.ui.mode !== "fullscreen" && !this.tspHost?.bridge.isActive) return false;
+		if (this.ui.hasCapturingOverlay()) return false;
 		if (isShowingAutocomplete(this.editor)) return false;
 		if (this.editorText().length > 0) return false;
 		this.toggleWidgetPanel();
@@ -9565,7 +9668,7 @@ export class InteractiveMode {
 			return;
 		}
 		const columns = this.ui.terminal.columns;
-		if (columns > 0 && columns < WIDGET_PANEL_MIN_TERMINAL_WIDTH) {
+		if (!this.tspHost?.bridge.isActive && columns > 0 && columns < WIDGET_PANEL_MIN_TERMINAL_WIDTH) {
 			this.notifyToast(
 				"warning",
 				`Terminal too narrow for the widget panel (need ${WIDGET_PANEL_MIN_TERMINAL_WIDTH} cols).`,
@@ -9882,6 +9985,17 @@ export class InteractiveMode {
 	 * viewport, where `available()` reports false and `/vim` refuses to enter.
 	 */
 	private createVimHost(): VimKeyHost {
+		const tspController = this.tspHost?.createVimController(
+			() => this.vimTabState(),
+			(labels, selectedIndex) => this.showUserMessagePreview(labels, selectedIndex),
+		);
+		if (tspController) {
+			return {
+				keybindings: this.keybindings,
+				controller: tspController,
+				notify: (message, type = "info") => this.notifyToast(type, message),
+			};
+		}
 		return {
 			keybindings: this.keybindings,
 			controller: {
@@ -9964,7 +10078,7 @@ export class InteractiveMode {
 	 * surface cannot survive a mode switch back to regular rendering.
 	 */
 	private leaveVimModeIfUnavailable(): void {
-		if (this.viewportTui() !== undefined) return;
+		if (this.viewportTui() !== undefined || this.tspHost?.bridge.isActive) return;
 		this.leaveVimMode();
 	}
 
@@ -10093,6 +10207,15 @@ export class InteractiveMode {
 		// A follow-up round belongs to the tab that queued it; Home's composer addresses the roster's
 		// selection instead, so the round would be queued on the tab behind Home. Keep the text here.
 		if (this.homeSelection.active) return;
+
+		if (
+			this.editor === this.defaultEditor &&
+			this.defaultEditor.tspImages?.hasImages(text) &&
+			(this.session.isStreaming || this.session.isCompacting || this.followUpState.followUpsPaused)
+		) {
+			this.showWarning("Use Enter to send an image instead of queuing a text-only follow-up.");
+			return;
+		}
 
 		// Queue input during compaction (extension commands execute immediately)
 		if (this.session.isCompacting) {
@@ -10425,7 +10548,16 @@ export class InteractiveMode {
 				this.consoleNotice = { ...open, handle: this.ui.showOverlay(open.component, options) };
 			}
 		} else {
-			const component = new ConsoleNotice(line);
+			const component = new ConsoleNotice(line, {
+				onCopy: () => {
+					void copyToClipboard(component.getText()).catch((error: unknown) => {
+						this.showError(
+							`Copying the notice failed: ${error instanceof Error ? error.message : String(error)}`,
+						);
+					});
+				},
+				onDismiss: () => this.hideConsoleNotice(),
+			});
 			const options = consoleNoticeOverlayOptions(line);
 			const unsubscribe = this.ui.addInputListener((data) => this.handleConsoleNoticeKey(data));
 			this.consoleNotice = {
@@ -10440,11 +10572,15 @@ export class InteractiveMode {
 	/**
 	 * Keys the open console notice answers without stealing the keyboard. Escape closes
 	 * the panel, unless a run or a bash command is live and Escape is its interrupt key;
-	 * the letter keys apply only while the composer is empty, so a draft always wins.
+	 * capturing overlays, selectors, and extension dialogs always keep their own keys,
+	 * and the letter keys apply only while the composer is empty, so a draft always wins.
 	 */
 	private handleConsoleNoticeKey(data: string): { consume: boolean } | undefined {
 		const open = this.consoleNotice;
 		if (!open) return undefined;
+		if (this.ui.hasCapturingOverlay() || this.activeSelectorToken !== undefined || this.hasFocusedExtensionDialog()) {
+			return undefined;
+		}
 		const interrupt = this.session.isStreaming || this.session.isBashRunning;
 		if (interrupt && this.keybindings.matches(data, "app.interrupt")) return undefined;
 		if (this.keybindings.matches(data, "app.notice.dismiss")) {
@@ -10506,11 +10642,14 @@ export class InteractiveMode {
 	 * and return what it produced. The caller decides how to report a failure.
 	 */
 	private async runExternalEditor(editor: string, text: string): Promise<ExternalEditorResult> {
-		this.ui.stop();
+		const tspActive = this.tspHost?.bridge.isActive === true;
+		const tspSuspended = tspActive ? await this.tspHost!.bridge.suspendForExternalCommand() : false;
+		if (!tspActive) this.ui.stop();
 		try {
 			return await editInExternalEditor({ command: editor, content: text });
 		} finally {
-			this.ui.start();
+			if (tspSuspended) this.tspHost?.bridge.resume();
+			else if (!tspActive) this.ui.start();
 			this.ui.requestRender(true);
 		}
 	}
@@ -10756,9 +10895,11 @@ export class InteractiveMode {
 		let handle: OverlayHandle | undefined;
 		const done = () => {
 			handle?.hide();
+			this.tspHost?.bridge.closeNativeOverlay();
 			this.ui.requestRender();
 		};
 		const component = create(done);
+		if (this.tspHost?.tryOpenSettingsPrefsFromComponent(component, done)) return;
 		handle = this.ui.showOverlay(component, {
 			anchor: "center",
 			width: `${SETTINGS_PANEL_WIDTH_PERCENT}%`,
@@ -10800,6 +10941,7 @@ export class InteractiveMode {
 	 * `.jsonl` dropped into the trash by hand opens in place.
 	 */
 	private showTrashSelector(): void {
+		if (tryOpenTspTrashPicker(this.tspHost, this)) return;
 		const trashRoot = trashDir();
 		this.showSelector((done) => {
 			const selector = new SessionSelectorComponent(
@@ -10962,6 +11104,7 @@ export class InteractiveMode {
 				adjustHomeSelectionAfterClose(this.homeSelection, this.homeRoster(), removedIndex);
 				this.homeController?.deleteTabCache(tabId);
 				clearHomeTabCache(tabId);
+				this.tspHost?.bridge.onTabClosed(tabId);
 				this.followUpStates.delete(tabId);
 				this.pendingBashComponents.delete(tabId);
 				this.compactionQueues.delete(tabId);
@@ -11073,35 +11216,44 @@ export class InteractiveMode {
 		// chip to shimmer, so no repaint loop is started. Home carries no wave, and
 		// nothing wears the wave while it is the rendered surface.
 		if (this.tabManager) {
-			this.stopTabShimmerRedraw = bindActiveTabShimmerRedraw(
-				() => this.ui.requestRender(),
-				() => (this.homeSelection.active ? undefined : this.tabManager?.activeTab()?.activatedAt),
-			);
-			// A working indicator drawn outside the editor changes with nothing but the
-			// clock, so it brings its own repaint loop.
-			this.stopWorkingIndicatorRedraw = bindWorkingIndicatorRedraw(
-				() => this.ui.requestRender(),
-				() => this.workingIndicatorAnimating(),
-			);
-			// A loading chip spins off the wall clock, so it needs a repaint while any
-			// tab is still coming up: the persisted chips before their runtimes exist,
-			// then each restored tab until it is bound.
-			this.stopTabLoadingRedraw = bindTabLoadingRedraw(
-				() => this.ui.requestRender(),
-				() => this.restoringTabs.length > 0 || (this.tabManager?.list().some((tab) => tab.loading) ?? false),
-			);
-			// Animate the Home launcher hero shimmer and ambient margin stars only while
-			// Home itself is unobstructed on a viewport large enough to frame them.
-			this.stopHomeBackdropRedraw = bindHomeBackdropRedraw(
-				() => this.ui.requestRender(),
-				() =>
-					isHomeLauncherActive(this.homeSelection) &&
-					this.mixcodeSettings.ui.homeAnimation &&
-					!this.ui.hasOverlay() &&
-					this.activeSelectorToken === undefined &&
-					this.ui.terminal.columns >= HOME_BACKDROP_MIN_WIDTH &&
-					this.ui.terminal.rows >= HOME_BACKDROP_MIN_HEIGHT,
-			);
+			if (this.tspHost?.bridge.isActive) {
+				// Tern animates spinners natively; only the Agents board elapsed labels need a 1s tick.
+				this.stopWorkingIndicatorRedraw = bindWorkingIndicatorRedraw(
+					() => this.ui.requestRender(),
+					() => isAgentsSurfaceActive(this.homeSelection) && this.workingIndicatorAnimating(),
+					1000,
+				);
+			} else {
+				this.stopTabShimmerRedraw = bindActiveTabShimmerRedraw(
+					() => this.ui.requestRender(),
+					() => (this.homeSelection.active ? undefined : this.tabManager?.activeTab()?.activatedAt),
+				);
+				// A working indicator drawn outside the editor changes with nothing but the
+				// clock, so it brings its own repaint loop.
+				this.stopWorkingIndicatorRedraw = bindWorkingIndicatorRedraw(
+					() => this.ui.requestRender(),
+					() => this.workingIndicatorAnimating(),
+				);
+				// A loading chip spins off the wall clock, so it needs a repaint while any
+				// tab is still coming up: the persisted chips before their runtimes exist,
+				// then each restored tab until it is bound.
+				this.stopTabLoadingRedraw = bindTabLoadingRedraw(
+					() => this.ui.requestRender(),
+					() => this.restoringTabs.length > 0 || (this.tabManager?.list().some((tab) => tab.loading) ?? false),
+				);
+				// Animate the Home launcher hero shimmer and ambient margin stars only while
+				// Home itself is unobstructed on a viewport large enough to frame them.
+				this.stopHomeBackdropRedraw = bindHomeBackdropRedraw(
+					() => this.ui.requestRender(),
+					() =>
+						isHomeLauncherActive(this.homeSelection) &&
+						this.mixcodeSettings.ui.homeAnimation &&
+						!this.ui.hasOverlay() &&
+						this.activeSelectorToken === undefined &&
+						this.ui.terminal.columns >= HOME_BACKDROP_MIN_WIDTH &&
+						this.ui.terminal.rows >= HOME_BACKDROP_MIN_HEIGHT,
+				);
+			}
 		}
 		if (this.mixcodeSettingsError) {
 			this.showWarning(this.mixcodeSettingsError);
@@ -11178,7 +11330,7 @@ export class InteractiveMode {
 			const state = mode.vimTabState();
 			if (state.active) return false;
 			const canEnter =
-				mode.viewportTui() !== undefined &&
+				(mode.viewportTui() !== undefined || Boolean(mode.tspHost?.bridge.isActive)) &&
 				!mode.homeSelection.active &&
 				mode.compactionQueuedMessages.length === 0 &&
 				!mode.hasQueuedMessages() &&

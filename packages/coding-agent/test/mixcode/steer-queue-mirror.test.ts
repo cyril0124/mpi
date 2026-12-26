@@ -10,6 +10,7 @@ import {
 } from "../../src/core/mixcode/follow-up/runtime-follow-up-queue.ts";
 import type { AgentTab } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
+import { DeferredTranscriptHistory } from "../../src/modes/interactive/mixcode/multi-tab/deferred-transcript-history.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../src/utils/ansi.ts";
 import { createHarness, type Harness } from "../suite/harness.ts";
@@ -28,6 +29,7 @@ function makeModeContext(session: AgentSession, tabId: string, state: FollowUpQu
 		compactionQueues: new Map<string, never[]>(),
 		compactionQueuedMessages: [] as Array<{ text: string; mode: string }>,
 
+		deferredHistory: new DeferredTranscriptHistory(),
 		chatContainer: new Container(),
 		loadedResourcesContainer: new Container(),
 		pendingMessagesContainer: new Container(),

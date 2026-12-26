@@ -4,7 +4,7 @@
  * A chip's text carries its own SGR sequences, so a painter that wraps it has to
  * re-open its own sequence after every inner reset (see {@link chipPaint}).
  *
- * When the chips do not fit, {@link TabBar.findWindow} picks the window that
+ * When the chips do not fit, findTabWindow picks the window that
  * keeps the most of them around the active tab; a bounded model can also add a
  * synthetic `more` chip that opens the full Tab Jump overlay.
  */
@@ -110,7 +110,7 @@ const HOME_PIN_FULL_MAX_RATIO = 0.15;
 /** Abbreviated pinned Home chip. */
 const HOME_COMPACT_LABEL = " H ";
 /** MRU ranks the bar paints as recently focused. */
-const RECENT_CHIP_RANKS = 2;
+export const RECENT_CHIP_RANKS = 2;
 /** Synthetic chip id used by the inline `more` control. */
 export const TAB_BAR_MORE_ID = "__mixcode_tab_bar_more__";
 
@@ -265,10 +265,31 @@ interface WindowRangeFit {
 	start: number;
 	end: number;
 	budget: number;
+	/** Per-row budget resolver used when `edgeHintsOnly` gives row 0 and last row distinct budgets. */
+	budgetForRow?: (rowIndex: number) => number;
 	/** Chips the window keeps visible. */
 	visible: number;
 	hiddenLeft: number;
 	hiddenRight: number;
+}
+
+/** Shared windowing & row-packing layout used by both the TUI TabBar and the Tern TSP tab strip. */
+export interface ResolvedTabBarWindow {
+	readonly rows: readonly (readonly TabBarItem[])[];
+	readonly compactHome: boolean;
+	readonly hiddenLeft: number;
+	readonly hiddenRight: number;
+	readonly activeClipped: boolean;
+	/** Subset of `model.tabs` selected for the inline strip (preserving tab order). */
+	readonly inlineTabs: readonly TabBarItem[];
+	/** Tabs omitted from the inline strip by stale age (>7d) or `visibleTabLimit`. */
+	readonly omittedTabs: readonly TabBarItem[];
+}
+
+/** Partition of `model.tabs` into inline strip tabs and omitted tabs (preserving tab order). */
+export interface InlineTabPartition {
+	readonly inlineTabs: readonly TabBarItem[];
+	readonly omittedTabs: readonly TabBarItem[];
 }
 
 /**
@@ -280,6 +301,325 @@ function chipVisibleWidth(item: TabBarItem): number {
 	if (item.id === TAB_BAR_MORE_ID) return visibleWidth(` ${item.title} `);
 	const glyph = tabStatusGlyph(item.status, item.unread, item.waiting === true);
 	return visibleWidth(` ${glyph} ${item.title} `);
+}
+
+/** Optional width measurement overrides for proportional-font renderers (e.g. Tern TSP). */
+export interface TabBarMeasureOptions {
+	readonly chipWidth: (item: TabBarItem, isActive: boolean) => number;
+	readonly homeWidth: (label: string, compact: boolean) => number;
+	readonly overflowWidth: (side: "left" | "right", count: number) => number;
+	readonly gap: number;
+	/**
+	 * When true, the left overflow chip sits on row 0 only (rather than indenting
+	 * wrapped rows) and the right overflow chip sits on the last row only, giving
+	 * every row the full width not occupied by an overflow chip on that row.
+	 */
+	readonly edgeHintsOnly?: boolean;
+	/**
+	 * When true, the Home chip lives in a dedicated left rail beside all wrapped
+	 * rows so every row shares the same aligned left edge and width budget.
+	 */
+	readonly pinnedHomeRail?: boolean;
+}
+
+/** Build a per-row width budget resolver for edge-only or shared overflow hints. */
+function makeRowBudgetResolver(
+	rowWidth: number,
+	maxRows: number,
+	leftHint: number,
+	rightHint: number,
+	edgeHintsOnly: boolean,
+): (rowIndex: number) => number {
+	if (!edgeHintsOnly || maxRows <= 1) {
+		const shared = Math.max(1, rowWidth - leftHint - rightHint);
+		return () => shared;
+	}
+	const firstRow = Math.max(1, rowWidth - leftHint);
+	const lastRow = Math.max(1, rowWidth - rightHint);
+	const middleRow = Math.max(1, rowWidth);
+	return (rowIndex: number) => {
+		if (rowIndex === 0) return firstRow;
+		if (rowIndex >= maxRows - 1) return lastRow;
+		return middleRow;
+	};
+}
+
+/**
+ * Optimal window of chips that contains `preferred` and fits the width,
+ * preferring more visible chips, then a smaller left/right imbalance, then
+ * fewer hidden on the left.
+ */
+function findTabWindow(
+	total: number,
+	preferred: number,
+	width: number,
+	maxRows: number,
+	prefix: number,
+	widthAt: (index: number) => number,
+	gap = 1,
+	measureOverflow: (side: "left" | "right", count: number) => number = overflowHintWidth,
+	edgeHintsOnly = false,
+): WindowRangeFit | undefined {
+	const maxRowBudget = Math.max(1, edgeHintsOnly ? width : width - prefix);
+	const baseRightHint = measureOverflow("right", 0);
+	const maxRightHint = Math.max(baseRightHint, measureOverflow("right", total - 1 - preferred));
+	let best: WindowRangeFit | undefined;
+
+	for (let start = preferred; start >= 0; start -= 1) {
+		const leftHint = prefix + measureOverflow("left", start);
+		const baseBudget = width - leftHint;
+
+		// If `[start..preferred]` overflows even with zero hints, no earlier `start`
+		// can fit either because row packing is monotonic in both chips and budget.
+		if (leftHint > 0 && greedyMaxEnd(start, total, widthAt, maxRowBudget, maxRows, gap) < preferred) {
+			break;
+		}
+
+		let noRightBudget = makeRowBudgetResolver(width, maxRows, leftHint, baseRightHint, edgeHintsOnly);
+		let noRightExtent = greedyPackExtent(start, total, widthAt, noRightBudget, maxRows, gap);
+		if (
+			baseRightHint > 0 &&
+			edgeHintsOnly &&
+			maxRows > 1 &&
+			noRightExtent.end >= preferred &&
+			noRightExtent.rowsUsed < maxRows
+		) {
+			const lastRowLimit = noRightExtent.rowsUsed === 1 ? Math.max(1, baseBudget) : maxRowBudget;
+			if (noRightExtent.lastRowUsed + baseRightHint > lastRowLimit) {
+				noRightBudget = makeRowBudgetResolver(width, noRightExtent.rowsUsed, leftHint, baseRightHint, true);
+				noRightExtent = greedyPackExtent(start, total, widthAt, noRightBudget, noRightExtent.rowsUsed, gap);
+			}
+		}
+		const maxEnd = noRightExtent.end;
+		if (maxEnd < preferred) continue;
+
+		if (maxEnd === total - 1) {
+			const candidate: WindowRangeFit = {
+				start,
+				end: maxEnd,
+				budget: Math.max(1, baseBudget - baseRightHint),
+				budgetForRow: noRightBudget,
+				visible: maxEnd - start + 1,
+				hiddenLeft: start,
+				hiddenRight: 0,
+			};
+			if (prefersWindow(candidate, best)) best = candidate;
+			continue;
+		}
+
+		// Right-hint width is monotonically non-increasing in `end`; testing each
+		// distinct width from smallest (largest budget) to largest finds the widest
+		// feasible `end` for this `start` on the first hit.
+		const minRightHint = Math.max(baseRightHint, measureOverflow("right", total - 1 - maxEnd));
+		for (let rightHint = minRightHint; rightHint <= maxRightHint; rightHint += 1) {
+			let budgetForRow = makeRowBudgetResolver(width, maxRows, leftHint, rightHint, edgeHintsOnly);
+			let extent = greedyPackExtent(start, total, widthAt, budgetForRow, maxRows, gap);
+			// If `edgeHintsOnly` stopped before `maxRows` (only possible when the next chip is wider
+			// than an empty row), re-pack with the right hint reserved on the actual last used row.
+			if (edgeHintsOnly && maxRows > 1 && extent.end >= preferred && extent.rowsUsed < maxRows) {
+				const lastRowLimit = extent.rowsUsed === 1 ? Math.max(1, baseBudget) : maxRowBudget;
+				if (extent.lastRowUsed + rightHint > lastRowLimit) {
+					budgetForRow = makeRowBudgetResolver(width, extent.rowsUsed, leftHint, rightHint, true);
+					extent = greedyPackExtent(start, total, widthAt, budgetForRow, extent.rowsUsed, gap);
+				}
+			}
+			const end = extent.end;
+			if (end < preferred) break;
+			const hiddenRight = total - 1 - end;
+			if (measureOverflow("right", hiddenRight) <= rightHint) {
+				const candidate: WindowRangeFit = {
+					start,
+					end,
+					budget: Math.max(1, baseBudget - rightHint),
+					budgetForRow,
+					visible: end - start + 1,
+					hiddenLeft: start,
+					hiddenRight,
+				};
+				if (prefersWindow(candidate, best)) best = candidate;
+				break;
+			}
+		}
+	}
+	return best;
+}
+
+/** Pack a contiguous item range into at most `maxRows` rows using the same greedy packing as TUI. */
+function packTabItems(
+	tabs: readonly TabBarItem[],
+	start: number,
+	end: number,
+	widthAt: (index: number) => number,
+	budget: number,
+	maxRows: number,
+	gap = 1,
+	budgetForRow?: (rowIndex: number) => number,
+): TabBarItem[][] {
+	const rows: TabBarItem[][] = [];
+	let row: TabBarItem[] = [];
+	let used = 0;
+	for (let index = start; index <= end; index += 1) {
+		const item = tabs[index]!;
+		const chipWidth = widthAt(index);
+		const rowLimit = budgetForRow ? budgetForRow(rows.length) : budget;
+		if (used > 0 && used + gap + chipWidth > rowLimit) {
+			rows.push(row);
+			if (rows.length >= maxRows) return rows;
+			row = [];
+			used = 0;
+		}
+		row.push(item);
+		used = used === 0 ? chipWidth : used + gap + chipWidth;
+	}
+	if (row.length > 0) rows.push(row);
+	return rows;
+}
+
+/**
+ * Pure TUI-identical tab-bar windowing & multi-row packing: fits all tabs across `maxRows`
+ * when possible (abbreviating an inactive Home chip before dropping tabs), otherwise picks
+ * the contiguous window around the active tab that maximizes visible tabs and balances left/right overflow.
+ */
+export function resolveTabBarWindow(
+	model: TabBarModel,
+	width: number,
+	maxRowsOverride?: number,
+	measure?: TabBarMeasureOptions,
+	prePartitioned?: InlineTabPartition,
+): ResolvedTabBarWindow {
+	const { inlineTabs: tabs, omittedTabs } = prePartitioned ?? partitionInlineTabs(model);
+	const total = tabs.length;
+	if (total === 0) {
+		return {
+			rows: [],
+			compactHome: false,
+			hiddenLeft: 0,
+			hiddenRight: 0,
+			activeClipped: false,
+			inlineTabs: tabs,
+			omittedTabs,
+		};
+	}
+	const maxRows = Math.max(1, maxRowsOverride ?? model.maxRows ?? Number.POSITIVE_INFINITY);
+	const gap = measure?.gap ?? 1;
+	const measureOverflow = measure?.overflowWidth ?? overflowHintWidth;
+	const baseRightHint = measureOverflow("right", 0);
+	const measuredWidths = new Array<number | undefined>(total);
+	const widthAt = (index: number): number => {
+		let cached = measuredWidths[index];
+		if (cached === undefined) {
+			const item = tabs[index]!;
+			cached = measure ? measure.chipWidth(item, item.id === model.activeId) : chipVisibleWidth(item);
+			measuredWidths[index] = cached;
+		}
+		return cached;
+	};
+
+	const home = model.home;
+	const homeActive = home !== undefined && model.activeId === home.id;
+	const fullHomeWidth = home ? (measure ? measure.homeWidth(home.label, false) : visibleWidth(` ${home.label} `)) : 0;
+	const compactHomeWidth = home ? (measure ? measure.homeWidth("H", true) : visibleWidth(HOME_COMPACT_LABEL)) : 0;
+	const edgeHintsOnly = measure?.edgeHintsOnly === true;
+	const pinnedHomeRail = measure?.pinnedHomeRail === true;
+	const packAllWithHome = (
+		homeWidth: number,
+	): { readonly budgetForRow: (rowIndex: number) => number; readonly trailingRow: boolean } | undefined => {
+		const prefix = home === undefined ? 0 : homeWidth + gap;
+		if (width <= prefix) return undefined;
+		const rowsWidth = pinnedHomeRail ? width - prefix : width;
+		const rowPrefix = pinnedHomeRail ? 0 : prefix;
+		if (baseRightHint > 0 && rowsWidth - rowPrefix <= baseRightHint && maxRows <= 1) return undefined;
+		const budgetForRow = makeRowBudgetResolver(rowsWidth, maxRows, rowPrefix, baseRightHint, edgeHintsOnly);
+		const extent = greedyPackExtent(0, total, widthAt, budgetForRow, maxRows, gap);
+		if (extent.end !== total - 1) return undefined;
+		if (baseRightHint > 0 && edgeHintsOnly && maxRows > 1 && extent.rowsUsed < maxRows) {
+			const lastRowLimit = extent.rowsUsed === 1 ? Math.max(1, rowsWidth - rowPrefix) : rowsWidth;
+			if (extent.lastRowUsed + baseRightHint > lastRowLimit) {
+				// First try fitting the right chip onto the current last row by tightening its budget.
+				const tightBudget = makeRowBudgetResolver(rowsWidth, extent.rowsUsed, rowPrefix, baseRightHint, true);
+				if (greedyPackExtent(0, total, widthAt, tightBudget, extent.rowsUsed, gap).end === total - 1) {
+					return { budgetForRow: tightBudget, trailingRow: false };
+				}
+				// Next try spilling the trailing tab(s) onto the spare row alongside the right chip.
+				const spillRowBudget = (rowIndex: number) =>
+					rowIndex === 0
+						? Math.max(1, rowsWidth - rowPrefix - baseRightHint)
+						: Math.max(1, rowsWidth - baseRightHint);
+				if (greedyPackExtent(0, total, widthAt, spillRowBudget, extent.rowsUsed + 1, gap).end === total - 1) {
+					return { budgetForRow: spillRowBudget, trailingRow: false };
+				}
+				// Even a single wide tab can occupy the first row while the spare row holds the trailing chip.
+				if (baseRightHint <= rowsWidth) {
+					return { budgetForRow, trailingRow: true };
+				}
+				return undefined;
+			}
+		}
+		return { budgetForRow, trailingRow: false };
+	};
+
+	let homeWidth = fullHomeWidth;
+	let compactHome = false;
+	let packedAll = packAllWithHome(homeWidth);
+	if (!packedAll && home && !homeActive && fullHomeWidth / Math.max(1, width) > HOME_PIN_FULL_MAX_RATIO) {
+		homeWidth = compactHomeWidth;
+		compactHome = true;
+		packedAll = packAllWithHome(homeWidth);
+	}
+	const prefix = home === undefined ? 0 : homeWidth + gap;
+	const rowsWidth = pinnedHomeRail ? width - prefix : width;
+	const rowPrefix = pinnedHomeRail ? 0 : prefix;
+
+	if (packedAll) {
+		const packedRows = packTabItems(tabs, 0, total - 1, widthAt, rowsWidth, maxRows, gap, packedAll.budgetForRow);
+		if (packedAll.trailingRow) packedRows.push([]);
+		return {
+			rows: packedRows,
+			compactHome,
+			hiddenLeft: 0,
+			hiddenRight: 0,
+			activeClipped: false,
+			inlineTabs: tabs,
+			omittedTabs,
+		};
+	}
+
+	const activeIndex = tabs.findIndex((item) => item.id === model.activeId);
+	const preferred = activeIndex >= 0 ? activeIndex : 0;
+	const candidate =
+		rowsWidth > 0
+			? findTabWindow(total, preferred, rowsWidth, maxRows, rowPrefix, widthAt, gap, measureOverflow, edgeHintsOnly)
+			: undefined;
+	if (candidate) {
+		return {
+			rows: packTabItems(
+				tabs,
+				candidate.start,
+				candidate.end,
+				widthAt,
+				candidate.budget,
+				maxRows,
+				gap,
+				candidate.budgetForRow,
+			),
+			compactHome,
+			hiddenLeft: candidate.hiddenLeft,
+			hiddenRight: candidate.hiddenRight,
+			activeClipped: false,
+			inlineTabs: tabs,
+			omittedTabs,
+		};
+	}
+
+	return {
+		rows: [[tabs[preferred]!]],
+		compactHome,
+		hiddenLeft: preferred,
+		hiddenRight: total - 1 - preferred,
+		activeClipped: true,
+		inlineTabs: tabs,
+		omittedTabs,
+	};
 }
 
 /**
@@ -295,6 +635,44 @@ function prefersWindow(candidate: WindowRangeFit, best: WindowRangeFit | undefin
 	return candidate.hiddenLeft < best.hiddenLeft;
 }
 
+/** Greedy packing extent across per-row budgets, returning last index, row count, and last row width. */
+function greedyPackExtent(
+	start: number,
+	total: number,
+	widthAt: (index: number) => number,
+	budgetForRow: (rowIndex: number) => number,
+	maxRows: number,
+	gap = 1,
+): { end: number; rowsUsed: number; lastRowUsed: number } {
+	let rowCount = 1;
+	let used = 0;
+	let last = start - 1;
+	for (let index = start; index < total; index += 1) {
+		const chipWidth = widthAt(index);
+		const rowLimit = budgetForRow(rowCount - 1);
+		if (used > 0 && used + gap + chipWidth > rowLimit) {
+			rowCount += 1;
+			if (rowCount > maxRows) {
+				rowCount -= 1;
+				break;
+			}
+			const nextLimit = budgetForRow(rowCount - 1);
+			if (chipWidth > nextLimit) {
+				rowCount -= 1;
+				break;
+			}
+			used = chipWidth;
+		} else if (used === 0) {
+			if (chipWidth > rowLimit) break;
+			used = chipWidth;
+		} else {
+			used += gap + chipWidth;
+		}
+		last = index;
+	}
+	return { end: last, rowsUsed: last >= start ? rowCount : 0, lastRowUsed: used };
+}
+
 /**
  * Largest end index in `[start, total - 1]` that greedy row packing fits into
  * `maxRows` rows of `budget` columns, or `start - 1` when even `start` cannot fit.
@@ -305,25 +683,9 @@ function greedyMaxEnd(
 	widthAt: (index: number) => number,
 	budget: number,
 	maxRows: number,
+	gap = 1,
 ): number {
-	let rowCount = 1;
-	let used = 0;
-	let last = start - 1;
-	for (let index = start; index < total; index += 1) {
-		const chipWidth = widthAt(index);
-		if (used > 0 && used + 1 + chipWidth > budget) {
-			rowCount += 1;
-			if (rowCount > maxRows || chipWidth > budget) break;
-			used = chipWidth;
-		} else if (used === 0) {
-			if (chipWidth > budget) break;
-			used = chipWidth;
-		} else {
-			used += 1 + chipWidth;
-		}
-		last = index;
-	}
-	return last;
+	return greedyPackExtent(start, total, widthAt, () => budget, maxRows, gap).end;
 }
 
 /** Greedy row packing of already-rendered chips; a chip is never split. */
@@ -370,12 +732,12 @@ function packedHomeNeedsAbbreviation(label: string, width: number): boolean {
 export const TAB_HIDE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** Stale tabs are hidden once the workspace grows beyond this small-tab threshold. */
-const MIN_TABS_BEFORE_STALE_HIDE = 6;
+export const MIN_TABS_BEFORE_STALE_HIDE = 6;
 /** Fallback cap when every tab in a large workspace is stale so the bar is never empty. */
 const ALL_STALE_FALLBACK_TABS = 3;
 
 /** Whether a tab needs attention and must stay visible even after its session goes stale. */
-function keepsStaleTabVisible(tab: TabBarItem): boolean {
+export function keepsStaleTabVisible(tab: TabBarItem): boolean {
 	return isWorkingStatus(tab.status) || tab.waiting === true || tab.unread || tab.status === "error";
 }
 
@@ -423,11 +785,10 @@ export function nextRevealedHiddenTabId(
  * - Working, waiting, unread, and errored tabs are never hidden behind stale-hide.
  * - An all-stale workspace falls back to the most recently active tabs instead of an empty bar.
  */
-export function inlineTabIds(model: TabBarModel): ReadonlySet<string> {
+export function inlineTabIds(model: TabBarModel, now = Date.now()): ReadonlySet<string> {
 	const limit = model.visibleTabLimit;
 	if (limit === undefined) return new Set(model.tabs.map((tab) => tab.id));
 	if (limit <= 0 || model.tabs.length === 0) return new Set();
-	const now = Date.now();
 	const pinnedIds: string[] = [];
 	const activeTab = model.tabs.find((tab) => tab.id === model.activeId);
 	if (activeTab) pinnedIds.push(activeTab.id);
@@ -465,6 +826,18 @@ export function inlineTabIds(model: TabBarModel): ReadonlySet<string> {
 		selected.add(tab.id);
 	}
 	return selected;
+}
+
+/** Partition `model.tabs` into inline strip tabs and omitted tabs in original tab order. */
+export function partitionInlineTabs(model: TabBarModel, now = Date.now()): InlineTabPartition {
+	const inlineIds = inlineTabIds(model, now);
+	const inlineTabs: TabBarItem[] = [];
+	const omittedTabs: TabBarItem[] = [];
+	for (const tab of model.tabs) {
+		if (inlineIds.has(tab.id)) inlineTabs.push(tab);
+		else omittedTabs.push(tab);
+	}
+	return { inlineTabs, omittedTabs };
 }
 
 export class TabBar implements Component {
@@ -628,7 +1001,6 @@ export class TabBar implements Component {
 
 		const activeIndex = tabs.findIndex((item) => item.id === model.activeId);
 		const preferred = activeIndex >= 0 ? activeIndex : 0;
-
 		if (more && total > 0) {
 			const budget = Math.max(1, width - prefix);
 			const pinnedFit = this.findWindowWithMore(
@@ -665,7 +1037,7 @@ export class TabBar implements Component {
 			}
 		}
 
-		const candidate = total > 0 ? this.findWindow(total, preferred, width, maxRows, prefix, widthAt) : undefined;
+		const candidate = total > 0 ? findTabWindow(total, preferred, width, maxRows, prefix, widthAt) : undefined;
 		if (candidate) {
 			const rows = packRenderedChips(renderRange(candidate.start, candidate.end), candidate.budget, maxRows)!;
 			return {
@@ -811,82 +1183,6 @@ export class TabBar implements Component {
 			return theme.bg("selectedBg", theme.fg("text", theme.bold(marked)));
 		}
 		return theme.bg("toolPendingBg", theme.fg("accent", text));
-	}
-
-	/**
-	 * Optimal window of chips that contains `preferred` and fits the width,
-	 * preferring more visible chips, then a smaller left/right imbalance, then
-	 * fewer hidden on the left.
-	 *
-	 * Walks `start` downward from `preferred` until even the zero-hint budget
-	 * cannot pack `[start..preferred]`, and for each `start` checks only the
-	 * distinct right-hint widths reachable in `[preferred..maxEnd]` (typically 1).
-	 */
-	private findWindow(
-		total: number,
-		preferred: number,
-		width: number,
-		maxRows: number,
-		prefix: number,
-		widthAt: (index: number) => number,
-	): WindowRangeFit | undefined {
-		const maxRowBudget = Math.max(1, width - prefix);
-		const maxRightHint = overflowHintWidth("right", total - 1 - preferred);
-		let best: WindowRangeFit | undefined;
-
-		for (let start = preferred; start >= 0; start -= 1) {
-			const leftHint = overflowHintWidth("left", start);
-			// Home, its gutter, and the left hint occupy the first row, and the
-			// wrapped rows indent to that same column, so every row shares one
-			// budget. The right hint is reserved on every row so the last row fits.
-			const baseBudget = width - prefix - leftHint;
-
-			// If `[start..preferred]` overflows even with zero hints, no earlier `start`
-			// can fit either because row packing is monotonic in both chips and budget.
-			if (leftHint > 0 && greedyMaxEnd(start, total, widthAt, maxRowBudget, maxRows) < preferred) {
-				break;
-			}
-
-			const maxEnd = greedyMaxEnd(start, total, widthAt, Math.max(1, baseBudget), maxRows);
-			if (maxEnd < preferred) continue;
-
-			if (maxEnd === total - 1) {
-				const candidate: WindowRangeFit = {
-					start,
-					end: maxEnd,
-					budget: Math.max(1, baseBudget),
-					visible: maxEnd - start + 1,
-					hiddenLeft: start,
-					hiddenRight: 0,
-				};
-				if (prefersWindow(candidate, best)) best = candidate;
-				continue;
-			}
-
-			// Right-hint width is monotonically non-increasing in `end`; testing each
-			// distinct width from smallest (largest budget) to largest finds the widest
-			// feasible `end` for this `start` on the first hit.
-			const minRightHint = overflowHintWidth("right", total - 1 - maxEnd);
-			for (let rightHint = minRightHint; rightHint <= maxRightHint; rightHint += 1) {
-				const budget = Math.max(1, baseBudget - rightHint);
-				const end = greedyMaxEnd(start, total, widthAt, budget, maxRows);
-				if (end < preferred) break;
-				const hiddenRight = total - 1 - end;
-				if (overflowHintWidth("right", hiddenRight) <= rightHint) {
-					const candidate: WindowRangeFit = {
-						start,
-						end,
-						budget,
-						visible: end - start + 1,
-						hiddenLeft: start,
-						hiddenRight,
-					};
-					if (prefersWindow(candidate, best)) best = candidate;
-					break;
-				}
-			}
-		}
-		return best;
 	}
 
 	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {

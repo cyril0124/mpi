@@ -278,4 +278,33 @@ export class SelectList implements Component {
 		const item = this.filteredItems[this.selectedIndex];
 		return item || null;
 	}
+
+	/** Read-only snapshot of filtered items and active index for TSP native list projection. */
+	getTspListSnapshot(): {
+		readonly items: readonly SelectItem[];
+		readonly selectedIndex: number;
+	} {
+		return {
+			items: this.filteredItems,
+			selectedIndex: this.selectedIndex,
+		};
+	}
+
+	/** Move selection from a TSP `select` event and fire `onSelectionChange`. */
+	selectTspIndex(index: number): void {
+		if (this.filteredItems.length === 0) return;
+		const clamped = Math.max(0, Math.min(index, this.filteredItems.length - 1));
+		if (clamped !== this.selectedIndex) {
+			this.selectedIndex = clamped;
+			this.notifySelectionChange();
+		}
+	}
+
+	/** Activate an item from a TSP `activate` / click event. */
+	activateTspIndex(index: number): void {
+		if (this.filteredItems.length === 0) return;
+		this.selectTspIndex(index);
+		const item = this.filteredItems[this.selectedIndex];
+		if (item) this.onSelect?.(item);
+	}
 }

@@ -272,4 +272,53 @@ export class OAuthSelectorComponent extends Container implements Focusable {
 			if (query !== previousQuery) this.filterProviders(query);
 		}
 	}
+
+	/** Read-only snapshot for TSP native auth provider selector projection. */
+	getTspSnapshot(): {
+		readonly mode: "login" | "logout";
+		readonly query: string;
+		readonly queryCursor: number;
+		readonly providers: readonly AuthSelectorProvider[];
+		readonly totalCount: number;
+		readonly selectedIndex: number;
+		readonly showAuthTypeLabels: boolean;
+	} {
+		const inputSnap = this.searchInput.getTspInputSnapshot();
+		return {
+			mode: this.mode,
+			query: inputSnap.value,
+			queryCursor: inputSnap.cursor,
+			providers: this.filteredProviders,
+			totalCount: this.allProviders.length,
+			selectedIndex: this.selectedIndex,
+			showAuthTypeLabels: this.showAuthTypeLabels,
+		};
+	}
+
+	handleTspSelect(index: number): void {
+		if (this.filteredProviders.length === 0) return;
+		this.selectedIndex = Math.max(0, Math.min(index, this.filteredProviders.length - 1));
+		this.updateList();
+	}
+
+	handleTspActivate(index: number): void {
+		const provider = this.filteredProviders[index];
+		if (!provider) return;
+		this.selectedIndex = index;
+		this.onSelectCallback(provider.id, provider.authType);
+	}
+
+	handleTspQueryEdit(from: number, to: number, text: string, cursor?: number, expectedLen?: number): void {
+		this.searchInput.applyTspRangeEdit(from, to, text, cursor, expectedLen);
+		this.filterProviders(this.searchInput.getValue());
+	}
+
+	handleTspQueryUndo(): void {
+		this.searchInput.applyTspUndo();
+		this.filterProviders(this.searchInput.getValue());
+	}
+
+	handleTspCancel(): void {
+		this.onCancelCallback();
+	}
 }

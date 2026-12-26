@@ -414,6 +414,7 @@ describe("HomeController three-surface navigation and launch flow", () => {
 			activeTabIdForUi: activeTab.id,
 			ui: {
 				hasOverlay: () => false,
+				hasCapturingOverlay: () => false,
 				requestRender: vi.fn(),
 				terminal: { columns: 100, rows: 30 },
 			} as unknown as HomeControllerHost["ui"],

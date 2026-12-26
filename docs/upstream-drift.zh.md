@@ -79,6 +79,7 @@
 | Skill 发现 | 每个会话都会把项目根（`<workdir>/.pi/skills` 与从 workdir 到 git 根的 `.agents/skills` 目录）同用户根（`<agent dir>/skills`、`~/.agents/skills`）合并 | `MPI_PROJECT_SKILLS_ONLY` 在加载器的 `skillsOverride` 里丢弃过滤器接收时作用域为 `user` 的 skill（`<agent dir>/skills`），以及文件位于 workdir 之外的 skill，使系统提示词与 `/skill:<name>` 列表保持一致；未设置时不改动发现行为 | 共享机器、评测或每仓库一份检出时，需要能把个人 skill 挡在项目提示词之外；见 [Skill 隔离](skill-isolation.zh.md) |
 | Herdr 窗格状态 | 既没有宿主标记，也没有进程级扩展通道：想向终端复用器上报窗格状态的扩展既没东西可把守，也没东西可监听 | `main()` 把进程标记为 MixCode（`MIXCODE ??= "1"`），并把每个标签的 `EventBus` 登记起来，宿主因而能向全部实例广播 `mpi:waiting-for-input` `{count, active}`（所有已打开标签中的扩展对话框）与 `mpi:mark-done` `{reason}`（`/mark-done` 之后 5 秒） | `mpi-herdr-report` 两者都需要：看不见 `mpi` 活动的 Herdr 侧边栏会把每个窗格都显示为 `unknown`。上报器本身不由本 fork 分发；见 [Herdr 窗格上报](herdr.zh.md) |
 | 扩展缓存位置 | `jiti` 把转译后的扩展缓存到调用 `createJiti` 的那个模块旁的 `node_modules/.cache/jiti`，没有这样的 `node_modules` 时缓存到 `<os.tmpdir()>/jiti`；tmpdir 兜底目录已属于其他用户时探测失败，于是静默地不使用缓存，每次启动都重新转译全部扩展 | 扩展加载器与 batch 执行器都传 `cache: resolveJitiCacheDir()`，解析为 `<agent dir>/cache/jiti`，agent 目录存不下时返回 `false`（不落盘缓存）；从不使用共享 tmpdir，也不改 `TMPDIR`；超过 30 天未写入的条目最多每 24 小时清理一次 | `/tmp` 不是用户自己的空间，一个用户的缓存会静默地把另一个用户的缓存关掉；agent 目录已是本 fork 其他缓存的家，清理规则则避免持久缓存无限增长 |
+| Tern Surface Protocol（TSP）原生渲染 | 交互模式仅通过 `TuiMainScreen` 或 `TuiAltScreen` 绘制终端字符网格 | 在响应 TSP `hello` 握手且未设置 `TERN_TSP=0` 的终端里，通过外置 `TspTerminalAdapter` 与 `TuiTspRenderer` 启用 `inline`（`chat: true`）表面：`main` 投影原生语义消息与工具/Diff 节点，`dock` 顶行承载多标签 `tabs` 栏及原生 `editor`（`edit`/`undo`/`send`）与页脚 `status`，MixCode Home 以 `screen` over `inline` 覆盖渲染，WidgetPanel 默认 `dock` 内联并支持 `layer` 右侧抽屉，命令面板/Tab Jump/模型/会话/树/设置走原生 `picker`/`prefs`，其余浮层与扩展由 `rows` 自动兜底 | 通过在共享组件上保留薄 TSP 快照与事件适配接口，让 `mpi` 在 Tern 中原生渲染，并在普通终端零损耗回退 |
 
 每条运行时诊断只在所属标签页显示一次。查看其他标签页或 Home 时收到的扩展错误，在切回对应会话时显示。
 
@@ -204,6 +205,16 @@
 - `packages/coding-agent/test/suite/regressions/4167-thinking-toggle-pending-tool-render.test.ts`：测试宿主补上对话区渲染会调用的 response-model notice 回调
 - `packages/coding-agent/test/suite/regressions/5080-signal-shutdown-extension-cleanup.test.ts`：覆盖信号退出和交互式退出的清理顺序，并检查退出已保存的会话时会省略单会话恢复提示
 - `packages/ai/src/types.ts`、`packages/ai/src/api/simple-options.ts`、`packages/ai/src/api/*` 下的十个文本适配器与 `packages/ai/src/providers/faux.ts`：`onProviderError` 流选项、它在 `streamSimple` 中的转发，以及每个终止 catch 里的一行 `notifyProviderError` 调用
+- `packages/tui/src/tui.ts`、`packages/tui/src/index.ts`、`packages/tui/src/components/cancellable-loader.ts`、
+  `packages/tui/src/components/editor.ts`、`packages/tui/src/components/input.ts`、`packages/tui/src/components/select-list.ts`：
+  供 `TuiTspRenderer` 使用的受保护浮层栈与终端所有权钩子、TSP 导出、`CancellableLoader.cancel()`，以及 `Editor`、`Input`、`SelectList` 上的 TSP 快照、编辑与选择适配方法
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`、`packages/coding-agent/src/modes/interactive/tui-renderer.ts`、
+  `packages/coding-agent/test/interactive-mode-suspend.test.ts`：
+  TSP 渲染器升级、`InteractiveModeTspHost` 接线、原生选择器钩子、输入区图片粘贴接线、挂起/恢复 ack 排空及相关测试
+- `packages/coding-agent/src/modes/interactive/components/bash-execution.ts`、`bordered-loader.ts`、`extension-editor.ts`、`extension-input.ts`、`extension-selector.ts`、`login-dialog.ts`、`oauth-selector.ts`、`settings-selector.ts`、`settings-submenu.ts`、`trust-selector.ts`：
+  供原生 TSP 投影使用的只读 `getTspSnapshot()` 与 `handleTsp*()` 对话框适配方法
+- `packages/coding-agent/src/extensions/llama/ui.ts`、`packages/coding-agent/src/extensions/mcp/ui.ts`：
+  `LlamaView` 与 `McpManagerView` 的 `TspRenderable` 原生浮层投影与事件处理
 
 本 fork 还给 `keybindings.ts` 加了键位绑定 —— 命令面板响应的 `app.palette.*`、工作目录选择器响应的 `app.workdir.*`、排队消息编辑响应的 `app.queueEdit.*`，以及 Tab Jump 浮层响应的 `app.tab.jump` / `app.tabJump.toggleNonIdle`；`core/mixcode/multi-tab/tab-manager.ts` 与 `tab-state.ts` 是 fork 自有文件。
 

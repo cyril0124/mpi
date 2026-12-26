@@ -26,6 +26,8 @@ export class ExtensionSelectorComponent extends Container {
 	private onCancelCallback: () => void;
 	private titleText: Text;
 	private baseTitle: string;
+	private description: string | undefined;
+	private remainingSeconds: number | undefined;
 	private countdown: CountdownTimer | undefined;
 	private onToggleToolsExpanded: (() => void) | undefined;
 	private keyShortcuts: Record<string, string> | undefined;
@@ -45,6 +47,7 @@ export class ExtensionSelectorComponent extends Container {
 		this.onToggleToolsExpanded = opts?.onToggleToolsExpanded;
 		this.keyShortcuts = opts?.keyShortcuts;
 		this.baseTitle = title;
+		this.description = opts?.description;
 
 		this.addChild(new DynamicBorder());
 		this.addChild(new Spacer(1));
@@ -58,10 +61,14 @@ export class ExtensionSelectorComponent extends Container {
 		this.addChild(new Spacer(1));
 
 		if (opts?.timeout && opts.timeout > 0 && opts.tui) {
+			this.remainingSeconds = Math.ceil(opts.timeout / 1000);
 			this.countdown = new CountdownTimer(
 				opts.timeout,
 				opts.tui,
-				(s) => this.titleText.setText(theme.fg("accent", theme.bold(`${this.baseTitle} (${s}s)`))),
+				(s) => {
+					this.remainingSeconds = s;
+					this.titleText.setText(theme.fg("accent", theme.bold(`${this.baseTitle} (${s}s)`)));
+				},
 				() => this.onCancelCallback(),
 			);
 		}
@@ -139,6 +146,45 @@ export class ExtensionSelectorComponent extends Container {
 			const shortcut = this.keyShortcuts?.[keyData.toLowerCase()];
 			if (shortcut !== undefined) this.onSelectCallback(shortcut);
 		}
+	}
+
+	/** Read-only TSP snapshot of selector title, options, selection, shortcuts, and countdown. */
+	getTspSnapshot(): {
+		readonly title: string;
+		readonly description?: string;
+		readonly options: readonly string[];
+		readonly selectedIndex: number;
+		readonly keyShortcuts?: Readonly<Record<string, string>>;
+		readonly remainingSeconds?: number;
+	} {
+		return {
+			title: this.baseTitle,
+			description: this.description,
+			options: this.options,
+			selectedIndex: this.selectedIndex,
+			keyShortcuts: this.keyShortcuts,
+			remainingSeconds: this.remainingSeconds,
+		};
+	}
+
+	/** Move selection from a TSP list select event. */
+	handleTspSelect(index: number): void {
+		if (!Number.isInteger(index) || index < 0 || index >= this.options.length) return;
+		this.selectedIndex = index;
+		this.updateList();
+	}
+
+	/** Activate an option from a TSP list activate or confirm button event. */
+	handleTspActivate(index: number): void {
+		if (!Number.isInteger(index) || index < 0 || index >= this.options.length) return;
+		this.selectedIndex = index;
+		const selected = this.options[index];
+		if (selected !== undefined) this.onSelectCallback(selected);
+	}
+
+	/** Cancel selector from a TSP close/cancel button or outside click. */
+	handleTspCancel(): void {
+		this.onCancelCallback();
 	}
 
 	dispose(): void {
