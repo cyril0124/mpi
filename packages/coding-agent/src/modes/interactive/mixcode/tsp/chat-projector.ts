@@ -14,7 +14,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AssistantMessage, ImageContent, TextContent, ThinkingContent, ToolCall } from "@earendil-works/pi-ai";
 import type { Component, TspNode, TspRenderContext } from "@earendil-works/pi-tui";
-import { isTspRenderable } from "@earendil-works/pi-tui";
+import { isTspRenderable, Marked } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import { bashTruncationNote, createCustomMessage } from "../../../../core/messages.ts";
 import type { SessionEntry } from "../../../../core/session-manager.ts";
@@ -23,6 +23,7 @@ import { stripAnsi } from "../../../../utils/ansi.ts";
 import { AssistantMessageComponent } from "../../components/assistant-message.ts";
 import { BashExecutionComponent } from "../../components/bash-execution.ts";
 import { BranchSummaryMessageComponent } from "../../components/branch-summary-message.ts";
+import { CompactedHistoryNoticeComponent } from "../../components/compacted-history-notice.ts";
 import { CompactionSummaryMessageComponent } from "../../components/compaction-summary-message.ts";
 import { CustomEntryComponent } from "../../components/custom-entry.ts";
 import { CustomMessageComponent } from "../../components/custom-message.ts";
@@ -232,6 +233,7 @@ interface SettledProjectionCache {
 	readonly tabId: string;
 	readonly version: string | undefined;
 	readonly cwd: string;
+	readonly showLinkUrls: boolean;
 	readonly toolOutputExpanded: boolean;
 	readonly hideThinkingBlock: boolean;
 	readonly highlightedPromptId: string | undefined;
@@ -319,6 +321,7 @@ interface AssistantProjection {
 interface CachedEntryProjection {
 	readonly tabId: string;
 	readonly cwd: string;
+	readonly showLinkUrls: boolean;
 	readonly dark: boolean;
 	readonly toolOutputExpanded: boolean;
 	readonly hideThinkingBlock: boolean;
@@ -1845,6 +1848,42 @@ export function estimateMarkdownRows(text: string, metrics: TspScrollMetrics = D
 	return Math.max(1, Math.round(rows));
 }
 
+const linkParser = new Marked();
+
+// Tern renders Markdown without pi-tui's MarkdownTheme. Keep the original links and add
+// the destinations only in the projection, leaving the stored conversation unchanged.
+function appendLinkTargets(source: string): string {
+	if (!source.includes("]")) return source;
+	let result = "";
+	let cursor = 0;
+	let copied = 0;
+	linkParser.walkTokens(linkParser.lexer(source), (token) => {
+		// A later link can have exactly the same spelling as code or an image before it.
+		if (
+			token.type !== "link" &&
+			token.type !== "code" &&
+			token.type !== "codespan" &&
+			token.type !== "html" &&
+			token.type !== "image" &&
+			token.type !== "escape"
+		)
+			return;
+		const start = source.indexOf(token.raw, cursor);
+		if (start < 0) return;
+		cursor = start + token.raw.length;
+		if (token.type !== "link" || token.text === token.href || `mailto:${token.text}` === token.href) return;
+		const href: string = token.href;
+		let fence = "`";
+		for (const run of href.match(/`+/g) ?? []) {
+			if (run.length >= fence.length) fence = "`".repeat(run.length + 1);
+		}
+		const label = href.startsWith("`") || href.endsWith("`") ? ` ${href} ` : href;
+		result += `${source.slice(copied, cursor)} (${fence}${label}${fence})`;
+		copied = cursor;
+	});
+	return result + source.slice(copied);
+}
+
 /**
  * Split long settled markdown blocks into stable chunked `md` siblings at paragraph
  * boundaries (never inside fenced code blocks) so Vim `j`/`k`/`Ctrl+U`/`Ctrl+D`
@@ -2680,6 +2719,8 @@ export class TspChatProjector {
 
 		const prefix = `t.${tabId}`;
 		const cwd = session.sessionManager.getCwd();
+		const showLinkUrls = session.settingsManager?.getShowLinkUrls?.() ?? false;
+		const formatMarkdown = showLinkUrls ? appendLinkTargets : (source: string) => source;
 		const scrollMetrics = resolveScrollMetrics(context, { cwd, blobDimensions: this.blobDimensions });
 		const dark = context.capabilities.dark;
 		const noticeCols = Math.max(40, Math.min(context.cols - 4, 100));
@@ -2713,6 +2754,7 @@ export class TspChatProjector {
 			cachedProj.tabId === tabId &&
 			cachedProj.version === version &&
 			cachedProj.cwd === cwd &&
+			cachedProj.showLinkUrls === showLinkUrls &&
 			cachedProj.toolOutputExpanded === toolOutputExpanded &&
 			cachedProj.hideThinkingBlock === hideThinkingBlock &&
 			cachedProj.highlightedPromptId === highlightedPromptId &&
@@ -2754,6 +2796,7 @@ export class TspChatProjector {
 					resolveCustomToolComponent,
 					toolOutputExpanded,
 					hideThinkingBlock,
+					formatMarkdown,
 					context,
 					scrollMetrics,
 					createToolIdAllocator(cachedProj.toolCallCounts),
@@ -2827,6 +2870,7 @@ export class TspChatProjector {
 		const trailingNotices: TspNode[] = [];
 		const liveBashSnapshots: Array<{ readonly id: string; readonly data: BashProjectionData }> = [];
 		const seenBashComps = new Set<BashExecutionComponent>();
+		let showCompactedHistoryNotice = false;
 		let seenAnyTranscriptComp = false;
 		let currentAnchorEntryId: string | undefined;
 
@@ -2851,6 +2895,10 @@ export class TspChatProjector {
 			for (let i = 0; i < chatContainerChildren.length; i++) {
 				const comp = chatContainerChildren[i]!;
 				if (isDecorativeComponent(comp)) continue;
+				if (comp instanceof CompactedHistoryNoticeComponent) {
+					showCompactedHistoryNotice = true;
+					continue;
+				}
 				if (comp instanceof BashExecutionComponent) {
 					seenAnyTranscriptComp = true;
 					seenBashComps.add(comp);
@@ -2975,6 +3023,24 @@ export class TspChatProjector {
 			}
 		};
 
+		// Only the mounted component distinguishes a live compaction from a replay of the same entries.
+		if (showCompactedHistoryNotice) {
+			const compaction = visibleEntries.findLast((entry) => entry.type === "compaction");
+			if (compaction && compaction !== visibleEntries[0]) {
+				const id = `${prefix}.notice.compacted-history`;
+				const tokens = compaction.tokensBefore.toLocaleString();
+				const text = `Messages before this point (${tokens} tokens) were compacted into the summary below. /tree shows the full history.`;
+				const notice: TspNode = {
+					id,
+					k: "card",
+					p: { head: "[earlier messages compacted]", icon: "wand", chatPart: "notice" },
+					c: [{ id: `${id}.t`, k: "text", p: { text } }],
+				};
+				nodes.push(notice);
+				scrollTargets.push({ id, approxLines: estimateNodeRows(notice, scrollMetrics) });
+			}
+		}
+
 		let anyEntryPendingTool = false;
 		const toolIdAllocator = createToolIdAllocator();
 
@@ -2996,6 +3062,7 @@ export class TspChatProjector {
 					cached &&
 					cached.tabId === tabId &&
 					cached.cwd === cwd &&
+					cached.showLinkUrls === showLinkUrls &&
 					cached.dark === dark &&
 					cached.toolOutputExpanded === toolOutputExpanded &&
 					cached.hideThinkingBlock === hideThinkingBlock &&
@@ -3024,7 +3091,7 @@ export class TspChatProjector {
 						return;
 					}
 					const tokensBefore = entry.tokensBefore ?? 0;
-					const summary = entry.summary ?? "";
+					const summary = formatMarkdown(entry.summary ?? "");
 					const collapsed = this.isCollapsed(baseId, true);
 					const node: TspNode = {
 						id: baseId,
@@ -3048,6 +3115,7 @@ export class TspChatProjector {
 					this.entryCache.set(entry, {
 						tabId,
 						cwd,
+						showLinkUrls,
 						dark,
 						toolOutputExpanded,
 						hideThinkingBlock,
@@ -3073,6 +3141,7 @@ export class TspChatProjector {
 						return;
 					}
 					const collapsed = this.isCollapsed(baseId, true);
+					const summary = formatMarkdown(entry.summary);
 					const node: TspNode = {
 						id: baseId,
 						k: "card",
@@ -3083,18 +3152,19 @@ export class TspChatProjector {
 							collapsed,
 							chatPart: "note",
 						},
-						c: [{ id: `${baseId}.md`, k: "md", p: { text: entry.summary } }],
+						c: [{ id: `${baseId}.md`, k: "md", p: { text: summary } }],
 					};
 					const entryTargets: readonly ChatScrollTarget[] = [
 						{
 							id: baseId,
-							approxLines: collapsed ? 3 : Math.max(4, estimateMarkdownRows(entry.summary, scrollMetrics) + 3),
+							approxLines: collapsed ? 3 : Math.max(4, estimateMarkdownRows(summary, scrollMetrics) + 3),
 							...(collapsed ? {} : { pinParentId: baseId, pinPlacement: "start" as const }),
 						},
 					];
 					this.entryCache.set(entry, {
 						tabId,
 						cwd,
+						showLinkUrls,
 						dark,
 						toolOutputExpanded,
 						hideThinkingBlock,
@@ -3166,6 +3236,7 @@ export class TspChatProjector {
 					this.entryCache.set(entry, {
 						tabId,
 						cwd,
+						showLinkUrls,
 						dark,
 						toolOutputExpanded,
 						hideThinkingBlock,
@@ -3243,6 +3314,7 @@ export class TspChatProjector {
 							this.entryCache.set(entry, {
 								tabId,
 								cwd,
+								showLinkUrls,
 								dark,
 								toolOutputExpanded,
 								hideThinkingBlock,
@@ -3276,7 +3348,7 @@ export class TspChatProjector {
 					const images = extractImages(entry.content);
 					const customChildren: TspNode[] = [];
 					if (text.length > 0 || images.length === 0) {
-						customChildren.push({ id: `${baseId}.md`, k: "md", p: { text } });
+						customChildren.push({ id: `${baseId}.md`, k: "md", p: { text: formatMarkdown(text) } });
 					}
 					if (images.length > 0) {
 						customChildren.push({
@@ -3311,6 +3383,7 @@ export class TspChatProjector {
 					this.entryCache.set(entry, {
 						tabId,
 						cwd,
+						showLinkUrls,
 						dark,
 						toolOutputExpanded,
 						hideThinkingBlock,
@@ -3341,7 +3414,9 @@ export class TspChatProjector {
 					}
 					const text = extractUserText(msg.content);
 					const images = extractImages(msg.content);
-					const userChildren: TspNode[] = [{ id: `${baseId}.md`, k: "md", p: { text, ...(cwd ? { cwd } : {}) } }];
+					const userChildren: TspNode[] = [
+						{ id: `${baseId}.md`, k: "md", p: { text: formatMarkdown(text), ...(cwd ? { cwd } : {}) } },
+					];
 					if (images.length > 0) {
 						userChildren.push({
 							id: `${baseId}.imgs`,
@@ -3380,6 +3455,7 @@ export class TspChatProjector {
 					this.entryCache.set(entry, {
 						tabId,
 						cwd,
+						showLinkUrls,
 						dark,
 						toolOutputExpanded,
 						hideThinkingBlock,
@@ -3446,6 +3522,7 @@ export class TspChatProjector {
 					this.entryCache.set(entry, {
 						tabId,
 						cwd,
+						showLinkUrls,
 						dark,
 						toolOutputExpanded,
 						hideThinkingBlock,
@@ -3520,6 +3597,7 @@ export class TspChatProjector {
 							resolveCustomToolComponent,
 							toolOutputExpanded,
 							hideThinkingBlock,
+							formatMarkdown,
 							context,
 							scrollMetrics,
 							toolIdAllocator,
@@ -3529,6 +3607,7 @@ export class TspChatProjector {
 						this.entryCache.set(entry, {
 							tabId,
 							cwd,
+							showLinkUrls,
 							dark,
 							toolOutputExpanded,
 							hideThinkingBlock,
@@ -3621,6 +3700,7 @@ export class TspChatProjector {
 				resolveCustomToolComponent,
 				toolOutputExpanded,
 				hideThinkingBlock,
+				formatMarkdown,
 				context,
 				scrollMetrics,
 				toolIdAllocator,
@@ -3755,6 +3835,7 @@ export class TspChatProjector {
 				tabId,
 				version,
 				cwd,
+				showLinkUrls,
 				toolOutputExpanded,
 				hideThinkingBlock,
 				highlightedPromptId,
@@ -3907,6 +3988,7 @@ export class TspChatProjector {
 		resolveCustomToolComponent: ((callId: string) => Component | undefined) | undefined,
 		toolOutputExpanded: boolean,
 		hideThinkingBlock: boolean,
+		formatMarkdown: (source: string) => string,
 		context: TspRenderContext,
 		scrollMetrics: TspScrollMetrics,
 		toolIdAllocator: ToolIdAllocator,
@@ -4022,10 +4104,10 @@ export class TspChatProjector {
 						...(isStreaming ? { live: true } : {}),
 						...(thoughtTook !== undefined ? { took: thoughtTook } : {}),
 					},
-					c: [{ id: `${thinkId}.md`, k: "md", p: { text: thinking } }],
+					c: [{ id: `${thinkId}.md`, k: "md", p: { text: formatMarkdown(thinking) } }],
 				});
 			} else if (block.type === "text") {
-				const text = (block as TextContent).text ?? "";
+				const text = formatMarkdown((block as TextContent).text ?? "");
 				if (text.length === 0) continue;
 				flushReads();
 				const blockIdx = textIdx++;

@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it, type TestContext } from "node:test";
+import { CombinedAutocompleteProvider } from "../src/autocomplete.ts";
 import { Editor, type EditorTheme } from "../src/components/editor.ts";
 import {
 	encodeTspBlob,
@@ -619,7 +620,7 @@ describe("TuiTspRenderer incremental diff, flow control, and lifecycle", () => {
 		assert.ok(ops.some((op) => op[0] === "add" && op[1] === "main"));
 	});
 
-	it("Editor TSP bridge enforces expectedLen, explicit cursor, surrogate safety, and paste preservation", () => {
+	function createTspEditor() {
 		const theme: EditorTheme = {
 			borderColor: (s) => s,
 			selectList: {
@@ -647,12 +648,42 @@ describe("TuiTspRenderer incremental diff, flow control, and lifecycle", () => {
 				this.submitTspText(text);
 			}
 			injectPaste(content: string): void {
-				// Simulate a large bracketed paste (>10 lines) so Editor creates a paste marker.
 				this.handleInput(`\x1b[200~${content}\x1b[201~`);
 			}
 		}
 
-		const editor = new TestTspEditor(renderer, theme);
+		return new TestTspEditor(renderer, theme);
+	}
+
+	it("continues a TSP file search after accepting a directory without the trigger", async (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const editor = createTspEditor();
+		const provider = new CombinedAutocompleteProvider([], process.cwd());
+		const requests: string[] = [];
+		editor.setAutocompleteProvider({
+			getSuggestions: async (lines, line, col) => {
+				const prefix = lines[line]!.slice(0, col);
+				requests.push(prefix);
+				const value = prefix === "@sr" ? "@src/" : "@src/main.ts";
+				return { prefix, items: [{ value, label: value, trigger: "@" }] };
+			},
+			applyCompletion: (...args) => provider.applyCompletion(...args),
+		});
+		assert.ok(editor.edit(0, 0, "@sr"));
+		t.mock.timers.tick(20);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		assert.ok(editor.pickAc(0));
+		assert.equal(editor.getText(), "src/");
+		assert.ok(editor.edit(4, 4, "m"));
+		t.mock.timers.tick(20);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		assert.deepEqual(requests, ["@sr", "@src/m"]);
+		assert.ok(editor.pickAc(0));
+		assert.equal(editor.getText(), "src/main.ts ");
+	});
+
+	it("Editor TSP bridge enforces expectedLen, explicit cursor, surrogate safety, and paste preservation", () => {
+		const editor = createTspEditor();
 		editor.setText("a🙂b");
 
 		// Stale expectedLen must be rejected without modifying text.

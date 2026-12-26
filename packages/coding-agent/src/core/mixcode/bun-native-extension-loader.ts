@@ -111,7 +111,7 @@ export async function warmBunNativeExtensionModules(
 	const freshPaths: string[] = [];
 	const seen = new Set<string>();
 	for (const extPath of paths) {
-		const canonicalPath = canonicalizePath(resolvePath(extPath, resolvedCwd, { normalizeUnicodeSpaces: true }));
+		const canonicalPath = canonicalizePath(resolvePath(extPath, resolvedCwd));
 		if (seen.has(canonicalPath) || nativeImportedPaths.has(canonicalPath) || warmedFactories.has(canonicalPath)) {
 			continue;
 		}

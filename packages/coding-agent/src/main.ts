@@ -39,7 +39,7 @@ import { createProjectTrustContext } from "./cli/project-trust.ts";
 import { selectSession } from "./cli/session-picker.ts";
 import { shouldRunFirstTimeSetup, showFirstTimeSetup, showStartupSelector } from "./cli/startup-ui.ts";
 import { APP_NAME, ENV_SESSION_DIR, expandTildePath, getAgentDir, getPackageDir, VERSION } from "./config.ts";
-import { type CreateAgentSessionRuntimeFactory, createAgentSessionRuntime } from "./core/agent-session-runtime.ts";
+import { createAgentSessionRuntime } from "./core/agent-session-runtime.ts";
 import {
 	type AgentSessionRuntimeDiagnostic,
 	createAgentSessionFromServices,
@@ -56,8 +56,8 @@ import { installConsoleTuiBridge } from "./core/mixcode/console/console-tui-brid
 import { registerExtensionEventBus } from "./core/mixcode/extension-event-bus.ts";
 import { resolveStartupRestoreSession } from "./core/mixcode/multi-tab/startup-restore-plan.ts";
 import { projectSkillsOnlyOverride } from "./core/mixcode/project-skills-only.ts";
-import { configureProviderErrorDiagnostics } from "./core/mixcode/provider-error-diagnostics.ts";
 import { CachedResourceLoader, ResourceDiscoveryCache } from "./core/mixcode/resource-discovery-cache.ts";
+import { type SharedModelRuntimeFactory, withSharedModelRuntime } from "./core/mixcode/shared-model-runtime.ts";
 import { resolveCliModel, resolveModelScopeWithDiagnostics, type ScopedModel } from "./core/model-resolver.ts";
 import { ModelRuntime } from "./core/model-runtime.ts";
 import { restoreStdout, takeOverStdout } from "./core/output-guard.ts";
@@ -626,16 +626,18 @@ export interface MainOptions {
 
 export async function main(cliArgs: string[], options?: MainOptions) {
 	resetTimings();
-	// Taken in every mode before anything starts a child process. Only this process should report its resume command.
-	const programResumeToken = takeProgramResumeToken();
-	// Apply the profile before reading it or recognizing subcommands. Modules have already loaded, so they must
-	// not cache getAgentDir() at module load.
+	// First, before anything reads the agent dir, and before subcommands are recognized so the flag works with them.
+	// Modules have already loaded at this point: a value they cached from getAgentDir() at load ignores the flag.
 	const agentDirArg = applyAgentDirArg(cliArgs);
 	if (agentDirArg.kind === "error") {
 		console.error(chalk.red(`Error: ${agentDirArg.message}`));
 		process.exit(1);
 	}
 	const args = agentDirArg.args;
+	// Taken in every mode, before anything starts a child process: pi reports its own resume command, and
+	// shells, editors and extension processes it starts must not replace it or register commands that later
+	// run with the user's rights (OSC 7577).
+	const programResumeToken = takeProgramResumeToken();
 	if (await handleMixcodeCliSubcommand(args)) {
 		return;
 	}
@@ -651,6 +653,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	const offlineMode = optionArgs.includes("--offline") || isTruthyEnvFlag(process.env.PI_OFFLINE);
 	if (offlineMode) {
 		process.env.PI_OFFLINE = "1";
+		process.env.PI_SKIP_VERSION_CHECK = "1";
 	}
 
 	if (await runAuthCommand(args)) {
@@ -836,30 +839,6 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	const trustPromptMode: AppMode = parsed.help || parsed.listModels !== undefined ? "print" : appMode;
 	const projectTrustByCwd = new Map<string, boolean>();
 
-	// `ModelRuntime.create` reads and merges the model catalogue and the credentials
-	// (measured ~235 ms of main-thread work per call, on a network home). Every tab of
-	// the same working directory wants the same catalogue, so it is built once and
-	// shared, the way the startup session and its restored tabs can share one.
-	const modelRuntimes = new Map<string, Promise<ModelRuntime>>();
-	const sharedModelRuntime = (targetCwd: string, targetAgentDir: string): Promise<ModelRuntime> => {
-		const key = `${targetCwd}\0${targetAgentDir}`;
-		let runtime = modelRuntimes.get(key);
-		if (!runtime) {
-			runtime = ModelRuntime.create({
-				authPath: expandTildePath(`${targetAgentDir}/auth.json`),
-				modelsPath: expandTildePath(`${targetAgentDir}/models.json`),
-				signal: AbortSignal.timeout(15_000),
-			});
-			// Instrument the shared runtime before any tab can issue a request through it. A rejected
-			// creation is reported by the catch below, so the rejection branch here stays empty.
-			void runtime.then(configureProviderErrorDiagnostics, () => {});
-			// Evict a failure so a retry does not get the rejected promise.
-			runtime.catch(() => modelRuntimes.delete(key));
-			modelRuntimes.set(key, runtime);
-		}
-		return runtime;
-	};
-
 	const resourceDiscoveryCache = new ResourceDiscoveryCache();
 	const resolvedExtensionPaths = resolveCliPaths(cwd, parsed.extensions);
 	const resolvedSkillPaths = resolveCliPaths(cwd, parsed.skills);
@@ -875,9 +854,10 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			console.error(chalk.dim(event.message));
 		}
 	};
-	const createRuntime: CreateAgentSessionRuntimeFactory = async ({
+	const createRuntimeWithModel: SharedModelRuntimeFactory = async ({
 		cwd,
 		agentDir,
+		modelRuntime,
 		sessionManager,
 		sessionStartEvent,
 		projectTrustContext,
@@ -899,7 +879,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			cwd,
 			agentDir,
 			settingsManager: runtimeSettingsManager,
-			modelRuntime: await sharedModelRuntime(cwd, agentDir),
+			modelRuntime,
 			skipModelRuntimeRefresh: true,
 			createResourceLoader: (loaderOptions) =>
 				new CachedResourceLoader({ ...loaderOptions, discoveryCache: resourceDiscoveryCache }),
@@ -949,7 +929,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			},
 		});
 		registerExtensionEventBus(services, eventBus);
-		const { settingsManager, modelRuntime, resourceLoader } = services;
+		const { settingsManager, resourceLoader } = services;
 		const diagnostics: AgentSessionRuntimeDiagnostic[] = [
 			...projectTrustDiagnostics,
 			...services.diagnostics,
@@ -998,6 +978,27 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			}
 		}
 
+		if (isInitialRuntime) {
+			setCapabilityOverrides(settingsManager.getTerminalCapabilityOverrides());
+			applyHttpProxySettings(settingsManager.getGlobalSettings().httpProxy);
+			configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());
+		}
+
+		// These commands need extension flags or the catalog, not a session or its account default.
+		if (parsed.help || parsed.listModels !== undefined) {
+			writeDiagnosticsToStderr(deduplicateDiagnostics([...startupSettingsDiagnostics, ...diagnostics]));
+			if (parsed.help) {
+				const flags = resourceLoader
+					.getExtensions()
+					.extensions.flatMap((extension) => Array.from(extension.flags.values()));
+				printHelp(flags);
+			} else {
+				const pattern = typeof parsed.listModels === "string" ? parsed.listModels : undefined;
+				await listModels(modelRuntime, pattern, AbortSignal.timeout(15_000));
+			}
+			process.exit(0);
+		}
+
 		const created = await createAgentSessionFromServices({
 			services,
 			sessionManager,
@@ -1027,6 +1028,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			diagnostics,
 		};
 	};
+	const createRuntime = withSharedModelRuntime(createRuntimeWithModel);
 	time("createRuntime");
 	const runtime = await createAgentSessionRuntime(createRuntime, {
 		cwd: sessionManager.getCwd(),
@@ -1035,10 +1037,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	});
 	time("createAgentSessionRuntime");
 	const { services, session, modelFallbackMessage } = runtime;
-	const { settingsManager, modelRuntime, resourceLoader } = services;
-	setCapabilityOverrides(settingsManager.getTerminalCapabilityOverrides());
-	applyHttpProxySettings(settingsManager.getGlobalSettings().httpProxy);
-	configureHttpDispatcher(settingsManager.getHttpIdleTimeoutMs());
+	const { settingsManager, modelRuntime } = services;
 
 	// Taking them marks them reported, so the modes do not report them again after a session replacement.
 	const startupDiagnostics = deduplicateDiagnostics([
@@ -1046,22 +1045,6 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		...runtime.takeUnreportedDiagnostics(),
 	]);
 	const hasRuntimeErrors = runtime.diagnostics.some((diagnostic) => diagnostic.type === "error");
-
-	if (parsed.help) {
-		writeDiagnosticsToStderr(startupDiagnostics);
-		const extensionFlags = resourceLoader
-			.getExtensions()
-			.extensions.flatMap((extension) => Array.from(extension.flags.values()));
-		printHelp(extensionFlags);
-		process.exit(0);
-	}
-
-	if (parsed.listModels !== undefined) {
-		writeDiagnosticsToStderr(startupDiagnostics);
-		const searchPattern = typeof parsed.listModels === "string" ? parsed.listModels : undefined;
-		await listModels(modelRuntime, searchPattern, AbortSignal.timeout(15_000));
-		process.exit(0);
-	}
 
 	if (parsed.batchScript && parsed.batchDryRun) {
 		writeDiagnosticsToStderr(startupDiagnostics);
@@ -1120,7 +1103,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	time("createAgentSession");
 
 	if (appMode !== "interactive" && !session.model) {
-		console.error(chalk.red(formatNoModelsAvailableMessage()));
+		console.error(chalk.red(modelFallbackMessage ?? formatNoModelsAvailableMessage()));
 		process.exit(1);
 	}
 

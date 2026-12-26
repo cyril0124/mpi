@@ -1122,6 +1122,8 @@ export class ExtensionUiController {
 		if (interaction.kind === "custom") interaction.savedDraft ??= this.host.editor.getText();
 		this.host.disposeActiveSelector();
 		this.host.editorContainer.clear();
+		// Parked dialogs miss theme invalidations while another tab owns the editor slot.
+		interaction.component.invalidate();
 		this.host.editorContainer.addChild(interaction.component);
 		this.host.ui.setFocus(interaction.component);
 		interaction.mounted = true;
@@ -1133,6 +1135,7 @@ export class ExtensionUiController {
 		if (!interaction.mounted) return;
 		interaction.mounted = false;
 		this.host.editorContainer.clear();
+		this.host.editor.invalidate();
 		this.host.editorContainer.addChild(this.host.editor);
 		this.host.ui.setFocus(this.host.editor);
 		this.host.ui.requestRender();

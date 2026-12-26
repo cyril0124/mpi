@@ -12,7 +12,8 @@ export function childAtRow(
 	if (!layout) return undefined;
 	let start = 0;
 	for (let index = 0; index < layout.children.length; index++) {
-		const end = start + layout.parts[index]!.length;
+		const entry = layout.entries[index]!;
+		const end = start + (entry.kind === "lines" ? entry.lines.length : entry.childLines.height);
 		if (row >= start && row < end) return { component: layout.children[index]!, offset: row - start };
 		start = end;
 	}

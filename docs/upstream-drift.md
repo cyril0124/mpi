@@ -33,7 +33,7 @@ commit that causes it.
 | `app.tab.jump` default key | no such action; `ctrl+t` toggles thinking-block visibility | `ctrl+t` opens the Tab Jump switcher, and `app.thinking.toggle` keeps its `ctrl+t` default but loses the chord to the composer's registration order | jumping to one of several agents should not mean cycling past the others; see [Agent Tabs](tabs.md#tab-jump) |
 | `Escape` while a turn runs | the first press aborts the run | the first press arms a 1 s confirm window and shows `<interrupt key> again: stop`; the second press interrupts, and a turn that produced no visible output is retracted (the branch leaf rewinds to before that run's own user message and its text goes back into the composer) instead of only aborted | one accidental `Escape` should not throw away a prompt whose answer has not started, and the retracted text is worth editing rather than retyping; see [Keybindings](keybindings.md#escape) |
 | Quit | `ctrl+d` exits, no confirmation | `ctrl+q` (`ctrl+shift+q` on Windows and WSL) asks first; `ctrl+d` unchanged | [Command Palette and Quit Confirmation](command-palette.md) |
-| Transcript resize anchor | keeps the numeric scroll row when width changes, so wrapped messages can move the reader to another conversation block | the windowed fullscreen transcript reanchors the first visible message block and its within-block progress after reflow | a reader who is already scrolled up should keep reading the same conversation while the terminal is resized |
+| Transcript resize anchor | anchors the visible text in a fully rendered container when the width changes | the windowed fullscreen transcript reanchors the first visible message block and its within-block progress after reflow | a reader who is already scrolled up should keep reading the same conversation while the terminal is resized |
 | Fullscreen transcript rendering | renders the full transcript on initial layout and caches component output for scroll-only frames | renders only the visible window (20 rows of overscan) and estimates unmeasured blocks at 4 rows; a row number is resolved against the first visible block rather than counted, and a frame that is not a scroll keeps that block on its row after its own measurements, so a repaint or a viewport-height change cannot slide the reader; an `HStack` measures no intrinsic height for a stretched child that already has one, so the side panel column cannot render the transcript whole | frame cost otherwise grows with the whole conversation, a width change would otherwise re-lay-out every message, and measuring an estimated block above the viewport renumbers every row below it |
 | Transcript scrolling keys | `tui.altScreen.*` only | plus a modal surface (`/vim`, `j`/`k`/`gg`/`G`, prompt jumps with a `User Messages` preview panel) in fullscreen mode, whose Vim mode reaches the transcript ends with `app.vim.top`/`app.vim.bottom`; plain `home`/`end` stay with the composer, and upstream's `ctrl+home`/`ctrl+end` scroll the transcript; while vim mode owns input, `pageUp`/`pageDown` scroll `app.vim.pageUp`/`pageDown` instead of the viewport's full page | mouse-free reading of long conversations |
 | Transcript follow on send | new output follows the end only while the viewport is already at the end, and a submit leaves a scrolled-up viewport where it is | a user message scrolls the fullscreen transcript to the end and resumes follow-end | the message just sent and the answer below it must be visible without scrolling; the send is the user's own action, where streamed output still may not take the viewport from a reader |
@@ -143,7 +143,9 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
   `notifySessionBashStart` / `notifySessionBashEnd` calls in `handleBashCommand()` for
   extension-intercepted `!` / `!!` runs also live here.
 - `packages/coding-agent/src/core/agent-session-runtime.ts`: the runtime factory accepts the
-  project trust context that a tab resumed into another workdir supplies
+  project trust context that a tab resumed into another workdir supplies. Tabs in the same workdir
+  and agent directory share a model runtime. Changing workdir or closing a tab releases its share;
+  the last user retires the runtime and removes it from the cache.
 - `packages/coding-agent/src/config.ts`: `ENV_AGENT_DIR` / `ENV_SESSION_DIR` are pinned to the `PI_*` names instead of following `piConfig.name`
 - `packages/coding-agent/src/utils/photon.ts`: find extracted Photon WASM through `getPackageDir()`
 - `packages/tui/src/native-module-path.ts`: try native helpers in `PI_PACKAGE_DIR` before package and executable fallbacks
@@ -172,7 +174,8 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
 - `packages/coding-agent/test/extensions-runner.test.ts`
 - `packages/coding-agent/test/interactive-tui.test.ts`: upstream copy assertions follow the fork's
   toast behavior; the fork-only selection-copy handover scenario lives in `test/mixcode/clipboard.test.ts`,
-  and the status-spacing hosts carry the `homeSelection` state `clearStatusIndicator` reads
+  the status-spacing hosts supply `homeSelection`, and the external editor test uses the same
+  terminal handover as `/editor`
 - `packages/coding-agent/src/modes/interactive/tui-renderer.ts`: underlines the jump-to-end label while the pointer is over it
 - `packages/coding-agent/src/modes/interactive/components/tool-execution.ts`, `assistant-message.ts`,
   `compaction-summary-message.ts`, `branch-summary-message.ts`, `skill-invocation-message.ts`: clickable regions use the fork's `HoverRegion`, since the bundled `MouseRegion` draws no highlight
@@ -238,7 +241,7 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
   hand-built host the per-tab interaction registry the dialog methods read
 - `scripts/build-coding-agent-bundle.mjs`: `fengari` remains external in the bundle and is allowed
   as a runtime package for Lua batch scripts
-- `packages/coding-agent/test/package-command-paths.test.ts` uses `APP_NAME` in fixtures and output assertions for the fork executable.
+- `packages/coding-agent/test/package-command-paths.test.ts` and `packages/coding-agent/test/resource-loader.test.ts` use `APP_NAME` in fixtures and output assertions for the fork executable.
 - `packages/coding-agent/test/interactive-mode-startup-input.test.ts`: the hand-built submit host
   supplies the Home attachment and session-binding gates required before input dispatch
 - `packages/coding-agent/test/suite/regressions/4167-thinking-toggle-pending-tool-render.test.ts`:

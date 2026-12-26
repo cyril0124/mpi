@@ -13,6 +13,7 @@ import type { SourceInfo } from "../src/core/source-info.ts";
 import type { AuthSelectorProvider } from "../src/modes/interactive/components/oauth-selector.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
+import { stripAnsi } from "../src/utils/ansi.ts";
 
 function renderLastLine(container: Container, width = 120): string {
 	const last = container.children[container.children.length - 1];
@@ -237,7 +238,7 @@ describe("InteractiveMode pending user bash output", () => {
 		modePrototype.setToolsExpanded.call(fakeThis, true);
 
 		expect(fakeThis.pendingMessagesContainer.children).toContain(component);
-		expect(renderAll(fakeThis.pendingMessagesContainer)).toContain("↳ steer");
+		expect(stripAnsi(renderAll(fakeThis.pendingMessagesContainer))).toContain("↳ steer");
 		expect(component.setExpanded).toHaveBeenCalledWith(true);
 	});
 
@@ -671,6 +672,8 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 	test("matches model command arguments across provider/model order", async () => {
 		type TestModel = { id: string; provider: string; name: string };
 		type FakeInteractiveMode = {
+			homeSelection: { active: boolean };
+			mixcodeAutocompleteCwd: () => string;
 			session: {
 				scopedModels: Array<{ model: TestModel }>;
 				modelRuntime: { getAvailableSnapshot: () => TestModel[] };
@@ -694,6 +697,8 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 			{ id: "gpt-5.5", provider: "openai-codex", name: "GPT-5.5" },
 		];
 		const fakeThis: FakeInteractiveMode = {
+			homeSelection: { active: false },
+			mixcodeAutocompleteCwd: () => "/tmp",
 			session: {
 				scopedModels: [],
 				modelRuntime: { getAvailableSnapshot: () => models },
@@ -721,6 +726,8 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 
 	test("matches login command arguments by provider id and name", async () => {
 		type FakeInteractiveMode = {
+			homeSelection: { active: boolean };
+			mixcodeAutocompleteCwd: () => string;
 			session: {
 				scopedModels: [];
 				modelRuntime: { getAvailableSnapshot: () => [] };
@@ -741,6 +748,8 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 			}
 		).prototype.createBaseAutocompleteProvider;
 		const fakeThis: FakeInteractiveMode = {
+			homeSelection: { active: false },
+			mixcodeAutocompleteCwd: () => "/tmp",
 			session: {
 				scopedModels: [],
 				modelRuntime: { getAvailableSnapshot: () => [] },

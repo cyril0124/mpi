@@ -28,8 +28,11 @@ import type { EntryRenderer, MessageRenderer } from "../../src/core/extensions/t
 import type { ReadonlyFooterDataProvider } from "../../src/core/footer-data-provider.ts";
 import { KeybindingsManager } from "../../src/core/keybindings.ts";
 import { type CustomEntry, SessionManager } from "../../src/core/session-manager.ts";
+import { SettingsManager } from "../../src/core/settings-manager.ts";
 import { AssistantMessageComponent } from "../../src/modes/interactive/components/assistant-message.ts";
 import { BashExecutionComponent } from "../../src/modes/interactive/components/bash-execution.ts";
+import { CompactedHistoryNoticeComponent } from "../../src/modes/interactive/components/compacted-history-notice.ts";
+import { CompactionSummaryMessageComponent } from "../../src/modes/interactive/components/compaction-summary-message.ts";
 import { CustomEntryComponent } from "../../src/modes/interactive/components/custom-entry.ts";
 import { MixcodePromptEditor } from "../../src/modes/interactive/components/mixcode/input-dock/prompt-editor.ts";
 import { TAB_BAR_MORE_ID, type TabBarModel } from "../../src/modes/interactive/components/mixcode/multi-tab/tab-bar.ts";
@@ -704,6 +707,98 @@ describe("TSP tab previews", () => {
 });
 
 describe("TspChatProjector", () => {
+	it("applies the link URL setting to cached and streaming Markdown without changing code or stored text", () => {
+		const sm = SessionManager.inMemory("/tmp/project");
+		const link = "[docs](README.md)";
+		const source = `\`${link}\` and ${link}`;
+		sm.appendMessage({ role: "user", content: source, timestamp: 1 });
+		sm.appendMessage(fauxAssistantMessage(source));
+		const session = makeFakeSession(sm);
+		const settings = SettingsManager.inMemory();
+		Object.assign(session, { settingsManager: settings });
+		const projector = new TspChatProjector();
+		const input = {
+			session,
+			context: makeContext(),
+			tabId: "links",
+			toolOutputExpanded: false,
+			hideThinkingBlock: false,
+		};
+		const texts = (streamingMessage?: AssistantMessage) =>
+			projector
+				.project({ ...input, streamingMessage })
+				.nodes.flatMap((node) => node.c?.filter((child) => child.k === "md").map((child) => child.p?.text) ?? []);
+		expect(texts()).toEqual([source, source]);
+		settings.setShowLinkUrls(true);
+		const annotated = `${source} (\`README.md\`)`;
+		expect(texts()).toEqual([annotated, annotated]);
+		expect(texts(fauxAssistantMessage("[web](https://example.org)"))).toEqual([
+			annotated,
+			annotated,
+			"[web](https://example.org) (`https://example.org`)",
+		]);
+		settings.setShowLinkUrls(false);
+		expect(texts()).toEqual([source, source]);
+	});
+
+	it("shows one native live compaction notice above retained messages, not on replay or another tab", () => {
+		const sm = SessionManager.inMemory();
+		sm.appendMessage({ role: "user", content: "Summarized", timestamp: 1 });
+		const kept = sm.appendMessage({ role: "user", content: "Kept", timestamp: 2 });
+		const tokensBefore = 42_000;
+		const summary = sm.appendCompaction("Summary", kept, tokensBefore);
+		const later = sm.appendMessage({ role: "user", content: "Later", timestamp: 4 });
+		const notice = new CompactedHistoryNoticeComponent(tokensBefore);
+		const keptComponent = new UserMessageComponent("Kept", undefined, 1, [], kept);
+		const summaryComponent = new CompactionSummaryMessageComponent({
+			role: "compactionSummary",
+			summary: "Summary",
+			tokensBefore,
+			timestamp: 3,
+		});
+		const laterComponent = new UserMessageComponent("Later", undefined, 1, [], later);
+		const transcript = [keptComponent, summaryComponent, laterComponent];
+		const projector = new TspChatProjector();
+		const input = {
+			session: makeFakeSession(sm),
+			tabId: "live",
+			toolOutputExpanded: false,
+			hideThinkingBlock: false,
+			context: { ...makeContext(), cols: 42 },
+		};
+		const live = { ...input, chatContainerChildren: [notice, ...transcript] };
+		const frame = projector.project(live);
+		const entryIds = [kept, summary, later].map((id) => `t.live.e.${id}`);
+		expect(frame.nodes.slice(1).map((node) => node.id)).toEqual(entryIds);
+		expect(frame.settleIds).toEqual(entryIds);
+		expect(frame.nodes[0]).toMatchObject({
+			k: "card",
+			p: { head: "[earlier messages compacted]", chatPart: "notice" },
+			c: [{ k: "text" }],
+		});
+		const text = frame.nodes[0]?.c?.[0]?.p?.text;
+		expect(text).toContain(`${tokensBefore.toLocaleString()} tokens`);
+		expect(text).toContain("summary below. /tree shows the full history.");
+		expect(frame.scrollTargets[0]?.id).toBe(frame.nodes[0]?.id);
+		expect(projector.project(live).nodes).toEqual(frame.nodes);
+
+		const other = SessionManager.inMemory();
+		other.appendMessage({ role: "user", content: "Nothing kept", timestamp: 1 });
+		const only = other.appendCompaction("No retained messages", null, 500);
+		const switched = projector.project({ ...input, session: makeFakeSession(other), tabId: "other" });
+		expect(switched.nodes.map((node) => node.id)).toEqual([`t.other.e.${only}`]);
+		expect(projector.project(live).nodes).toEqual(frame.nodes);
+
+		const replay = projector.project({
+			...input,
+			chatContainerChildren: [...transcript, new Text("Session compacted 1 time", 0, 0)],
+		});
+		expect(replay.nodes.slice(0, 3).map((node) => node.id)).toEqual(entryIds);
+		expect(replay.nodes.slice(3)).toMatchObject([
+			{ k: "row", c: [{ k: "icon" }, { k: "text", p: { text: "Session compacted 1 time" } }] },
+		]);
+	});
+
 	it("lets Tern group top-level tools and thought replies while preserving answers and failures across redraws", () => {
 		const { session, editor, footerData, context } = makeDockInput();
 		const sm = session.sessionManager;

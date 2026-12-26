@@ -11,6 +11,7 @@
  * with native Tern `overlay`, `list`, `input`, `editor`, and `button` nodes.
  */
 
+import { isPreferredProvider } from "@earendil-works/pi-ai/providers/preferred";
 import {
 	type Component,
 	type SettingItem,
@@ -19,7 +20,6 @@ import {
 	type TspNode,
 } from "@earendil-works/pi-tui";
 import { APP_NAME } from "../../../../config.ts";
-import { isPreferredProvider } from "../../../../core/preferred-providers.ts";
 import { displayUrl } from "../../../../utils/web-url.ts";
 import { BorderedLoader } from "../../components/bordered-loader.ts";
 import { ExtensionEditorComponent } from "../../components/extension-editor.ts";

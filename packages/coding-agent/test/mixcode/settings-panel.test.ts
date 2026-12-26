@@ -89,6 +89,7 @@ function settingsConfig(overrides: Partial<SettingsConfig> = {}): SettingsConfig
 		availableThemes: ["dark", "light"],
 		hideThinkingBlock: true,
 		mermaidRenderingMode: "off",
+		showLinkUrls: false,
 		notices: { cacheMisses: true },
 		collapseChangelog: false,
 		doubleEscapeAction: "tree",

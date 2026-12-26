@@ -31,7 +31,7 @@
 | `app.tab.jump` 默认键 | 无此动作；`ctrl+t` 切换 thinking 块显示 | `ctrl+t` 打开 Tab Jump 切换浮层，`app.thinking.toggle` 保留 `ctrl+t` 默认值但在 composer 中按注册顺序把该键让给跳转 | 有多个 agent 时应当直接跳过去，而不是逐个循环；见 [Agent 标签页](tabs.zh.md#标签页跳转) |
 | 运行中按 `Escape` | 第一次按下即中断运行 | 第一次按下只武装 1 秒确认窗口并提示 `<中断键> again: stop`，第二次按下才中断；本轮还没有可见输出时改为回撤：分支 leaf 回到本轮自己的用户消息之前，文本回到输入框 | 一次误按不应丢掉还没开始回答的提示，回撤出来的文本可以直接改完再发；见[按键绑定](keybindings.zh.md#escape) |
 | 退出 | `ctrl+d` 直接退出，不询问 | `ctrl+q`（Windows 与 WSL 为 `ctrl+shift+q`）先询问；`ctrl+d` 不变 | [命令面板与退出确认](command-palette.zh.md) |
-| 对话区 resize 锚点 | 改变宽度时保留数字滚动行，因此消息换行后读者可能跳到另一个对话块 | 全屏窗口化对话区在重新排版后重新锚定第一条可见消息及其块内进度 | 已经向上滚动的读者在调整终端大小时应继续阅读同一段对话 |
+| 对话区 resize 锚点 | 宽度变化时，在完整渲染的容器中定位原来可见的文字 | 全屏窗口化对话区在重新排版后重新锚定第一条可见消息及其块内进度 | 已经向上滚动的读者在调整终端大小时应继续阅读同一段对话 |
 | 全屏对话区渲染 | 首次布局渲染整段对话，只滚动视口时复用组件的渲染结果 | 只渲染可见窗口（上下各 20 行余量），未测块按 4 行估算；行号对照首个可见块解析而不是数出来，不是滚动的帧在自己实测之后会把那个块留在原来的行，因此重绘与视口高度变化都不会滑动读者所在的行；`HStack` 不再为已有高度的拉伸子项测量其固有高度，因此侧边面板列不会把对话区整体渲染一遍 | 否则帧开销随整段对话增长，改变终端宽度时还会把每条消息重新排版，而在视口上方实测一个估算块会重排其下方的所有行 |
 | 对话区滚动键 | 仅 `tui.altScreen.*` | 全屏模式下另有模态界面（`/vim`、`j`/`k`/`gg`/`G`、提问跳转），其 Vim 模式用 `app.vim.top`/`app.vim.bottom` 跳到对话区两端；平凡的 `home`/`end` 留给输入框，上游的 `ctrl+home`/`ctrl+end` 用于滚动对话区；vim 模式接管输入时，`pageUp`/`pageDown` 走 `app.vim.pageUp`/`pageDown` 的 10 行，而不是视口的整页 | 长对话免鼠标阅读 |
 | 提交后是否跟随末尾 | 新输出仅在视口已经在末尾时跟随末尾，滚上去后提交不会移动视口 | 用户消息会把全屏对话区滚到末尾并恢复跟随 | 刚发出的消息与下面的回答必须无需滚动即可看到；提交是用户自己的动作，而流式输出仍不能把视口从正在阅读的人手里抢走 |
@@ -135,7 +135,8 @@
   `registerTabEnvProvider` 薄挂点，以及 `handleBashCommand()` 中用于覆盖扩展拦截 `!` / `!!`
   执行的 `notifySessionBashStart` / `notifySessionBashEnd` 通知也在本文件。
 - `packages/coding-agent/src/core/agent-session-runtime.ts`：runtime 工厂接受恢复到其他工作目录的
-  标签页提供的 project trust context
+  标签页提供的项目信任上下文。工作目录和 agent 目录都相同的标签页共享一个模型运行时。
+  切换目录或关闭标签页时，只释放这个标签页的引用。最后一个使用者离开后，才停用该实例并从缓存移除。
 - `packages/coding-agent/src/config.ts`：`ENV_AGENT_DIR` / `ENV_SESSION_DIR` 固定为 `PI_*` 名称，不再跟随 `piConfig.name`
 - `packages/coding-agent/src/utils/photon.ts`：通过 `getPackageDir()` 找到解压后的 Photon WASM
 - `packages/tui/src/native-module-path.ts`：优先在 `PI_PACKAGE_DIR` 中查找原生模块，再回退到包和可执行文件旁
@@ -163,7 +164,7 @@
 - `packages/coding-agent/test/extensions-runner.test.ts`
 - `packages/coding-agent/test/interactive-tui.test.ts`：上游复制断言适配 fork 的 toast 行为；
   fork 专属的选区复制交接场景位于 `test/mixcode/clipboard.test.ts`；状态间距宿主补上
-  `clearStatusIndicator` 会读取的 `homeSelection`
+  `clearStatusIndicator` 会读取的 `homeSelection`；外部编辑器测试与 `/editor` 共用终端交接逻辑。
 - `packages/coding-agent/src/modes/interactive/tui-renderer.ts`：指针位于跳到底部标签上时加下划线
 - `packages/coding-agent/src/modes/interactive/components/tool-execution.ts`、`assistant-message.ts`、
   `compaction-summary-message.ts`、`branch-summary-message.ts`、`skill-invocation-message.ts`：可点击区域改用 fork 的 `HoverRegion`，框架自带的 `MouseRegion` 不会绘制高亮
@@ -200,7 +201,7 @@
 - `packages/coding-agent/test/interactive-mode-status.test.ts`：`showExtensionCustom` 用例给自建宿主补上按标签页作用域的协作者
 - `scripts/build-coding-agent-bundle.mjs`：`fengari` 保持为 bundle 的外部依赖，并作为 Lua batch
   脚本所需的运行时包加入允许清单
-- `packages/coding-agent/test/package-command-paths.test.ts` 通过 `APP_NAME` 在包管理夹具和输出断言中使用 fork 的可执行文件名。
+- `packages/coding-agent/test/package-command-paths.test.ts` 和 `packages/coding-agent/test/resource-loader.test.ts` 通过 `APP_NAME` 在包管理夹具和输出断言中使用 fork 的可执行文件名。
 - `packages/coding-agent/test/interactive-mode-startup-input.test.ts`：手工搭建的提交宿主补上输入分发前所需的 Home 挂载与 session 绑定
 - `packages/coding-agent/test/suite/regressions/4167-thinking-toggle-pending-tool-render.test.ts`：测试宿主补上对话区渲染会调用的 response-model notice 回调
 - `packages/coding-agent/test/suite/regressions/5080-signal-shutdown-extension-cleanup.test.ts`：覆盖信号退出和交互式退出的清理顺序，并检查退出已保存的会话时会省略单会话恢复提示

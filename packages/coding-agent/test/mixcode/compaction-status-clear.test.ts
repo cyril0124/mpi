@@ -43,7 +43,7 @@ function createContext(options: { indicatorKind: StatusIndicatorKind; streaming:
 			]),
 		},
 		chatContainer: new Container(),
-		renderSessionEntries: vi.fn(),
+		renderKeptEntriesBelowNotice: vi.fn(),
 		addMessageToChat: vi.fn(),
 		addCompactionCostNotice: vi.fn(),
 		showError: vi.fn(),

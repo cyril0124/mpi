@@ -141,9 +141,8 @@ async function fixture(expandedTab?: number) {
 		return originalBind.call(mode, options);
 	});
 	async function capture(): Promise<string> {
-		ui.requestRender();
-		await terminal.waitForRender();
-		return terminal.getViewport().map(stripAnsi).join("\n");
+		ui.renderNow();
+		return (await terminal.flushAndGetViewport()).map(stripAnsi).join("\n");
 	}
 	async function dispose(): Promise<void> {
 		Reflect.set(mode, "showLoadedResources", originalResources);
@@ -419,9 +418,21 @@ describe("InteractiveMode tab handover integration", () => {
 				.getBranch()
 				.filter((entry) => entry.type === "message" && entry.message.role === "bashExecution");
 			expect(shellEntries).toHaveLength(1);
+			expect(sessionManager.getBranch()).toContainEqual(
+				expect.objectContaining({
+					message: expect.objectContaining({
+						role: "assistant",
+						content: expect.arrayContaining([
+							expect.objectContaining({ type: "text", text: "RESPONSE-AFTER-SHELL" }),
+						]),
+					}),
+				}),
+			);
+			expect(await host.capture()).not.toContain("RESPONSE-AFTER-SHELL");
 
 			await host.activate(a);
 			const chat = stripAnsi(host.chat.render(100).join("\n"));
+			expect(chat.match(/RESPONSE-AFTER-SHELL/g)).toHaveLength(1);
 			expect(chat.match(/BASH-OUTPUT-deferred/g)).toHaveLength(1);
 			expect(stripAnsi(host.pending.render(100).join("\n"))).not.toContain("BASH-OUTPUT-deferred");
 		} finally {

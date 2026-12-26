@@ -33,6 +33,9 @@ for dir in "$root"/packages/*/test/mixcode; do
   ((${#files[@]} == 0)) && continue
   found=1
   run "$package_dir" node "$vitest" --run "${files[@]#"$package_dir"/}"
+  if [[ -f "$package_dir/vitest.isolated.config.ts" ]]; then
+    run "$package_dir" node "$vitest" --run --config vitest.isolated.config.ts "${files[@]#"$package_dir"/}"
+  fi
 done
 
 # node:test packages (packages/tui): flat test/mixcode-<module>.test.ts

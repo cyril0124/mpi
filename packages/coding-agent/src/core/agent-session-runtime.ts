@@ -10,6 +10,7 @@ import type {
 	SessionStartEvent,
 } from "./extensions/index.ts";
 import { emitSessionShutdownEvent } from "./extensions/runner.ts";
+import { releaseSharedModelRuntime } from "./mixcode/shared-model-runtime.ts";
 import type { CreateAgentSessionResult } from "./sdk.ts";
 import { assertSessionCwdExists } from "./session-cwd.ts";
 import { SessionManager } from "./session-manager.ts";
@@ -31,6 +32,9 @@ export interface CreateAgentSessionRuntimeResult extends CreateAgentSessionResul
  * The factory closes over process-global fixed inputs, recreates cwd-bound
  * services for the effective cwd, resolves session options against those
  * services, and finally creates the AgentSession.
+ *
+ * When a replacement returns a different model runtime, the previous one is
+ * disposed (`ModelRuntime.dispose()`) and must not be returned again.
  */
 export type CreateAgentSessionRuntimeFactory = (options: {
 	cwd: string;
@@ -81,6 +85,8 @@ export class AgentSessionRuntime {
 	private _modelFallbackMessage?: string;
 	/** `type\0message` of every diagnostic takeUnreportedDiagnostics() returned so far. */
 	private readonly reportedDiagnosticKeys = new Set<string>();
+	/** Credential writes still in progress on model runtimes that a session replacement retired. */
+	private readonly retiredCredentialWrites = new Set<Promise<void>>();
 
 	constructor(
 		_session: AgentSession,
@@ -197,10 +203,19 @@ export class AgentSessionRuntime {
 	}
 
 	private apply(result: CreateAgentSessionRuntimeResult): void {
+		const previous = this._services;
 		this._session = result.session;
 		this._services = result.services;
 		this._diagnostics = result.diagnostics;
 		this._modelFallbackMessage = result.modelFallbackMessage;
+		// MixCode acquires a share even on same-runtime replacements. Other factories retire only a changed runtime.
+		const settling =
+			releaseSharedModelRuntime(previous) ??
+			(result.services.modelRuntime !== previous.modelRuntime ? previous.modelRuntime.dispose() : undefined);
+		if (settling) {
+			this.retiredCredentialWrites.add(settling);
+			void settling.finally(() => this.retiredCredentialWrites.delete(settling));
+		}
 	}
 
 	private async finishSessionReplacement(withSession?: (ctx: ReplacedSessionContext) => Promise<void>): Promise<void> {
@@ -436,9 +451,10 @@ export class AgentSessionRuntime {
 	}
 
 	/**
-	 * Dispose the session for process exit. Also waits for credential writes in progress: an OAuth
-	 * refresh may already have spent the old single-use refresh token, so exiting before the new one
-	 * is saved would lose the login (#11692).
+	 * Dispose the session for process exit. Also waits for credential writes in progress, including
+	 * those of model runtimes retired by earlier session replacements: an OAuth refresh may already
+	 * have spent the old single-use refresh token, so exiting before the new one is saved would lose
+	 * the login (#11692).
 	 */
 	async dispose(): Promise<void> {
 		await this.session.abort();
@@ -448,7 +464,8 @@ export class AgentSessionRuntime {
 		});
 		this.beforeSessionInvalidate?.();
 		this.session.dispose();
-		await this.services.modelRuntime.settleCredentialWrites();
+		const settling = releaseSharedModelRuntime(this.services) ?? this.services.modelRuntime.settleCredentialWrites();
+		await Promise.all([settling, ...this.retiredCredentialWrites]);
 	}
 }
 

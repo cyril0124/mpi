@@ -195,6 +195,7 @@ function mixcodeRowConfig(): SettingsConfig {
 		hideThinkingBlock: true,
 		httpIdleTimeoutMs: 300_000,
 		mermaidRenderingMode: "off",
+		showLinkUrls: false,
 		quietStartup: false,
 		notices: { cacheMisses: true },
 		sessionShareDestination: "auto",
