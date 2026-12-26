@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import {
+	CombinedAutocompleteProvider,
 	type Component,
 	normalizeTspCapabilities,
 	type ProgramStatus,
@@ -54,11 +55,13 @@ import {
 	resolveComposerModelIcon,
 	resolvePathIcon,
 	resolveSlashCommandIcon,
+	TSP_AUTOCOMPLETE_OVERLAY_ID,
 	TSP_DRAFT_EDITOR_ID,
 	TSP_DRAFT_SHEET_ID,
 	TSP_EDITOR_NODE_ID,
 	TSP_EXPAND_BTN_ID,
 	TSP_FOOTER_MORE_BTN_ID,
+	TSP_HOME_EDITOR_ID,
 	TSP_SEND_BTN_ID,
 	TSP_STATUS_SHEET_ID,
 	TSP_WIDGET_DRAWER_ID,
@@ -4340,5 +4343,164 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 
 		renderer.renderNow();
 		expect(peer.violations).toEqual([]);
+	});
+
+	it("stacks caret autocomplete above the non-modal widget drawer and routes Home Launcher slash-command clicks through onSendPrompt", async () => {
+		const peer = new SimulatedTernPeer();
+		const adapter = new TspTerminalAdapter(peer, {
+			capabilities: normalizeTspCapabilities({ r: "hello", v: 1, cols: 120, dark: true, hour12: false }),
+		});
+		const renderer = new TuiTspRenderer(adapter);
+		const sm = SessionManager.inMemory("/tmp/e2e-ac-stack");
+		const session = {
+			sessionManager: sm,
+			model: { provider: "anthropic", id: "claude-opus-4", contextWindow: 200_000 },
+			thinkingLevel: "high",
+			isStreaming: false,
+			isCompacting: false,
+			getContextUsage: () => ({ tokens: 12_000, contextWindow: 200_000 }),
+			getSteeringMessages: () => [],
+			getFollowUpMessages: () => [],
+		} as unknown as AgentSession;
+		const footerData: ReadonlyFooterDataProvider = {
+			getGitBranch: () => "master",
+			getExtensionStatuses: () => new Map(),
+			getAvailableProviderCount: () => 1,
+			onBranchChange: () => () => {},
+		};
+		const editor = new MixcodePromptEditor(renderer, getEditorTheme(), KeybindingsManager.create());
+		editor.setAutocompleteProvider(
+			new CombinedAutocompleteProvider(
+				[
+					{ name: "model", description: "Switch model" },
+					{ name: "compact", description: "Compact conversation" },
+				],
+				"/tmp/e2e-ac-stack",
+			),
+		);
+		let homeActive = false;
+		const sentPrompts: string[] = [];
+		const directSubmits: string[] = [];
+		editor.onSubmit = (text) => directSubmits.push(text);
+		const sampleWidget: Component = {
+			render: () => ["Background task running"],
+			invalidate: () => {},
+		};
+
+		const bridge = new TspInteractiveBridge({
+			getUi: () => renderer,
+			getSession: () => session,
+			getFooterData: () => footerData,
+			getActiveTabId: () => "t1",
+			getTabBarModel: () => undefined,
+			getEditor: () => editor,
+			getStreamingMessage: () => undefined,
+			getToolOutputExpanded: () => false,
+			getHideThinkingBlock: () => false,
+			getWorkingMessage: () => undefined,
+			getPendingMessages: () => [],
+			getTabWidgets: () => [{ id: "above.sample", component: sampleWidget }],
+			isWidgetDrawerOpen: () => true,
+			closeWidgetDrawer: () => {},
+			getHomeState: () => ({
+				active: homeActive,
+				mode: "launcher",
+				version: "1.12.0",
+				workdir: "/tmp/e2e-ac-stack",
+			}),
+			onSelectTab: () => {},
+			onSendPrompt: (text) => sentPrompts.push(text),
+			onHomeSelectAgent: () => {},
+			onHomeAttachAgent: () => {},
+			onHomeAction: () => {},
+		});
+		bridge.attachIfActive();
+		renderer.setFocus(editor);
+		renderer.start();
+
+		const makeCtx = (cols: number, cell?: { w: number; h: number }, kinds?: readonly string[]) => ({
+			cols,
+			rows: 36,
+			dark: true,
+			reduceMotion: false,
+			hour12: false,
+			capabilities: normalizeTspCapabilities({
+				r: "hello",
+				v: 1,
+				cols,
+				...(cell ? { cell } : {}),
+				...(kinds ? { kinds } : {}),
+				dark: true,
+			}),
+			registerBlob: () => "b0",
+		});
+
+		// 1. Wide desktop (split drawer) and mid-width desktop (floating edge drawer): caret autocomplete
+		// must sit above the non-modal drawer in `layer` so overlapping rows remain clickable.
+		bridge.handleTspEvent({ ev: "edit", sf: "mpi-main", id: TSP_EDITOR_NODE_ID, from: 0, to: 0, text: "/" });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const wideDoc = bridge.buildInlineDocument(makeCtx(145, undefined, ["split", "overlay", "list", "editor"]), []);
+		const wideLayerIds = (wideDoc.layer ?? []).map((n) => n.id);
+		const splitIdx = wideLayerIds.indexOf(TSP_WIDGET_DRAWER_SPLIT_ID);
+		const wideAcIdx = wideLayerIds.indexOf(TSP_AUTOCOMPLETE_OVERLAY_ID);
+		expect(splitIdx).toBeGreaterThanOrEqual(0);
+		expect(wideAcIdx).toBeGreaterThan(splitIdx);
+
+		const edgeDoc = bridge.buildInlineDocument(makeCtx(100, undefined, ["overlay", "list", "editor"]), []);
+		const edgeLayerIds = (edgeDoc.layer ?? []).map((n) => n.id);
+		const edgeIdx = edgeLayerIds.indexOf(TSP_WIDGET_DRAWER_ID);
+		const edgeAcIdx = edgeLayerIds.indexOf(TSP_AUTOCOMPLETE_OVERLAY_ID);
+		expect(edgeIdx).toBeGreaterThanOrEqual(0);
+		expect(edgeAcIdx).toBeGreaterThan(edgeIdx);
+
+		// 2. Home Launcher desktop click (`select`) on a slash command routes through `onSendPrompt` (not `editor.onSubmit`).
+		homeActive = true;
+		const screenSf = renderer.getScreenSurfaceId();
+		editor.setText("");
+		bridge.buildScreenDocument(makeCtx(120), []);
+		bridge.handleTspEvent({ ev: "edit", sf: screenSf, id: TSP_HOME_EDITOR_ID, from: 0, to: 0, text: "/" });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		bridge.buildScreenDocument(makeCtx(120), []);
+		bridge.handleTspEvent({
+			ev: "select",
+			sf: screenSf,
+			id: `${TSP_AUTOCOMPLETE_OVERLAY_ID}.list`,
+			item: "ac.1",
+		});
+		expect(sentPrompts).toEqual(["/compact"]);
+		expect(directSubmits).toEqual([]);
+
+		// 3. Home Launcher phone viewport: `activate` (row tap) routes through `onSendPrompt`; `select` (fill arrow) only fills.
+		const phoneCtx = makeCtx(48, { w: 16, h: 32 });
+		editor.setText("");
+		bridge.buildScreenDocument(phoneCtx, []);
+		bridge.handleTspEvent({ ev: "edit", sf: screenSf, id: TSP_HOME_EDITOR_ID, from: 0, to: 0, text: "/" });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		bridge.buildScreenDocument(phoneCtx, []);
+		bridge.handleTspEvent({
+			ev: "select",
+			sf: screenSf,
+			id: `${TSP_AUTOCOMPLETE_OVERLAY_ID}.list`,
+			item: "ac.0",
+		});
+		expect(sentPrompts).toEqual(["/compact"]);
+		expect(editor.getText()).toBe("/model ");
+
+		editor.setText("");
+		bridge.handleTspEvent({ ev: "edit", sf: screenSf, id: TSP_HOME_EDITOR_ID, from: 0, to: 0, text: "/" });
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		bridge.buildScreenDocument(phoneCtx, []);
+		bridge.handleTspEvent({
+			ev: "activate",
+			sf: screenSf,
+			id: `${TSP_AUTOCOMPLETE_OVERLAY_ID}.list`,
+			item: "ac.0",
+		});
+		expect(sentPrompts).toEqual(["/compact", "/model"]);
+		expect(directSubmits).toEqual([]);
+
+		renderer.renderNow();
+		expect(peer.violations).toEqual([]);
+		renderer.stop();
 	});
 });

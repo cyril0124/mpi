@@ -224,10 +224,30 @@ export class MixcodePromptEditor extends CustomEditor {
 	}
 
 	/** Apply an item picked from the TSP caret-anchored autocomplete overlay. */
-	handleTspAutocompleteSelect(index: number): boolean {
+	handleTspAutocompleteSelect(index: number, mode: "confirm" | "fill" = "confirm"): boolean {
+		if (mode === "fill") {
+			const outcome = this.handleTspAutocompleteConfirm(index);
+			if (outcome === "submit") {
+				this.onChange?.(this.getText());
+			}
+			return outcome !== "none";
+		}
 		const applied = this.applyTspAutocompleteIndex(index);
 		if (applied) this.tui.requestRender();
 		return applied;
+	}
+
+	/** Apply an autocomplete item without auto-submitting so callers (e.g. Home Launcher) can route submission. */
+	handleTspAutocompleteConfirm(index: number): "none" | "applied" | "submit" {
+		const acList = this.getTspAutocompleteList();
+		const snap = this.getTspEditorSnapshot().autocomplete;
+		if (!acList || !snap || !Number.isInteger(index) || index < 0 || index >= snap.items.length) {
+			return "none";
+		}
+		acList.setSelectedIndex(index);
+		const outcome = this.confirmAutocomplete();
+		if (outcome !== "none") this.tui.requestRender();
+		return outcome;
 	}
 
 	/** Dismiss any open autocomplete popup without triggering outer escape handlers. */

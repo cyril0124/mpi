@@ -536,10 +536,6 @@ export class TspOverlayProjector {
 			layer.push(tabBarNode);
 		}
 
-		if (caretOverlay) {
-			layer.push(caretOverlay);
-		}
-
 		// Right-edge resizable inspector panel for WidgetPanel when toggled open.
 		// Wide viewports use true side-by-side reflow (via `mpi-drawer` stylesheet);
 		// mid-width viewports (600..960px) float over the right edge; phones (<= 600px)
@@ -792,6 +788,11 @@ export class TspOverlayProjector {
 					});
 				}
 			}
+		}
+
+		// Place caret autocomplete above the non-modal side drawer so overlapping rows stay clickable.
+		if (caretOverlay) {
+			layer.push(caretOverlay);
 		}
 
 		// Active slash-command selector or extension dialog mounted in `editorContainer`.

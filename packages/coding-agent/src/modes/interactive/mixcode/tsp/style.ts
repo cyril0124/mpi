@@ -2132,6 +2132,9 @@ export const MPI_MOBILE_STYLESHEET = compactTspCss(`
 	min-height: 36px;
 	font-size: 13px;
 }
+.sf-overlay[data-role="omp.autocomplete"].ph-strip [data-role="mpi.ac.mhead"] {
+	display: none;
+}
 [data-role="mpi.ac.mhead"] {
 	width: 100%;
 	align-items: center;

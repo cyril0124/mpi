@@ -369,11 +369,13 @@ export interface DockProjectionResult {
 	readonly focusId: string | null;
 }
 
+export type TspAutocompleteSelectMode = "confirm" | "fill";
+
 export interface DockEventHandlers {
 	readonly onSelectTab: (tabId: string) => void;
 	readonly onOpenTabJump?: (options?: { focusHidden?: boolean }) => void;
 	readonly onSendPrompt: (text: string) => void;
-	readonly onSelectAutocomplete?: (index: number) => void;
+	readonly onSelectAutocomplete?: (index: number, mode?: TspAutocompleteSelectMode) => void;
 	readonly onDismissAutocomplete?: () => void;
 	readonly onOpenModelPicker?: () => void;
 	readonly onOpenThinkingPicker?: () => void;
@@ -1858,6 +1860,7 @@ export class TspDockProjector {
 	private readonly widgetProjector = new TspWidgetProjector();
 	private readonly queueCollapsedByTab = new Map<string, boolean>();
 	private visibleQueue: { tabId: string; collapsed: boolean } | undefined;
+	private lastViewportMobile = false;
 	private activeWorkingRun:
 		| {
 				readonly session: AgentSession;
@@ -2098,12 +2101,13 @@ export class TspDockProjector {
 		}
 
 		const viewportPx = estimateTspViewportPx(context);
+		this.lastViewportMobile = viewportPx <= TSP_MOBILE_MAX_PX;
 		dockNodes.push(
 			buildFooterStatusNode(
 				session.sessionManager.getCwd(),
 				footerData,
 				composerResult.node.id === "mpi.composer.vim" && model ? `${model.provider}/${model.id}` : undefined,
-				{ mobile: viewportPx <= TSP_MOBILE_MAX_PX, viewportPx },
+				{ mobile: this.lastViewportMobile, viewportPx },
 			),
 		);
 
@@ -2121,6 +2125,7 @@ export class TspDockProjector {
 		editor: EditorComponent,
 		handlers: DockEventHandlers,
 		editorNodeId = TSP_EDITOR_NODE_ID,
+		mobileViewport = this.lastViewportMobile,
 	): boolean {
 		if (
 			this.widgetProjector.handleEvent(event, {
@@ -2214,13 +2219,15 @@ export class TspDockProjector {
 			}
 		}
 		if (
-			event.ev === "select" &&
+			(event.ev === "select" || event.ev === "activate") &&
 			event.id === `${TSP_AUTOCOMPLETE_OVERLAY_ID}.list` &&
 			typeof event.item === "string"
 		) {
 			const match = /^ac\.(\d+)$/.exec(event.item);
 			if (match) {
-				handlers.onSelectAutocomplete?.(Number.parseInt(match[1]!, 10));
+				// On phone caret strips, row taps emit `activate` (Enter) and fill-arrow taps emit `select` (Tab).
+				const mode: TspAutocompleteSelectMode = event.ev === "select" && mobileViewport ? "fill" : "confirm";
+				handlers.onSelectAutocomplete?.(Number.parseInt(match[1]!, 10), mode);
 				return true;
 			}
 		}

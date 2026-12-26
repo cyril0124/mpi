@@ -1985,9 +1985,18 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 				onLauncherAction: (action) => this.host.onHomeLauncherAction?.(action),
 				onToggleNonIdle: () => this.host.onHomeToggleNonIdle?.(),
 				onSubmitPrompt: (text) => this.host.onSendPrompt(text),
-				onSelectAutocomplete: (index) => {
-					if (editor instanceof MixcodePromptEditor) {
-						editor.handleTspAutocompleteSelect(index);
+				onSelectAutocomplete: (index, mode = "confirm") => {
+					if (!(editor instanceof MixcodePromptEditor)) return;
+					if (mode === "fill") {
+						editor.handleTspAutocompleteSelect(index, "fill");
+						return;
+					}
+					// Route Home Launcher slash-command completions through `onSendPrompt` so
+					// unsupported commands display the Home toast instead of being silently dropped.
+					const outcome = editor.handleTspAutocompleteConfirm(index);
+					if (outcome === "submit" && !editor.disableSubmit) {
+						const text = editor.getText().trim();
+						if (text.length > 0) this.host.onSendPrompt(text);
 					}
 				},
 				onDismissAutocomplete: () => {
@@ -2016,9 +2025,9 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			onSelectTab: (tabId) => this.host.onSelectTab(tabId),
 			onOpenTabJump: (options) => this.host.onOpenTabJump?.(options),
 			onSendPrompt: (text) => this.host.onSendPrompt(text),
-			onSelectAutocomplete: (index) => {
+			onSelectAutocomplete: (index, mode = "confirm") => {
 				if (editor instanceof MixcodePromptEditor) {
-					editor.handleTspAutocompleteSelect(index);
+					editor.handleTspAutocompleteSelect(index, mode);
 				}
 			},
 			onDismissAutocomplete: () => {

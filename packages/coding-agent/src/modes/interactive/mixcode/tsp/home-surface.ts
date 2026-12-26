@@ -49,6 +49,7 @@ import {
 	buildTabBar,
 	type DockEventHandlers,
 	type TabPreviewReader,
+	type TspAutocompleteSelectMode,
 	TspDockProjector,
 } from "./dock-projector.ts";
 import { estimateTspViewportPx, TSP_MOBILE_MAX_PX } from "./overlay-projector.ts";
@@ -56,7 +57,7 @@ import { resolveComposerModelIcon } from "./provider-icons.ts";
 import { resolveModelStringIcon } from "./ui-icons.ts";
 
 const TSP_HOME_ROSTER_ID = "mpi.home.roster";
-const TSP_HOME_EDITOR_ID = "mpi.home.editor";
+export const TSP_HOME_EDITOR_ID = "mpi.home.editor";
 
 const MAX_PREVIEW_ROWS = 10;
 const MAX_USER_PREVIEW_CHARS = 500;
@@ -95,7 +96,7 @@ export interface HomeSurfaceEventHandlers {
 	readonly onToggleNonIdle?: () => void;
 	readonly onJumpToEdge?: (edge: "start" | "end") => void;
 	readonly onSubmitPrompt: (text: string) => void;
-	readonly onSelectAutocomplete?: (index: number) => void;
+	readonly onSelectAutocomplete?: (index: number, mode?: TspAutocompleteSelectMode) => void;
 	readonly onDismissAutocomplete?: () => void;
 	readonly onOpenModelPicker?: () => void;
 	readonly onOpenWorkdirPicker?: () => void;
@@ -789,9 +790,11 @@ export class TspHomeSurfaceProjector {
 	private lastVisibleIndices: readonly number[] = [];
 	private lastPackageUpdates: readonly string[] = [];
 	private lastSelectedWorkdir: string | undefined;
+	private lastViewportMobile = false;
 
 	build(input: HomeSurfaceInput): HomeSurfaceProjection {
 		const { mode, tabBarModel, viewModel, context } = input;
+		this.lastViewportMobile = estimateTspViewportPx(context) <= TSP_MOBILE_MAX_PX;
 		// Shared Multi-Tab strip pinned at top of `layer` so tabs stay at the top edge.
 		const tabBar = buildTabBar(
 			tabBarModel,
@@ -1176,7 +1179,7 @@ export class TspHomeSurfaceProjector {
 				onOpenThinkingPicker: handlers.onOpenThinkingPicker,
 				onOpenDraftEditor: handlers.onOpenDraftEditor,
 			};
-			if (this.dockHelper.handleEvent(event, editor, dockHandlers, TSP_HOME_EDITOR_ID)) {
+			if (this.dockHelper.handleEvent(event, editor, dockHandlers, TSP_HOME_EDITOR_ID, this.lastViewportMobile)) {
 				return true;
 			}
 		}

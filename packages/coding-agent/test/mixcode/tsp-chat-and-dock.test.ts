@@ -41,6 +41,7 @@ import { UserMessageComponent } from "../../src/modes/interactive/components/use
 import {
 	type ActiveToolSnapshot,
 	bindInteractiveModeTsp,
+	MPI_MOBILE_STYLESHEET,
 	MPI_TSP_STYLESHEET,
 	TSP_AUTOCOMPLETE_CLOSE_BTN_ID,
 	TSP_AUTOCOMPLETE_OVERLAY_ID,
@@ -3296,5 +3297,140 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 		editor.setText("  !!git diff");
 		expect(editor.exitTspShellMode()).toBe(true);
 		expect(editor.getText()).toBe("  git diff");
+	});
+
+	it("handles desktop click (`select`/`activate`) and phone strip (`activate`=confirm, `select`=fill) on autocomplete lists", async () => {
+		const sm = SessionManager.inMemory("/tmp/demo");
+		const fakeTui = { requestRender: vi.fn() } as unknown as TUI;
+		const editor = new MixcodePromptEditor(fakeTui, getEditorTheme(), KeybindingsManager.create());
+		editor.setAutocompleteProvider(
+			new CombinedAutocompleteProvider(
+				[
+					{ name: "model", description: "Switch model" },
+					{ name: "settings", description: "Open settings" },
+					{ name: "resume", description: "Resume session" },
+				],
+				"/tmp/demo",
+			),
+		);
+		const footerData: ReadonlyFooterDataProvider = {
+			getGitBranch: () => null,
+			getExtensionStatuses: () => new Map(),
+			getAvailableProviderCount: () => 1,
+			onBranchChange: () => () => {},
+		};
+		const dockProjector = new TspDockProjector();
+		const submitted: string[] = [];
+		const changed: string[] = [];
+		editor.onSubmit = (val) => submitted.push(val);
+		editor.onChange = (val) => changed.push(val);
+
+		const openSlashMenu = async (context: TspRenderContext) => {
+			editor.setText("");
+			dockProjector.handleEvent(
+				{ ev: "edit", sf: "s1", id: TSP_EDITOR_NODE_ID, from: 0, to: 0, text: "/" },
+				editor,
+				{
+					onSelectTab: () => {},
+					onSendPrompt: () => {},
+				},
+			);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			const projected = dockProjector.project({
+				session: makeFakeSession(sm),
+				footerData,
+				editor,
+				composerFocused: true,
+				context,
+			});
+			expect(projected.caretOverlay?.id).toBe(TSP_AUTOCOMPLETE_OVERLAY_ID);
+		};
+
+		// 1. Desktop viewport: both `select` (single click) and `activate` (double click) confirm and submit.
+		const desktopCtx = makeContext();
+		await openSlashMenu(desktopCtx);
+		const desktopModes: string[] = [];
+		expect(
+			dockProjector.handleEvent(
+				{ ev: "activate", sf: "s1", id: `${TSP_AUTOCOMPLETE_OVERLAY_ID}.list`, item: "ac.0" },
+				editor,
+				{
+					onSelectTab: () => {},
+					onSendPrompt: () => {},
+					onSelectAutocomplete: (idx, mode = "confirm") => {
+						desktopModes.push(mode);
+						editor.handleTspAutocompleteSelect(idx, mode);
+					},
+				},
+			),
+		).toBe(true);
+		expect(desktopModes).toEqual(["confirm"]);
+		expect(submitted).toEqual(["/model"]);
+
+		// 2. Phone viewport (<= 600px): `activate` (row tap) confirms & submits; `select` (fill arrow) fills without submitting.
+		const phoneCtx: TspRenderContext = {
+			cols: 48,
+			rows: 42,
+			dark: true,
+			reduceMotion: false,
+			hour12: false,
+			capabilities: normalizeTspCapabilities({
+				r: "hello",
+				v: 1,
+				cols: 48,
+				cell: { w: 16, h: 32 },
+				dark: true,
+				hour12: false,
+			}),
+			registerBlob: () => "b0",
+		};
+		await openSlashMenu(phoneCtx);
+		const phoneModes: string[] = [];
+		expect(
+			dockProjector.handleEvent(
+				{ ev: "activate", sf: "s1", id: `${TSP_AUTOCOMPLETE_OVERLAY_ID}.list`, item: "ac.1" },
+				editor,
+				{
+					onSelectTab: () => {},
+					onSendPrompt: () => {},
+					onSelectAutocomplete: (idx, mode = "confirm") => {
+						phoneModes.push(mode);
+						editor.handleTspAutocompleteSelect(idx, mode);
+					},
+				},
+			),
+		).toBe(true);
+		expect(phoneModes).toEqual(["confirm"]);
+		expect(submitted).toEqual(["/model", "/settings"]);
+
+		await openSlashMenu(phoneCtx);
+		changed.length = 0;
+		expect(
+			dockProjector.handleEvent(
+				{ ev: "select", sf: "s1", id: `${TSP_AUTOCOMPLETE_OVERLAY_ID}.list`, item: "ac.2" },
+				editor,
+				{
+					onSelectTab: () => {},
+					onSendPrompt: () => {},
+					onSelectAutocomplete: (idx, mode = "confirm") => {
+						phoneModes.push(mode);
+						editor.handleTspAutocompleteSelect(idx, mode);
+					},
+				},
+			),
+		).toBe(true);
+		expect(phoneModes).toEqual(["confirm", "fill"]);
+		expect(submitted).toEqual(["/model", "/settings"]);
+		expect(editor.getText()).toBe("/resume ");
+		expect(editor.isShowingAutocomplete()).toBe(false);
+		expect(changed.at(-1)).toBe("/resume ");
+
+		// 3. Mobile stylesheet hides MixCode's duplicate mobile header when Tern's native `.ph-strip` chrome is active,
+		// and both stylesheets stay below the 64 KiB single-frame APC cap.
+		expect(MPI_MOBILE_STYLESHEET).toContain(
+			".sf-overlay[data-role='omp.autocomplete'].ph-strip [data-role='mpi.ac.mhead']",
+		);
+		expect(Buffer.byteLength(MPI_TSP_STYLESHEET, "utf8")).toBeLessThan(65_536);
+		expect(Buffer.byteLength(MPI_MOBILE_STYLESHEET, "utf8")).toBeLessThan(65_536);
 	});
 });
