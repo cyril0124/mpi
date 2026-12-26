@@ -164,3 +164,5 @@ If the user's instructions conflict with any rule in this document, ask for expl
 ## MixCode Fork
 
 Before modifying this repository, read [MIXCODE.md](MIXCODE.md) in full and keep all changes merge-friendly with upstream `earendil-works/pi`.
+
+Interactive UI changes (chat, dock, composer, overlays, pickers, widgets, tabs, Home, input/paste, keybindings) run on both classic TUI and Tern Surface Protocol (TSP): update both paths and follow the TSP rules in [MIXCODE.md](MIXCODE.md).

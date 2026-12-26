@@ -27,6 +27,24 @@ The TUI runner reads flat test paths, so use `packages/tui/test/mixcode-<module>
 commit as the merge. Do not add fields for branch name or commit dates; `git branch` and
 `git log` already carry them.
 
+## Tern Surface Protocol (TSP)
+
+Interactive features run on both classic TUI and TSP (`packages/tui/src/mixcode/tsp/` and
+`packages/coding-agent/src/modes/interactive/mixcode/tsp/`). Keep classic TUI working and update
+TSP in the same change:
+
+- **Native nodes and events**: project new or changed UI onto native TSP semantic nodes, actions,
+  and focus (`TspRenderable` or projector + `getTspSnapshot()`/`handleTsp*`) over `rows` fallback.
+- **Desktop and mobile touch parity**: cover wide/narrow, dark/light, and phone viewports
+  (`estimateTspViewportPx(context) <= TSP_MOBILE_MAX_PX`); wire every visible control to a real
+  action so touch users can operate every flow without hover or desktop-only shortcuts.
+- **64 KiB stylesheet cap**: keep each `tsp;s` sheet single-frame under `TSP_DEFAULT_APC_LIMIT`
+  (65,536 B). `MPI_TSP_STYLESHEET` (`mpi-main`) is already near that cap; place new CSS in a
+  separate named or dynamic stylesheet via `compactTspCss()`.
+- **Verification**: update TSP tests (`packages/coding-agent/test/mixcode/tsp-*.test.ts`,
+  `packages/tui/test/mixcode-tsp-*.test.ts`); for layout or styling changes, verify real
+  `tern shot` renders (dark/light, desktop and `phone`) when `tern` is installed.
+
 ## Tests
 
 Run `./test-all.sh` for fork changes: it runs every mixcode test, one package at a time, and covers only fork test paths. It does not replace `./test.sh`, the upstream gate for the whole non-e2e suite.
