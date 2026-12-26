@@ -52,6 +52,7 @@ import {
 	type WorkdirViewModel,
 } from "../../components/mixcode/workdir-picker/workdir-picker-model.ts";
 import { getModelSearchPenalty, getModelSearchText } from "../../model-search.ts";
+import type { TspFooterStatusSnapshot } from "./dock-projector.ts";
 import { estimateTspViewportPx, TSP_MOBILE_MAX_PX } from "./overlay-projector.ts";
 import { buildModelRowMark, buildProviderScopeMark, type TspProviderMark } from "./provider-icons.ts";
 import { resolveSlashCommandIcon, resolveThinkingLevelIcon, resolveTreeEntryIcon } from "./ui-icons.ts";
@@ -68,10 +69,12 @@ export type TspNativeOverlayKind =
 	| "tab-layout-picker"
 	| "scoped-models-picker"
 	| "fork-picker"
-	| "draft-editor";
+	| "draft-editor"
+	| "status-sheet";
 
 export const TSP_DRAFT_SHEET_ID = "mpi.draft.sheet";
 export const TSP_DRAFT_EDITOR_ID = "mpi.draft.editor";
+export const TSP_STATUS_SHEET_ID = "mpi.status.sheet";
 
 export interface ActiveTspNativeOverlay {
 	readonly kind: TspNativeOverlayKind;
@@ -4297,6 +4300,213 @@ export function createTspDraftEditorOverlay(options: {
 				}
 			}
 			editor.handleTspDraftInput(data);
+			return true;
+		},
+		close: options.onClose,
+	};
+}
+
+export interface TspStatusSheetOptions {
+	readonly getSnapshot: () => TspFooterStatusSnapshot;
+	readonly onOpenWorkdirPicker?: () => void;
+	readonly onClose: () => void;
+}
+
+/** Mobile bottom sheet displaying full workspace path, branch, model, and all extension statuses without truncation. */
+export function createTspStatusSheetOverlay(options: TspStatusSheetOptions): ActiveTspNativeOverlay {
+	const nodeId = TSP_STATUS_SHEET_ID;
+	const closeId = `${nodeId}.close`;
+
+	return {
+		kind: "status-sheet",
+		nodeId,
+		buildNode() {
+			const snapshot = options.getSnapshot();
+			const workspaceRows: TspNode[] = [];
+
+			const cwdRowChildren: TspNode[] = [
+				{ id: `${nodeId}.cwd.ic`, k: "icon", p: { name: "folder", role: "mpi.status.sheet.ic" } },
+				{
+					id: `${nodeId}.cwd.col`,
+					k: "col",
+					p: { role: "mpi.status.sheet.col", gap: "xs" },
+					c: [
+						{ id: `${nodeId}.cwd.lbl`, k: "text", p: { text: "Directory", role: "mpi.status.sheet.label" } },
+						{
+							id: `${nodeId}.cwd.val`,
+							k: "text",
+							p: {
+								spans: [{ t: snapshot.displayCwd, s: "path" }],
+								wrap: "word",
+								role: "mpi.status.sheet.value",
+							},
+						},
+					],
+				},
+			];
+			if (options.onOpenWorkdirPicker) {
+				cwdRowChildren.push({
+					id: `${nodeId}.workdir`,
+					k: "button",
+					p: {
+						text: "Switch",
+						size: "sm",
+						variant: "quiet",
+						role: "mpi.status.sheet.switch",
+						aria: "Change working directory",
+						actions: { click: "status-open-workdir" },
+					},
+				});
+			}
+			workspaceRows.push({
+				id: `${nodeId}.cwd`,
+				k: "row",
+				p: { role: "mpi.status.sheet.row", align: "start", gap: "sm" },
+				c: cwdRowChildren,
+			});
+
+			if (snapshot.branch) {
+				workspaceRows.push({
+					id: `${nodeId}.git`,
+					k: "row",
+					p: { role: "mpi.status.sheet.row", align: "start", gap: "sm" },
+					c: [
+						{ id: `${nodeId}.git.ic`, k: "icon", p: { name: "branch", role: "mpi.status.sheet.ic" } },
+						{
+							id: `${nodeId}.git.col`,
+							k: "col",
+							p: { role: "mpi.status.sheet.col", gap: "xs" },
+							c: [
+								{
+									id: `${nodeId}.git.lbl`,
+									k: "text",
+									p: { text: "Git branch", role: "mpi.status.sheet.label" },
+								},
+								{
+									id: `${nodeId}.git.val`,
+									k: "text",
+									p: { text: snapshot.branch, wrap: "word", role: "mpi.status.sheet.value" },
+								},
+							],
+						},
+					],
+				});
+			}
+
+			if (snapshot.modelLabel) {
+				workspaceRows.push({
+					id: `${nodeId}.model`,
+					k: "row",
+					p: { role: "mpi.status.sheet.row", align: "start", gap: "sm" },
+					c: [
+						{ id: `${nodeId}.model.ic`, k: "icon", p: { name: "sparkle", role: "mpi.status.sheet.ic" } },
+						{
+							id: `${nodeId}.model.col`,
+							k: "col",
+							p: { role: "mpi.status.sheet.col", gap: "xs" },
+							c: [
+								{ id: `${nodeId}.model.lbl`, k: "text", p: { text: "Model", role: "mpi.status.sheet.label" } },
+								{
+									id: `${nodeId}.model.val`,
+									k: "text",
+									p: { text: snapshot.modelLabel, wrap: "word", role: "mpi.status.sheet.value" },
+								},
+							],
+						},
+					],
+				});
+			}
+
+			const bodyChildren: TspNode[] = [
+				{
+					id: `${nodeId}.workspace`,
+					k: "col",
+					p: { role: "mpi.status.sheet.card", gap: "none" },
+					c: workspaceRows,
+				},
+			];
+
+			if (snapshot.extensions.length > 0) {
+				const extRows: TspNode[] = snapshot.extensions.map((ext) => ({
+					id: `${nodeId}.ext.${ext.sanitizedKey}`,
+					k: "col",
+					p: { role: "mpi.status.sheet.ext-row", gap: "xs" },
+					c: [
+						{
+							id: `${nodeId}.ext.${ext.sanitizedKey}.lbl`,
+							k: "text",
+							p: { text: ext.key, role: "mpi.status.sheet.label" },
+						},
+						{
+							id: `${nodeId}.ext.${ext.sanitizedKey}.val`,
+							k: "text",
+							p: { text: ext.text, wrap: "word", role: "mpi.status.sheet.ext-value" },
+						},
+					],
+				}));
+				bodyChildren.push({
+					id: `${nodeId}.extensions`,
+					k: "col",
+					p: { role: "mpi.status.sheet.card", gap: "none" },
+					c: extRows,
+				});
+			}
+
+			const itemCount = 1 + (snapshot.branch ? 1 : 0) + (snapshot.modelLabel ? 1 : 0) + snapshot.extensions.length;
+
+			return {
+				id: nodeId,
+				k: "overlay",
+				p: {
+					side: "bottom",
+					variant: "edge",
+					size: "md",
+					modal: true,
+					icon: "info",
+					head: "Status",
+					meta: `${itemCount} ${itemCount === 1 ? "item" : "items"}`,
+					end: closeId,
+					role: "mpi.status.sheet",
+					actions: { outside: "status-close" },
+				},
+				c: [
+					{
+						id: closeId,
+						k: "button",
+						p: {
+							icon: "x",
+							text: "Done",
+							size: "sm",
+							variant: "quiet",
+							aria: "Close status",
+							actions: { click: "status-close" },
+						},
+					},
+					...bodyChildren,
+				],
+			};
+		},
+		handleEvent(event) {
+			if (event.ev === "action" && typeof event.act === "string") {
+				if (event.act === "status-close" || (event.id === nodeId && event.act === "close")) {
+					options.onClose();
+					return true;
+				}
+				if (event.act === "status-open-workdir" && options.onOpenWorkdirPicker) {
+					options.onClose();
+					options.onOpenWorkdirPicker();
+					return true;
+				}
+			}
+			return false;
+		},
+		handleKey(data) {
+			if (isKeyRelease(data)) return true;
+			const kb = getKeybindings();
+			if (kb.matches(data, "tui.select.cancel")) {
+				options.onClose();
+				return true;
+			}
 			return true;
 		},
 		close: options.onClose,

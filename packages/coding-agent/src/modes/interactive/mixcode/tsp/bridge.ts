@@ -49,7 +49,12 @@ import {
 	TspChatProjector,
 	type VimPinPlacement,
 } from "./chat-projector.ts";
-import { type DockQueueItem, type TabPreviewReader, TspDockProjector } from "./dock-projector.ts";
+import {
+	collectFooterStatusSnapshot,
+	type DockQueueItem,
+	type TabPreviewReader,
+	TspDockProjector,
+} from "./dock-projector.ts";
 import { TspHomeSurfaceProjector } from "./home-surface.ts";
 import {
 	type ActiveTspNativeOverlay,
@@ -60,6 +65,7 @@ import {
 	createTspScopedModelsPicker,
 	createTspSessionPicker,
 	createTspSettingsPrefs,
+	createTspStatusSheetOverlay,
 	createTspTabJumpPicker,
 	createTspTabLayoutPicker,
 	createTspThinkingPicker,
@@ -389,7 +395,7 @@ function estimateDockHeightPx(dockNodes: readonly TspNode[]): number {
 		if (role === "mpi.vim.bar") {
 			px += 52;
 		} else if (role === "omp.status") {
-			px += 22;
+			px += node.p?.mark === "mobile" ? 30 : 22;
 		} else if (role === "omp.composer.bar") {
 			px += 30;
 		} else if (role === "omp.queue") {
@@ -1552,6 +1558,25 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 		return true;
 	}
 
+	openStatusSheet(): boolean {
+		if (!this.attachIfActive()) return false;
+		this.disposeActiveOverlays();
+		this.activeOverlay = createTspStatusSheetOverlay({
+			getSnapshot: () => {
+				const session = this.host.getSession();
+				const editor = this.host.getEditor();
+				const inVimMode = editor instanceof MixcodePromptEditor && editor.getTspEditorSnapshot().vimMode;
+				const model = session.model;
+				const modelLabel = inVimMode && model ? `${model.provider}/${model.id}` : undefined;
+				return collectFooterStatusSnapshot(session.sessionManager.getCwd(), this.host.getFooterData(), modelLabel);
+			},
+			onOpenWorkdirPicker: this.host.onOpenWorkdirPicker,
+			onClose: () => this.closeNativeOverlay(),
+		});
+		this.boundRenderer?.requestRender(true);
+		return true;
+	}
+
 	closeNativeOverlay(): void {
 		const hadActive = this.activeOverlay !== undefined;
 		this.disposeActiveOverlays();
@@ -2003,6 +2028,9 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			onToggleWidgetCollapsed: (key, collapsed) => this.host.onToggleInlineWidget?.(key, collapsed),
 			onOpenDraftEditor: () => {
 				this.openDraftEditor();
+			},
+			onOpenStatusSheet: () => {
+				this.openStatusSheet();
 			},
 			onExitVimMode: () => this.host.onExitVimMode?.(),
 		});

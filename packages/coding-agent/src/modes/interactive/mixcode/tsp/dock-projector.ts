@@ -11,7 +11,7 @@
 
 import * as os from "node:os";
 import type { EditorComponent, TspEvent, TspNode, TspRenderContext } from "@earendil-works/pi-tui";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import type { ReadonlyFooterDataProvider } from "../../../../core/footer-data-provider.ts";
 import { isWorkingStatus } from "../../../../core/mixcode/multi-tab/types.ts";
@@ -50,6 +50,7 @@ export const TSP_EFFORT_CHIP_ID = "mpi.composer.effort";
 export const TSP_EXPAND_BTN_ID = "mpi.composer.expand";
 export const TSP_SEND_BTN_ID = "mpi.composer.send";
 export const TSP_STOP_BTN_ID = "mpi.composer.stop";
+export const TSP_FOOTER_MORE_BTN_ID = "mpi.ft.more";
 
 export interface TspTabPreview {
 	readonly workdir?: string;
@@ -382,6 +383,7 @@ export interface DockEventHandlers {
 	readonly onToggleWidgetDrawer?: () => void;
 	readonly onToggleWidgetCollapsed?: (key: string, collapsed: boolean) => void;
 	readonly onOpenDraftEditor?: () => void;
+	readonly onOpenStatusSheet?: () => void;
 	readonly onExitVimMode?: () => void;
 }
 
@@ -1433,37 +1435,62 @@ export function buildComposerSection(input: ComposerSectionInput): ComposerSecti
 	return { node, caretOverlay, focusId };
 }
 
-/** Quiet single-line footer under the composer (`omp.status`). */
-export function buildFooterStatusNode(
+export interface TspFooterExtensionStatus {
+	readonly key: string;
+	readonly sanitizedKey: string;
+	readonly text: string;
+}
+
+export interface TspFooterStatusSnapshot {
+	readonly cwd: string;
+	readonly displayCwd: string;
+	readonly compactCwd: string;
+	readonly cwdShortened: boolean;
+	readonly branch?: string;
+	readonly extensions: readonly TspFooterExtensionStatus[];
+	readonly modelLabel?: string;
+}
+
+export interface FooterStatusProjectionOptions {
+	readonly mobile?: boolean;
+	readonly viewportPx?: number;
+}
+
+const MOBILE_FOOTER_CHAR_PX = 6.8;
+const MOBILE_FOOTER_ICON_CHROME_PX = 28;
+const MOBILE_FOOTER_TEXT_CHROME_PX = 14;
+const MOBILE_FOOTER_MORE_PILL_PX = 54;
+const MOBILE_FOOTER_MIN_PREVIEW_PX = 76;
+
+function formatCompactMobileCwd(displayCwd: string): { readonly compactCwd: string; readonly cwdShortened: boolean } {
+	const trimmed = displayCwd.length > 1 ? displayCwd.replace(/[\\/]+$/, "") : displayCwd;
+	if (trimmed === "~" || trimmed === "/" || trimmed.length === 0) {
+		return { compactCwd: displayCwd, cwdShortened: false };
+	}
+	const parts = trimmed.split(/[\\/]+/).filter((part) => part.length > 0);
+	const dirParts = parts[0] === "~" ? parts.slice(1) : parts;
+	if (dirParts.length <= 1 || (dirParts.length === 2 && trimmed.length <= 14)) {
+		return { compactCwd: trimmed, cwdShortened: false };
+	}
+	const leaf = dirParts[dirParts.length - 1]!;
+	return { compactCwd: `…/${leaf}`, cwdShortened: true };
+}
+
+function estimateStatusTextPx(text: string): number {
+	return Math.ceil(visibleWidth(text) * MOBILE_FOOTER_CHAR_PX);
+}
+
+/** Collect normalized footer status items shared by desktop status strips, mobile compact rows, and the Status Sheet. */
+export function collectFooterStatusSnapshot(
 	cwd: string,
 	footerData: ReadonlyFooterDataProvider,
 	modelLabel?: string,
-): TspNode {
-	const segs: TspNode[] = [];
+): TspFooterStatusSnapshot {
 	const displayCwd = formatCwdForFooter(cwd, os.homedir());
-	segs.push({
-		id: "mpi.ft.cwd",
-		k: "seg",
-		p: {
-			icon: "folder",
-			spans: [{ t: displayCwd, s: "path" }],
-			role: "omp.status.path",
-			title: `Change working directory: ${displayCwd}`,
-			actions: { click: "open-workdir" },
-			priority: 3,
-			min: { w: "12ch" },
-		},
-	});
+	const { compactCwd, cwdShortened } = formatCompactMobileCwd(displayCwd);
+	const branch = footerData.getGitBranch() || undefined;
 
-	const branch = footerData.getGitBranch();
-	if (branch) {
-		segs.push({
-			id: "mpi.ft.git",
-			k: "seg",
-			p: { icon: "branch", text: branch, role: "omp.status.git", priority: 2 },
-		});
-	}
-
+	const extensions: TspFooterExtensionStatus[] = [];
 	const statuses = footerData.getExtensionStatuses();
 	const seenStatusIds = new Set<string>();
 	let extIdx = 0;
@@ -1478,19 +1505,208 @@ export function buildFooterStatusNode(
 		}
 		seenStatusIds.add(sanitizedKey);
 		extIdx += 1;
-		segs.push({
-			id: `mpi.ft.ext.${sanitizedKey}`,
-			k: "seg",
-			p: { text: clean, role: `mpi.status.${key}`, priority: 1 },
+		extensions.push({ key, sanitizedKey, text: clean });
+	}
+
+	return {
+		cwd,
+		displayCwd,
+		compactCwd,
+		cwdShortened,
+		...(branch ? { branch } : {}),
+		extensions,
+		...(modelLabel ? { modelLabel } : {}),
+	};
+}
+
+function buildMobileFooterStatusNode(snapshot: TspFooterStatusSnapshot, viewportPx: number): TspNode {
+	const rowPx = Math.max(240, viewportPx - 24);
+	const maxCwdPx = Math.round(rowPx * 0.44);
+	const maxGitPx = Math.round(rowPx * 0.34);
+
+	const rawCwdPx = estimateStatusTextPx(snapshot.compactCwd) + MOBILE_FOOTER_ICON_CHROME_PX;
+	const usedCwdPx = Math.min(rawCwdPx, maxCwdPx);
+
+	const rawGitPx = snapshot.branch ? estimateStatusTextPx(snapshot.branch) + MOBILE_FOOTER_ICON_CHROME_PX : 0;
+	const usedGitPx = snapshot.branch ? Math.min(rawGitPx, maxGitPx) : 0;
+	const branchClipped = Boolean(snapshot.branch && rawGitPx > maxGitPx);
+
+	const extras: Array<{ readonly id: string; readonly role: string; readonly text: string }> = [];
+	if (snapshot.modelLabel) {
+		extras.push({ id: "mpi.ft.model", role: "omp.status.model", text: snapshot.modelLabel });
+	}
+	for (const ext of snapshot.extensions) {
+		extras.push({ id: `mpi.ft.ext.${ext.sanitizedKey}`, role: `mpi.status.${ext.key}`, text: ext.text });
+	}
+
+	const baseUsedPx = usedCwdPx + usedGitPx + (snapshot.branch ? 6 : 0);
+	const totalExtrasPx =
+		extras.reduce((sum, item) => sum + estimateStatusTextPx(item.text) + MOBILE_FOOTER_TEXT_CHROME_PX, 0) +
+		extras.length * 6;
+	const allExtrasFit = extras.length > 0 && baseUsedPx + totalExtrasPx <= rowPx;
+
+	const showMorePill = extras.length > 0 ? !allExtrasFit : branchClipped;
+	const hasStatusSheetAction = showMorePill || extras.length > 0 || snapshot.cwdShortened;
+
+	const children: TspNode[] = [
+		{
+			id: "mpi.ft.cwd",
+			k: "row",
+			p: {
+				role: "omp.status.path",
+				align: "center",
+				gap: "xs",
+				title: `Change working directory: ${snapshot.displayCwd}`,
+				aria: `Change working directory: ${snapshot.displayCwd}`,
+				actions: { click: "open-workdir" },
+			},
+			c: [
+				{ id: "mpi.ft.cwd.ic", k: "icon", p: { name: "folder", role: "mpi.status.ic" } },
+				{
+					id: "mpi.ft.cwd.t",
+					k: "text",
+					p: { spans: [{ t: snapshot.compactCwd, s: "path" }], truncate: "end" },
+				},
+			],
+		},
+	];
+
+	if (snapshot.branch) {
+		children.push({
+			id: "mpi.ft.git",
+			k: "row",
+			p: {
+				role: "omp.status.git",
+				align: "center",
+				gap: "xs",
+				title: snapshot.branch,
+				...(hasStatusSheetAction ? { actions: { click: "open-status-sheet" } } : {}),
+			},
+			c: [
+				{ id: "mpi.ft.git.ic", k: "icon", p: { name: "branch", role: "mpi.status.ic" } },
+				{ id: "mpi.ft.git.t", k: "text", p: { text: snapshot.branch, truncate: "end" } },
+			],
 		});
 	}
 
-	if (modelLabel) {
+	let hiddenExtraCount = 0;
+	if (allExtrasFit) {
+		for (const extra of extras) {
+			children.push({
+				id: extra.id,
+				k: "row",
+				p: {
+					role: "mpi.status.preview",
+					mark: "inline",
+					align: "center",
+					title: extra.text,
+					actions: { click: "open-status-sheet" },
+				},
+				c: [{ id: `${extra.id}.t`, k: "text", p: { text: extra.text, truncate: "end" } }],
+			});
+		}
+	} else if (extras.length > 0) {
+		const remainingPx = rowPx - baseUsedPx - MOBILE_FOOTER_MORE_PILL_PX - 12;
+		if (remainingPx >= MOBILE_FOOTER_MIN_PREVIEW_PX) {
+			const preview = extras[0]!;
+			children.push({
+				id: preview.id,
+				k: "row",
+				p: {
+					role: "mpi.status.preview",
+					align: "center",
+					title: preview.text,
+					actions: { click: "open-status-sheet" },
+				},
+				c: [{ id: `${preview.id}.t`, k: "text", p: { text: preview.text, truncate: "end" } }],
+			});
+			hiddenExtraCount = extras.length - 1;
+		} else {
+			hiddenExtraCount = extras.length;
+		}
+	}
+
+	if (showMorePill) {
+		const label = hiddenExtraCount > 0 ? `+${hiddenExtraCount}` : "More";
+		const aria =
+			hiddenExtraCount > 0
+				? `Show ${hiddenExtraCount} more status ${hiddenExtraCount === 1 ? "item" : "items"}`
+				: "Show full status details";
+		children.push({
+			id: TSP_FOOTER_MORE_BTN_ID,
+			k: "row",
+			p: {
+				role: "mpi.status.more",
+				align: "center",
+				gap: "xs",
+				aria,
+				title: aria,
+				actions: { click: "open-status-sheet" },
+			},
+			c: [
+				{ id: `${TSP_FOOTER_MORE_BTN_ID}.t`, k: "text", p: { text: label, wrap: "none" } },
+				{ id: `${TSP_FOOTER_MORE_BTN_ID}.ic`, k: "icon", p: { name: "chev-up", role: "mpi.status.more.ic" } },
+			],
+		});
+	}
+
+	return {
+		id: "mpi.footer",
+		k: "row",
+		p: { role: "omp.status", mark: "mobile", align: "center", gap: "xs", aria: "Status" },
+		c: children,
+	};
+}
+
+/** Quiet single-line footer under the composer (`omp.status`). */
+export function buildFooterStatusNode(
+	cwd: string,
+	footerData: ReadonlyFooterDataProvider,
+	modelLabel?: string,
+	options?: FooterStatusProjectionOptions,
+): TspNode {
+	const snapshot = collectFooterStatusSnapshot(cwd, footerData, modelLabel);
+	if (options?.mobile) {
+		return buildMobileFooterStatusNode(snapshot, options.viewportPx ?? 390);
+	}
+
+	const segs: TspNode[] = [];
+	segs.push({
+		id: "mpi.ft.cwd",
+		k: "seg",
+		p: {
+			icon: "folder",
+			spans: [{ t: snapshot.displayCwd, s: "path" }],
+			role: "omp.status.path",
+			title: `Change working directory: ${snapshot.displayCwd}`,
+			actions: { click: "open-workdir" },
+			priority: 3,
+			min: { w: "12ch" },
+		},
+	});
+
+	if (snapshot.branch) {
+		segs.push({
+			id: "mpi.ft.git",
+			k: "seg",
+			p: { icon: "branch", text: snapshot.branch, role: "omp.status.git", priority: 2 },
+		});
+	}
+
+	for (const ext of snapshot.extensions) {
+		segs.push({
+			id: `mpi.ft.ext.${ext.sanitizedKey}`,
+			k: "seg",
+			p: { text: ext.text, role: `mpi.status.${ext.key}`, priority: 1 },
+		});
+	}
+
+	if (snapshot.modelLabel) {
 		segs.push({
 			id: "mpi.ft.model",
 			k: "seg",
 			p: {
-				text: modelLabel,
+				text: snapshot.modelLabel,
 				side: "right",
 				priority: 2,
 				role: "omp.status.model",
@@ -1878,11 +2094,13 @@ export class TspDockProjector {
 			dockNodes.push(composerResult.barNode);
 		}
 
+		const viewportPx = estimateTspViewportPx(context);
 		dockNodes.push(
 			buildFooterStatusNode(
 				session.sessionManager.getCwd(),
 				footerData,
 				composerResult.node.id === "mpi.composer.vim" && model ? `${model.provider}/${model.id}` : undefined,
+				{ mobile: viewportPx <= TSP_MOBILE_MAX_PX, viewportPx },
 			),
 		);
 
@@ -1956,6 +2174,10 @@ export class TspDockProjector {
 			}
 			if (event.act === "open-draft-editor") {
 				handlers.onOpenDraftEditor?.();
+				return true;
+			}
+			if (event.act === "open-status-sheet") {
+				handlers.onOpenStatusSheet?.();
 				return true;
 			}
 			if (event.act === "dismiss-autocomplete") {

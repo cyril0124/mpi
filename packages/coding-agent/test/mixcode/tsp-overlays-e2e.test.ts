@@ -58,7 +58,9 @@ import {
 	TSP_DRAFT_SHEET_ID,
 	TSP_EDITOR_NODE_ID,
 	TSP_EXPAND_BTN_ID,
+	TSP_FOOTER_MORE_BTN_ID,
 	TSP_SEND_BTN_ID,
+	TSP_STATUS_SHEET_ID,
 	TSP_WIDGET_DRAWER_ID,
 	TSP_WIDGET_DRAWER_SPLIT_ID,
 	TSP_WIDGET_ROW_CLICK_ACTION,
@@ -4122,5 +4124,221 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 		).toBe(true);
 		expect(injected).toEqual(["\x1b[B", "\x1b[A", "\r", "\x1b"]);
 		expect(dismissed).toBe(1);
+	});
+
+	it("renders compact mobile status line with +N overflow pill and live bottom Status Sheet without affecting desktop", async () => {
+		const peer = new SimulatedTernPeer();
+		peer.columns = 48;
+		peer.rows = 36;
+		const adapter = new TspTerminalAdapter(peer, {
+			capabilities: normalizeTspCapabilities({
+				r: "hello",
+				v: 1,
+				term: "tern",
+				features: ["styles", "flow", "font", "aside", "scroll"],
+				apc: peer.apcLimit,
+				credits: 2,
+				cols: 48,
+				dark: true,
+			}),
+		});
+		const renderer = new TuiTspRenderer(adapter, false, undefined, {
+			surfaceId: "mpi-main",
+			screenSurfaceId: "mpi-home",
+		});
+
+		let currentCwd = path.join(os.homedir(), "workspace", "project", "pi");
+		let currentBranch: string | undefined = "feat/hidden-tab-sync";
+		let currentStatuses = new Map<string, string>([
+			["mpi-tps", "42.3 tok/s · TTFT 1.4s · 12.8s · in 18.2k · out 1.9k"],
+			["mpi-working-timer", "✓ 1m 24s · avg 38s/msg at 18:02"],
+			["mpi-session-sync", "↻ auto-sync 10s"],
+		]);
+
+		const sm = SessionManager.inMemory(currentCwd);
+		vi.spyOn(sm, "getCwd").mockImplementation(() => currentCwd);
+		const session = {
+			sessionManager: sm,
+			model: { provider: "anthropic", id: "claude-opus-4", contextWindow: 200_000 },
+			thinkingLevel: "high",
+			isStreaming: false,
+			isCompacting: false,
+			getContextUsage: () => ({ tokens: 64_000, contextWindow: 200_000 }),
+			getSteeringMessages: () => [],
+			getFollowUpMessages: () => [],
+		} as unknown as AgentSession;
+		const footerData: ReadonlyFooterDataProvider = {
+			getGitBranch: () => currentBranch ?? null,
+			getExtensionStatuses: () => currentStatuses,
+			getAvailableProviderCount: () => 1,
+			onBranchChange: () => () => {},
+		};
+		const editor = new MixcodePromptEditor(renderer, getEditorTheme(), KeybindingsManager.create());
+		let workdirOpened = 0;
+
+		const bridge = new TspInteractiveBridge({
+			getUi: () => renderer,
+			getSession: () => session,
+			getFooterData: () => footerData,
+			getActiveTabId: () => "t1",
+			getTabBarModel: () => undefined,
+			getEditor: () => editor,
+			getStreamingMessage: () => undefined,
+			getToolOutputExpanded: () => false,
+			getHideThinkingBlock: () => false,
+			getWorkingMessage: () => undefined,
+			getPendingMessages: () => [],
+			getTabWidgets: () => [],
+			isWidgetDrawerOpen: () => false,
+			closeWidgetDrawer: () => {},
+			getHomeState: () => ({ active: false, mode: "launcher", version: "1.10.0", workdir: currentCwd }),
+			onSelectTab: () => {},
+			onSendPrompt: () => {},
+			onOpenWorkdirPicker: () => {
+				workdirOpened += 1;
+			},
+			onHomeSelectAgent: () => {},
+			onHomeAttachAgent: () => {},
+			onHomeAction: () => {},
+		});
+		bridge.attachIfActive();
+		renderer.setFocus(editor);
+		renderer.start();
+		renderer.renderNow();
+
+		const findById = (nodes: readonly TspNode[] | undefined, id: string): TspNode | undefined => {
+			if (!nodes) return undefined;
+			for (const node of nodes) {
+				if (node.id === id) return node;
+				const child = findById(node.c, id);
+				if (child) return child;
+			}
+			return undefined;
+		};
+
+		const renderAtCols = (cols: number) =>
+			bridge.buildInlineDocument(
+				{
+					cols,
+					rows: 36,
+					dark: true,
+					reduceMotion: false,
+					hour12: false,
+					capabilities: adapter.capabilities,
+					registerBlob: () => "b0",
+				},
+				[],
+			);
+
+		// 1. Desktop (> 600px) keeps native single-row `status` strip with full path and all segs.
+		const desktopDoc = renderAtCols(120);
+		const desktopFooter = findById(desktopDoc.dock, "mpi.footer");
+		expect(desktopFooter?.k).toBe("status");
+		expect(findById(desktopDoc.dock, "mpi.ft.cwd")?.p?.spans).toEqual([{ t: "~/workspace/project/pi", s: "path" }]);
+		expect(findById(desktopDoc.dock, "mpi.ft.ext.mpi-tps")?.k).toBe("seg");
+		expect(findById(desktopDoc.dock, "mpi.ft.ext.mpi-working-timer")?.k).toBe("seg");
+		expect(findById(desktopDoc.dock, "mpi.ft.ext.mpi-session-sync")?.k).toBe("seg");
+		expect(findById(desktopDoc.dock, TSP_FOOTER_MORE_BTN_ID)).toBeUndefined();
+
+		// 2. Phone (~384px, 48 cols) switches to compact mobile row: short cwd, git, 1st ext preview, and +2 pill.
+		const phoneDoc = renderAtCols(48);
+		const phoneFooter = findById(phoneDoc.dock, "mpi.footer");
+		expect(phoneFooter?.k).toBe("row");
+		expect(phoneFooter?.p?.mark).toBe("mobile");
+		expect(findById(phoneDoc.dock, "mpi.ft.cwd.t")?.p?.spans).toEqual([{ t: "…/pi", s: "path" }]);
+		expect(findById(phoneDoc.dock, "mpi.ft.cwd")?.p?.actions).toEqual({ click: "open-workdir" });
+		expect(findById(phoneDoc.dock, "mpi.ft.git.t")?.p?.text).toBe("feat/hidden-tab-sync");
+		expect(findById(phoneDoc.dock, "mpi.ft.git.t")?.p?.truncate).toBe("end");
+		expect(findById(phoneDoc.dock, "mpi.ft.ext.mpi-tps.t")?.p?.text).toContain("42.3 tok/s");
+		expect(findById(phoneDoc.dock, "mpi.ft.ext.mpi-working-timer")).toBeUndefined();
+		const moreBtn = findById(phoneDoc.dock, TSP_FOOTER_MORE_BTN_ID);
+		expect(moreBtn?.p?.actions).toEqual({ click: "open-status-sheet" });
+		expect(findById(phoneDoc.dock, `${TSP_FOOTER_MORE_BTN_ID}.t`)?.p?.text).toBe("+2");
+
+		// 3. Clicking +2 opens the native bottom Status Sheet with full directory, branch, and every extension status.
+		bridge.handleTspEvent({
+			ev: "action",
+			sf: "mpi-main",
+			id: TSP_FOOTER_MORE_BTN_ID,
+			act: "open-status-sheet",
+		});
+		const sheetDoc = renderAtCols(48);
+		expect(bridge.hasActiveNativeOverlay).toBe(true);
+		const sheet = findById(sheetDoc.layer, TSP_STATUS_SHEET_ID);
+		expect(sheet?.k).toBe("overlay");
+		expect(sheet?.p?.side).toBe("bottom");
+		expect(sheet?.p?.modal).toBe(true);
+		expect(sheet?.p?.head).toBe("Status");
+		expect(sheet?.p?.meta).toBe("5 items");
+		expect(findById(sheetDoc.layer, `${TSP_STATUS_SHEET_ID}.cwd.val`)?.p?.spans).toEqual([
+			{ t: "~/workspace/project/pi", s: "path" },
+		]);
+		expect(findById(sheetDoc.layer, `${TSP_STATUS_SHEET_ID}.git.val`)?.p?.text).toBe("feat/hidden-tab-sync");
+		expect(findById(sheetDoc.layer, `${TSP_STATUS_SHEET_ID}.ext.mpi-tps.val`)?.p?.text).toBe(
+			"42.3 tok/s · TTFT 1.4s · 12.8s · in 18.2k · out 1.9k",
+		);
+		expect(findById(sheetDoc.layer, `${TSP_STATUS_SHEET_ID}.ext.mpi-working-timer.val`)?.p?.text).toBe(
+			"✓ 1m 24s · avg 38s/msg at 18:02",
+		);
+		expect(findById(sheetDoc.layer, `${TSP_STATUS_SHEET_ID}.ext.mpi-session-sync.val`)?.p?.text).toBe(
+			"↻ auto-sync 10s",
+		);
+
+		// 4. Live status changes update the open sheet immediately on re-render.
+		currentStatuses = new Map(currentStatuses);
+		currentStatuses.set("mpi-working-timer", "⏱ 12s · avg 38s/msg");
+		const updatedSheetDoc = renderAtCols(48);
+		expect(findById(updatedSheetDoc.layer, `${TSP_STATUS_SHEET_ID}.ext.mpi-working-timer.val`)?.p?.text).toBe(
+			"⏱ 12s · avg 38s/msg",
+		);
+
+		// 5. Clicking Switch inside the sheet closes it and opens the workdir picker.
+		bridge.handleTspEvent({
+			ev: "action",
+			sf: "mpi-main",
+			id: `${TSP_STATUS_SHEET_ID}.workdir`,
+			act: "status-open-workdir",
+		});
+		expect(bridge.hasActiveNativeOverlay).toBe(false);
+		expect(workdirOpened).toBe(1);
+
+		// 6. Re-open by tapping the inline extension preview, then Escape closes it and restores composer focus.
+		bridge.handleTspEvent({
+			ev: "action",
+			sf: "mpi-main",
+			id: "mpi.ft.ext.mpi-tps",
+			act: "open-status-sheet",
+		});
+		expect(bridge.hasActiveNativeOverlay).toBe(true);
+		peer.onInput?.("\x1b");
+		await new Promise((resolve) => setTimeout(resolve, 25));
+		expect(bridge.hasActiveNativeOverlay).toBe(false);
+		expect(renderAtCols(48).focusId).toBe(TSP_EDITOR_NODE_ID);
+
+		// 7. Single long extension shows `More`; very narrow phone hides inline preview and shows `+3`.
+		currentStatuses = new Map([["mpi-tps", "42.3 tok/s · TTFT 1.4s · 12.8s · in 18.2k · out 1.9k"]]);
+		const singleLongDoc = renderAtCols(48);
+		expect(findById(singleLongDoc.dock, `${TSP_FOOTER_MORE_BTN_ID}.t`)?.p?.text).toBe("More");
+
+		currentCwd = path.join(os.homedir(), "workspace", "project", "very-long-mobile-repo");
+		currentStatuses = new Map([
+			["mpi-tps", "42.3 tok/s · TTFT 1.4s"],
+			["mpi-working-timer", "✓ 1m 24s"],
+			["mpi-session-sync", "↻ auto-sync 10s"],
+		]);
+		const narrowPhoneDoc = renderAtCols(40);
+		expect(findById(narrowPhoneDoc.dock, "mpi.ft.ext.mpi-tps")).toBeUndefined();
+		expect(findById(narrowPhoneDoc.dock, `${TSP_FOOTER_MORE_BTN_ID}.t`)?.p?.text).toBe("+3");
+
+		// 8. Single short extension that fits alongside cwd + git renders inline without +N clutter.
+		currentCwd = path.join(os.homedir(), "pi");
+		currentBranch = "master";
+		currentStatuses = new Map([["mpi-session-sync", "↻ 10s"]]);
+		const compactFitDoc = renderAtCols(48);
+		expect(findById(compactFitDoc.dock, "mpi.ft.ext.mpi-session-sync")).toBeDefined();
+		expect(findById(compactFitDoc.dock, TSP_FOOTER_MORE_BTN_ID)).toBeUndefined();
+
+		renderer.renderNow();
+		expect(peer.violations).toEqual([]);
 	});
 });
