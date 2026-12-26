@@ -150,6 +150,8 @@ export interface ChatScrollTarget {
 	readonly inWorkFold?: boolean;
 	/** Visual rows of Tern-rendered work-fold chrome (`.sf-work-head`, `.sf-work-shots`, `.sf-work-line`) above this target. */
 	readonly leadingGapRows?: number;
+	/** Estimated CSS pixel height of Tern-rendered work-fold chrome directly above this target. */
+	readonly leadingGapPx?: number;
 	/** Optional `position: relative` container id that can host `mpi.vim.pin` for monotonic sub-block scrolling. */
 	readonly pinParentId?: string;
 	/** Insertion point for `mpi.vim.pin` inside `pinParentId` so sibling spacing and work-fold stay intact. */
@@ -171,6 +173,8 @@ export interface ChatProjectionResult {
 	readonly tailRevealNodeId?: string;
 	/** Visual rows of an open/trailing work-fold run sitting after the last non-workFold target. */
 	readonly trailingGapRows?: number;
+	/** Estimated CSS pixel height of an open/trailing work-fold run sitting after the last non-workFold target. */
+	readonly trailingGapPx?: number;
 }
 
 interface BashProjectionData {
@@ -2042,11 +2046,11 @@ function countNodeImages(node: TspNode): number {
 }
 
 /**
- * Estimate Tern's rendered height (in visual rows) of a folded work-fold run:
+ * Estimate Tern's rendered CSS pixel height of a folded work-fold run:
  * `.sf-work-head` (24px), `.sf-work-shots` grid (186px for 1..5 images, +96px per extra 4),
- * and up to 5 visible `.sf-work-line` rows (26px each).
+ * up to 5 visible `.sf-work-line` rows (26px each), plus the 20px turn gap below the run.
  */
-function estimateWorkFoldRunRows(steps: number, images: number, metrics: TspScrollMetrics): number {
+function estimateWorkFoldRunPx(steps: number, images: number): number {
 	if (steps <= 0 && images <= 0) return 0;
 	let px = 24; // `.sf-work-head`
 	if (images > 0) {
@@ -2058,6 +2062,12 @@ function estimateWorkFoldRunRows(steps: number, images: number, metrics: TspScro
 	if (visibleLines > 0) {
 		px += 6 + visibleLines * 26;
 	}
+	return px + 20;
+}
+
+function estimateWorkFoldRunRows(steps: number, images: number, metrics: TspScrollMetrics): number {
+	const px = estimateWorkFoldRunPx(steps, images);
+	if (px <= 0) return 0;
 	return Math.max(1, Math.round(px / metrics.linePx));
 }
 
@@ -2068,8 +2078,12 @@ interface WorkFoldState {
 	readonly activeWorkTailNodeId: string | undefined;
 	/** Visual rows of Tern-rendered work-fold chrome immediately preceding each non-workFold anchor id. */
 	readonly leadingGapRowsByTargetId: ReadonlyMap<string, number>;
+	/** Estimated CSS pixel height of Tern-rendered work-fold chrome immediately preceding each non-workFold anchor id. */
+	readonly leadingGapPxByTargetId: ReadonlyMap<string, number>;
 	/** Visual rows of a trailing work-fold run after the last non-workFold block. */
 	readonly trailingGapRows: number;
+	/** Estimated CSS pixel height of a trailing work-fold run after the last non-workFold block. */
+	readonly trailingGapPx: number;
 	readonly trailingWorkSteps: number;
 	readonly trailingWorkImages: number;
 }
@@ -2087,6 +2101,7 @@ function classifyWorkFoldNodes(
 ): WorkFoldState {
 	const workFoldIds = new Set<string>();
 	const leadingGapRowsByTargetId = new Map<string, number>();
+	const leadingGapPxByTargetId = new Map<string, number>();
 	let inWorkRun = initialInWorkRun;
 	let activeWorkTailNodeId = initialActiveWorkTailNodeId;
 	let runSteps = initialRunSteps;
@@ -2094,9 +2109,11 @@ function classifyWorkFoldNodes(
 
 	const flushRunBefore = (anchorId: string | undefined) => {
 		if (!inWorkRun) return;
-		const gapRows = estimateWorkFoldRunRows(runSteps, runImages, metrics);
+		const gapPx = estimateWorkFoldRunPx(runSteps, runImages);
+		const gapRows = gapPx > 0 ? Math.max(1, Math.round(gapPx / metrics.linePx)) : 0;
 		if (anchorId && gapRows > 0) {
 			leadingGapRowsByTargetId.set(anchorId, (leadingGapRowsByTargetId.get(anchorId) ?? 0) + gapRows);
+			leadingGapPxByTargetId.set(anchorId, (leadingGapPxByTargetId.get(anchorId) ?? 0) + gapPx);
 		}
 		inWorkRun = false;
 		activeWorkTailNodeId = undefined;
@@ -2153,13 +2170,16 @@ function classifyWorkFoldNodes(
 		flushRunBefore(node.id);
 	}
 
+	const trailingGapPx = inWorkRun ? estimateWorkFoldRunPx(runSteps, runImages) : 0;
 	const trailingGapRows = inWorkRun ? estimateWorkFoldRunRows(runSteps, runImages, metrics) : 0;
 	return {
 		workFoldIds,
 		endsInWorkRun: inWorkRun,
 		activeWorkTailNodeId,
 		leadingGapRowsByTargetId,
+		leadingGapPxByTargetId,
 		trailingGapRows,
+		trailingGapPx,
 		trailingWorkSteps: runSteps,
 		trailingWorkImages: runImages,
 	};
@@ -2173,11 +2193,13 @@ function annotateWorkFoldTargets(
 	return scrollTargets.map((target) => {
 		const inWorkFold = workFold.workFoldIds.has(target.id);
 		const leadingGapRows = !inWorkFold ? workFold.leadingGapRowsByTargetId.get(target.id) : undefined;
+		const leadingGapPx = !inWorkFold ? workFold.leadingGapPxByTargetId.get(target.id) : undefined;
 		if (!inWorkFold && leadingGapRows === undefined) return target;
 		return {
 			...target,
 			...(inWorkFold ? { inWorkFold: true } : {}),
 			...(leadingGapRows !== undefined ? { leadingGapRows } : {}),
+			...(leadingGapPx !== undefined ? { leadingGapPx } : {}),
 		};
 	});
 }
@@ -2765,6 +2787,7 @@ export class TspChatProjector {
 						? resolveTailRevealNodeId(stream.nodes, streamWorkFold)
 						: base.tailRevealNodeId,
 					trailingGapRows: streamWorkFold ? streamWorkFold.trailingGapRows : base.trailingGapRows,
+					trailingGapPx: streamWorkFold ? streamWorkFold.trailingGapPx : base.trailingGapPx,
 				};
 			}
 		}
@@ -3575,6 +3598,7 @@ export class TspChatProjector {
 				topClearanceNodeId: settledTopClearance,
 				tailRevealNodeId: resolveTailRevealNodeId(settledNodes, settledWorkFold),
 				...(settledWorkFold.trailingGapRows > 0 ? { trailingGapRows: settledWorkFold.trailingGapRows } : {}),
+				...(settledWorkFold.trailingGapPx > 0 ? { trailingGapPx: settledWorkFold.trailingGapPx } : {}),
 			};
 		}
 
@@ -3714,6 +3738,7 @@ export class TspChatProjector {
 			topClearanceNodeId,
 			tailRevealNodeId: resolveTailRevealNodeId(nodes, workFold),
 			...(workFold.trailingGapRows > 0 ? { trailingGapRows: workFold.trailingGapRows } : {}),
+			...(workFold.trailingGapPx > 0 ? { trailingGapPx: workFold.trailingGapPx } : {}),
 		};
 
 		if (canCacheSettledPrefix && (!streamingMessage || cachedSettledResult)) {

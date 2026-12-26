@@ -7,6 +7,18 @@
 export const MPI_TSP_STYLESHEET_NAME = "mpi-main";
 export const MPI_DRAWER_STYLESHEET_NAME = "mpi-drawer";
 export const MPI_DRAFT_STYLESHEET_NAME = "mpi-draft";
+export const MPI_VIM_PIN_STYLESHEET_NAME = "mpi-vim-pin";
+
+/**
+ * Minimal dynamic `s` stylesheet installed while Vim scrolls inside a tall work-fold gap
+ * (e.g. `.sf-work-shots` galleries). Uses a negative `top` offset on `mpi.vim.pin` inside the
+ * following block (or a zero-height trailing anchor) so Tern scrolls smoothly into the gallery
+ * without ever revealing or unfolding a folded tool step.
+ */
+export function buildVimGapPinStylesheet(offsetPx: number, mark: string): string {
+	const px = Math.max(1, Math.round(offsetPx));
+	return `[data-role='omp.error']{position:relative}[data-role='mpi.vim.gap-anchor']{position:relative;height:0;margin:0!important;padding:0!important;border:0!important;overflow:visible!important;pointer-events:none}[data-role='mpi.vim.pin'][data-mark='${mark}']{top:-${px}px}`;
+}
 
 const VIM_SCROLL_PIN_PERCENT_RULES = Array.from(
 	{ length: 99 },

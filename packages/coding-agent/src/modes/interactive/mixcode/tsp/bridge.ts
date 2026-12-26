@@ -72,11 +72,13 @@ import {
 import { resolveWidgetDrawerLayout, TspOverlayProjector } from "./overlay-projector.ts";
 import {
 	buildDrawerInsetStylesheet,
+	buildVimGapPinStylesheet,
 	MPI_DRAFT_STYLESHEET,
 	MPI_DRAFT_STYLESHEET_NAME,
 	MPI_DRAWER_STYLESHEET_NAME,
 	MPI_TSP_STYLESHEET,
 	MPI_TSP_STYLESHEET_NAME,
+	MPI_VIM_PIN_STYLESHEET_NAME,
 } from "./style.ts";
 
 export interface TspBridgeHost {
@@ -147,20 +149,38 @@ export interface TspBridgeHost {
 
 /** Estimated visual gap (in rows) between adjacent top-level blocks in Tern's `main`. */
 const VIM_BLOCK_GAP_ROWS = 1;
+/** Minimum work-fold gap height (in rows) that promotes into a steppable virtual `gap` segment. */
+const VIM_GAP_SEGMENT_MIN_ROWS = 4;
 
-interface VimScrollSegment {
-	/** Reveal target when positioned at the start of this segment (`rowOffset === 0`). */
-	readonly id: string;
-	/** Every `ChatScrollTarget.id` merged into this segment (for prompt jumps & tab anchor restore). */
-	readonly targetIds: readonly string[];
-	/** Container node id that can host `mpi.vim.pin` for monotonic percentage scrolling inside the block. */
-	readonly pinParentId?: string;
-	readonly pinPlacement?: VimPinPlacement;
-	readonly pinMinFraction: number;
-	/** Extra visual rows of Tern-rendered work-fold chrome (e.g. `.sf-work-shots`) directly above this segment. */
-	readonly leadingGapRows: number;
-	readonly approxLines: number;
-}
+type VimScrollSegment =
+	| {
+			readonly kind: "block";
+			/** Reveal target when positioned at the start of this segment (`rowOffset === 0`). */
+			readonly id: string;
+			/** Every `ChatScrollTarget.id` merged into this segment (for prompt jumps & tab anchor restore). */
+			readonly targetIds: readonly string[];
+			/** Container node id that can host `mpi.vim.pin` for monotonic percentage scrolling inside the block. */
+			readonly pinParentId?: string;
+			readonly pinPlacement?: VimPinPlacement;
+			readonly pinMinFraction: number;
+			/** Extra visual rows of short Tern-rendered work-fold chrome directly above this segment. */
+			readonly leadingGapRows: number;
+			readonly approxLines: number;
+	  }
+	| {
+			readonly kind: "gap";
+			/** Synthetic stable segment id (never passed to `revealNode`). */
+			readonly id: string;
+			readonly targetIds: readonly string[];
+			/** Top-level `main` container immediately after this work-fold gap hosting negative-`top` `mpi.vim.pin`. */
+			readonly anchorParentId?: string;
+			readonly anchorPlacement?: VimPinPlacement;
+			/** Top-level `main` node id to insert a fallback zero-height anchor before (`undefined` = append at end). */
+			readonly anchorBeforeId?: string;
+			readonly leadingGapRows: 0;
+			readonly approxLines: number;
+			readonly gapPx: number;
+	  };
 
 interface VimScrollCursor {
 	readonly segmentIndex: number;
@@ -168,22 +188,57 @@ interface VimScrollCursor {
 	readonly segmentId: string;
 	/** Visual row offset within `segments[segmentIndex]` (`0 <= rowOffset < approxLines`). */
 	readonly rowOffset: number;
-	/** `0` when resting at `segment.id` top; `1..99` when positioned via `mpi.vim.pin`. */
+	/** `0` when resting at `segment.id` top; `1..99` when positioned via `%` `mpi.vim.pin`. */
 	readonly pinPct: number;
+	/** Positive CSS pixel offset above `pinParentId` (rendered as `top: -Npx`) inside a work-fold gap. */
+	readonly pinGapOffsetPx?: number;
+	/** Top-level `main` node id to insert a transient zero-height anchor before (`undefined` = append at end). */
+	readonly gapAnchorBeforeId?: string;
 	readonly pinParentId?: string;
 	readonly pinPlacement?: VimPinPlacement;
 }
 
-function buildVimScrollSegments(targets: readonly ChatScrollTarget[]): VimScrollSegment[] {
+function buildVimScrollSegments(
+	targets: readonly ChatScrollTarget[],
+	trailingGapRows = 0,
+	trailingGapPx = 0,
+	linePx = 18,
+): { readonly segments: VimScrollSegment[]; readonly unsegmentedTrailingGapRows: number } {
 	const segments: VimScrollSegment[] = [];
 	for (const target of targets) {
 		const lines = Math.max(1, target.approxLines);
 		const prev = segments[segments.length - 1];
+		const rawLeadingGapRows = target.leadingGapRows ?? 0;
+		const promoteLeadingGap = rawLeadingGapRows > VIM_GAP_SEGMENT_MIN_ROWS;
+		if (promoteLeadingGap) {
+			const gapPx = Math.max(
+				Math.round(rawLeadingGapRows * linePx),
+				Math.round(target.leadingGapPx ?? rawLeadingGapRows * linePx),
+			);
+			segments.push({
+				kind: "gap",
+				id: `gap:before:${target.id}`,
+				targetIds: [],
+				anchorParentId: target.pinParentId,
+				anchorPlacement: target.pinPlacement,
+				anchorBeforeId: target.pinParentId ?? target.id,
+				leadingGapRows: 0,
+				approxLines: rawLeadingGapRows,
+				gapPx,
+			});
+		}
 		// Merge adjacent sibling targets inside the same container (e.g. chunked `md` nodes inside one
 		// `omp.assistant` reply) into one continuous `[0%, 100%)` coordinate space so sub-block `%` pins
 		// never jump backwards at chunk boundaries.
-		if (prev && target.pinParentId !== undefined && prev.pinParentId === target.pinParentId) {
+		if (
+			!promoteLeadingGap &&
+			prev &&
+			prev.kind === "block" &&
+			target.pinParentId !== undefined &&
+			prev.pinParentId === target.pinParentId
+		) {
 			segments[segments.length - 1] = {
+				kind: "block",
 				id: prev.id,
 				targetIds: [...prev.targetIds, target.id],
 				pinParentId: prev.pinParentId,
@@ -195,16 +250,33 @@ function buildVimScrollSegments(targets: readonly ChatScrollTarget[]): VimScroll
 			continue;
 		}
 		segments.push({
+			kind: "block",
 			id: target.id,
 			targetIds: [target.id],
 			pinParentId: target.pinParentId,
 			pinPlacement: target.pinPlacement,
 			pinMinFraction: target.pinMinFraction ?? 0,
-			leadingGapRows: target.leadingGapRows ?? 0,
+			leadingGapRows: promoteLeadingGap ? 0 : rawLeadingGapRows,
 			approxLines: lines,
 		});
 	}
-	return segments;
+	let unsegmentedTrailingGapRows = trailingGapRows;
+	if (trailingGapRows > VIM_GAP_SEGMENT_MIN_ROWS) {
+		const gapPx = Math.max(
+			Math.round(trailingGapRows * linePx),
+			Math.round(trailingGapPx > 0 ? trailingGapPx : trailingGapRows * linePx),
+		);
+		segments.push({
+			kind: "gap",
+			id: "gap:tail",
+			targetIds: [],
+			leadingGapRows: 0,
+			approxLines: trailingGapRows,
+			gapPx,
+		});
+		unsegmentedTrailingGapRows = 0;
+	}
+	return { segments, unsegmentedTrailingGapRows };
 }
 
 function segmentStartRows(
@@ -227,7 +299,7 @@ function segmentStartRows(
 	return { starts, totalRows: acc };
 }
 
-function computePinPct(segment: VimScrollSegment, rowOffset: number): number {
+function computePinPct(segment: Extract<VimScrollSegment, { kind: "block" }>, rowOffset: number): number {
 	const span = Math.max(1, segment.approxLines);
 	if (!segment.pinParentId || span <= 4 || rowOffset < 1.5) return 0;
 	const rawFrac = Math.min(0.99, Math.max(0, rowOffset / span));
@@ -235,13 +307,44 @@ function computePinPct(segment: VimScrollSegment, rowOffset: number): number {
 	return Math.max(1, Math.min(99, Math.round(mapped * 100)));
 }
 
-function rowOffsetForPinPct(segment: VimScrollSegment, pinPct: number): number {
+function rowOffsetForPinPct(segment: Extract<VimScrollSegment, { kind: "block" }>, pinPct: number): number {
 	if (pinPct <= 0) return 0;
 	const span = Math.max(1, segment.approxLines);
 	const frac = pinPct / 100;
 	const range = Math.max(0.05, 1 - segment.pinMinFraction);
 	const rawFrac = Math.max(0, Math.min(0.99, (frac - segment.pinMinFraction) / range));
 	return rawFrac * span;
+}
+
+function computeGapPinOffsetPx(segment: Extract<VimScrollSegment, { kind: "gap" }>, rowOffset: number): number {
+	const span = Math.max(1, segment.approxLines);
+	const remainingFrac = Math.max(0, Math.min(1, 1 - rowOffset / span));
+	return Math.max(1, Math.round(remainingFrac * segment.gapPx));
+}
+
+function rowOffsetForGapPinPx(segment: Extract<VimScrollSegment, { kind: "gap" }>, pinGapOffsetPx: number): number {
+	const span = Math.max(1, segment.approxLines);
+	const frac = Math.max(0, Math.min(1, 1 - pinGapOffsetPx / Math.max(1, segment.gapPx)));
+	return Math.max(0, Math.min(span - 0.01, frac * span));
+}
+
+function makeGapCursor(
+	segIdx: number,
+	seg: Extract<VimScrollSegment, { kind: "gap" }>,
+	rowOffset: number,
+	pinGapOffsetPx = computeGapPinOffsetPx(seg, rowOffset),
+): VimScrollCursor {
+	return {
+		segmentIndex: segIdx,
+		segmentId: seg.id,
+		rowOffset,
+		pinPct: 0,
+		pinGapOffsetPx,
+		...(seg.anchorParentId
+			? { pinParentId: seg.anchorParentId, pinPlacement: seg.anchorPlacement ?? ("start" as const) }
+			: {}),
+		...(seg.anchorBeforeId ? { gapAnchorBeforeId: seg.anchorBeforeId } : {}),
+	};
 }
 
 function resolveDocRowToCursor(
@@ -261,6 +364,9 @@ function resolveDocRowToCursor(
 	const seg = segments[segIdx]!;
 	const span = Math.max(1, seg.approxLines);
 	const rawOffset = Math.max(0, Math.min(span - 0.01, docRow - starts[segIdx]!));
+	if (seg.kind === "gap") {
+		return makeGapCursor(segIdx, seg, rawOffset);
+	}
 	const pinPct = computePinPct(seg, rawOffset);
 	return {
 		segmentIndex: segIdx,
@@ -343,7 +449,7 @@ function injectVimScrollPin(
 	parentId: string,
 	placement: VimPinPlacement,
 	pinId: string,
-	pinPct: number,
+	pinMark: string,
 ): { readonly nodes: readonly TspNode[]; readonly injected: boolean } {
 	const idx = mainNodes.findIndex((node) => node.id === parentId);
 	if (idx === -1) return { nodes: mainNodes, injected: false };
@@ -352,7 +458,7 @@ function injectVimScrollPin(
 	const pinNode: TspNode = {
 		id: pinId,
 		k: "el",
-		p: { tag: "div", role: "mpi.vim.pin", mark: `p${pinPct}` },
+		p: { tag: "div", role: "mpi.vim.pin", mark: pinMark },
 	};
 	let nextChildren: readonly TspNode[];
 	if (placement === "end") {
@@ -370,6 +476,46 @@ function injectVimScrollPin(
 	const nextNodes = mainNodes.slice();
 	nextNodes[idx] = { ...parent, c: nextChildren };
 	return { nodes: nextNodes, injected: true };
+}
+
+function injectVimGapAnchorPin(
+	mainNodes: readonly TspNode[],
+	beforeId: string | undefined,
+	anchorId: string,
+	pinId: string,
+	pinMark: string,
+): { readonly nodes: readonly TspNode[]; readonly injected: boolean } {
+	const anchorNode: TspNode = {
+		id: anchorId,
+		k: "el",
+		p: { tag: "div", role: "mpi.vim.gap-anchor" },
+		c: [{ id: pinId, k: "el", p: { tag: "div", role: "mpi.vim.pin", mark: pinMark } }],
+	};
+	const nextNodes = mainNodes.slice();
+	if (beforeId) {
+		const idx = mainNodes.findIndex((node) => node.id === beforeId);
+		if (idx !== -1) {
+			nextNodes.splice(idx, 0, anchorNode);
+			return { nodes: nextNodes, injected: true };
+		}
+	}
+	nextNodes.push(anchorNode);
+	return { nodes: nextNodes, injected: true };
+}
+
+function findFallbackRevealId(
+	segments: readonly VimScrollSegment[],
+	cursor: VimScrollCursor | undefined,
+): string | undefined {
+	if (!cursor) return undefined;
+	const matched = segments.find((seg) => seg.id === cursor.segmentId) ?? segments[cursor.segmentIndex];
+	if (matched) {
+		if (matched.kind === "block") return matched.id;
+		if (matched.anchorParentId) return matched.anchorParentId;
+		if (matched.anchorBeforeId) return matched.anchorBeforeId;
+	}
+	const firstBlock = segments.find((seg) => seg.kind === "block");
+	return firstBlock?.id;
 }
 
 export class TspInteractiveBridge implements TspSurfaceProvider {
@@ -401,6 +547,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 				readonly pinId: string;
 				readonly parentId: string;
 				readonly pinPct: number;
+				readonly pinGapOffsetPx?: number;
 		  }
 		| undefined;
 	private readonly lastScrollSegmentsByTab = new Map<string, readonly VimScrollSegment[]>();
@@ -742,11 +889,13 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			const editor = this.host.getEditor();
 			const inVimMode = editor instanceof MixcodePromptEditor && editor.getTspEditorSnapshot().vimMode;
 			const cursor = this.vimCursorByTab.get(pinSettle.tabId);
+			const expectedParentId = cursor?.pinParentId ?? `t.${pinSettle.tabId}.vim.gap-anchor`;
 			if (
 				inVimMode &&
 				cursor &&
-				cursor.pinParentId === pinSettle.parentId &&
+				expectedParentId === pinSettle.parentId &&
 				cursor.pinPct === pinSettle.pinPct &&
+				cursor.pinGapOffsetPx === pinSettle.pinGapOffsetPx &&
 				pinSettle.tabId === this.host.getActiveTabId()
 			) {
 				this.boundRenderer?.revealNode(pinSettle.pinId, "start");
@@ -818,45 +967,106 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 					return;
 				}
 				if (lines > 0 && nextDocRow <= 0) {
-					this.vimCursorByTab.set(key, {
-						segmentIndex: 0,
-						segmentId: segments[0]!.id,
-						rowOffset: 0,
-						pinPct: 0,
-					});
+					const firstSeg = segments[0]!;
 					this.clearBottomSentinel(key);
-					this.clearPinReveal(key);
-					renderer.revealNode(topClearanceId ?? segments[0]!.id, "start");
+					if (topClearanceId) {
+						this.vimCursorByTab.set(
+							key,
+							firstSeg.kind === "gap"
+								? makeGapCursor(0, firstSeg, 0, firstSeg.gapPx)
+								: { segmentIndex: 0, segmentId: firstSeg.id, rowOffset: 0, pinPct: 0 },
+						);
+						this.clearPinReveal(key);
+						renderer.revealNode(topClearanceId, "start");
+					} else if (firstSeg.kind === "gap") {
+						const topCursor = makeGapCursor(0, firstSeg, 0, firstSeg.gapPx);
+						this.vimCursorByTab.set(key, topCursor);
+						this.activePinSettle = undefined;
+						this.pendingPinReveal = {
+							tabId: key,
+							pinId: `t.${key}.vim.pin`,
+							needsSettleFollowUp: prevCursor?.pinParentId !== topCursor.pinParentId,
+						};
+						renderer.requestRender(true);
+					} else {
+						this.vimCursorByTab.set(key, {
+							segmentIndex: 0,
+							segmentId: firstSeg.id,
+							rowOffset: 0,
+							pinPct: 0,
+						});
+						this.clearPinReveal(key);
+						renderer.revealNode(firstSeg.id, "start");
+					}
 					return;
 				}
 
-				// When stepping up out of a tall pinned block, land cleanly on that block's top edge first
-				// instead of skipping both its top lines and any folded work head above it in one press.
+				// When stepping up out of a tall pinned block (or tall work-fold gap), land cleanly on its top edge
+				// first instead of skipping both its top lines and any folded work head above it in one press.
 				let nextCursor: VimScrollCursor;
-				if (
-					lines > 0 &&
-					prevCursor &&
-					prevSegIdx !== undefined &&
-					prevCursor.pinPct > 2 &&
-					nextDocRow < starts[prevSegIdx]!
-				) {
+				if (lines > 0 && prevCursor && prevSegIdx !== undefined && nextDocRow < starts[prevSegIdx]!) {
 					const seg = segments[prevSegIdx]!;
-					nextCursor = { segmentIndex: prevSegIdx, segmentId: seg.id, rowOffset: 0, pinPct: 0 };
+					if (seg.kind === "block" && prevCursor.pinPct > 2) {
+						nextCursor = { segmentIndex: prevSegIdx, segmentId: seg.id, rowOffset: 0, pinPct: 0 };
+					} else if (seg.kind === "gap" && prevCursor.rowOffset > 2) {
+						nextCursor = makeGapCursor(prevSegIdx, seg, 0, seg.gapPx);
+					} else {
+						nextCursor = resolveDocRowToCursor(segments, starts, Math.max(0, nextDocRow));
+					}
 				} else {
 					nextCursor = resolveDocRowToCursor(segments, starts, Math.max(0, nextDocRow));
 				}
 
-				// Anti-stall guard: on very tall blocks where small line deltas quantize to the same `%` stop,
-				// or on short blocks without a pin, always advance by at least 1% or 1 segment in the scroll direction.
+				// Anti-stall guard: on very tall blocks/gaps where small line deltas quantize to the same pin stop,
+				// or on short blocks without a pin, always advance by at least 1% / 1 line / 1 segment.
 				if (
 					prevCursor &&
 					prevSegIdx !== undefined &&
 					nextCursor.segmentIndex === prevSegIdx &&
-					nextCursor.pinPct === prevCursor.pinPct
+					nextCursor.pinPct === prevCursor.pinPct &&
+					nextCursor.pinGapOffsetPx === prevCursor.pinGapOffsetPx
 				) {
 					const seg = segments[prevSegIdx]!;
-					const minPinPct = Math.max(1, Math.ceil(seg.pinMinFraction * 100));
-					if (seg.pinParentId && seg.approxLines > 4) {
+					if (seg.kind === "gap") {
+						const prevPx = prevCursor.pinGapOffsetPx ?? computeGapPinOffsetPx(seg, prevCursor.rowOffset);
+						const stepPx = Math.max(16, Math.round(seg.gapPx / Math.max(1, seg.approxLines)));
+						if (lines > 0) {
+							if (prevPx < seg.gapPx) {
+								const nudgedPx = Math.min(seg.gapPx, prevPx + stepPx);
+								nextCursor = makeGapCursor(prevSegIdx, seg, rowOffsetForGapPinPx(seg, nudgedPx), nudgedPx);
+							} else if (prevSegIdx > 0) {
+								const prevSeg = segments[prevSegIdx - 1]!;
+								if (prevSeg.kind === "gap") {
+									nextCursor = makeGapCursor(prevSegIdx - 1, prevSeg, Math.max(0, prevSeg.approxLines - 1), 1);
+								} else {
+									const pct = prevSeg.pinParentId && prevSeg.approxLines > 4 ? 95 : 0;
+									nextCursor = {
+										segmentIndex: prevSegIdx - 1,
+										segmentId: prevSeg.id,
+										rowOffset: pct > 0 ? rowOffsetForPinPct(prevSeg, pct) : 0,
+										pinPct: pct,
+										...(pct > 0
+											? { pinParentId: prevSeg.pinParentId, pinPlacement: prevSeg.pinPlacement }
+											: {}),
+									};
+								}
+							}
+						} else if (prevPx > 1) {
+							const nudgedPx = Math.max(1, prevPx - stepPx);
+							nextCursor = makeGapCursor(prevSegIdx, seg, rowOffsetForGapPinPx(seg, nudgedPx), nudgedPx);
+						} else if (prevSegIdx < last) {
+							const nextSeg = segments[prevSegIdx + 1]!;
+							nextCursor =
+								nextSeg.kind === "gap"
+									? makeGapCursor(prevSegIdx + 1, nextSeg, 0, nextSeg.gapPx)
+									: { segmentIndex: prevSegIdx + 1, segmentId: nextSeg.id, rowOffset: 0, pinPct: 0 };
+						} else {
+							this.vimCursorByTab.delete(key);
+							this.requestBottomSnap(key);
+							return;
+						}
+					} else if (seg.pinParentId && seg.approxLines > 4) {
+						const minPinPct = Math.max(1, Math.ceil(seg.pinMinFraction * 100));
 						if (lines > 0) {
 							if (prevCursor.pinPct > minPinPct) {
 								const nudgedPct = prevCursor.pinPct - 1;
@@ -872,14 +1082,21 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 								nextCursor = { segmentIndex: prevSegIdx, segmentId: seg.id, rowOffset: 0, pinPct: 0 };
 							} else if (prevSegIdx > 0) {
 								const prevSeg = segments[prevSegIdx - 1]!;
-								const pct = prevSeg.pinParentId && prevSeg.approxLines > 4 ? 95 : 0;
-								nextCursor = {
-									segmentIndex: prevSegIdx - 1,
-									segmentId: prevSeg.id,
-									rowOffset: pct > 0 ? rowOffsetForPinPct(prevSeg, pct) : 0,
-									pinPct: pct,
-									...(pct > 0 ? { pinParentId: prevSeg.pinParentId, pinPlacement: prevSeg.pinPlacement } : {}),
-								};
+								if (prevSeg.kind === "gap") {
+									const entryOffset = Math.max(0, prevSeg.approxLines - Math.min(3, prevSeg.approxLines));
+									nextCursor = makeGapCursor(prevSegIdx - 1, prevSeg, entryOffset);
+								} else {
+									const pct = prevSeg.pinParentId && prevSeg.approxLines > 4 ? 95 : 0;
+									nextCursor = {
+										segmentIndex: prevSegIdx - 1,
+										segmentId: prevSeg.id,
+										rowOffset: pct > 0 ? rowOffsetForPinPct(prevSeg, pct) : 0,
+										pinPct: pct,
+										...(pct > 0
+											? { pinParentId: prevSeg.pinParentId, pinPlacement: prevSeg.pinPlacement }
+											: {}),
+									};
+								}
 							}
 						} else {
 							const nudgedPct = prevCursor.pinPct === 0 ? Math.max(minPinPct, 1) : prevCursor.pinPct + 1;
@@ -894,7 +1111,10 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 								};
 							} else if (prevSegIdx < last) {
 								const nextSeg = segments[prevSegIdx + 1]!;
-								nextCursor = { segmentIndex: prevSegIdx + 1, segmentId: nextSeg.id, rowOffset: 0, pinPct: 0 };
+								nextCursor =
+									nextSeg.kind === "gap"
+										? makeGapCursor(prevSegIdx + 1, nextSeg, 0, nextSeg.gapPx)
+										: { segmentIndex: prevSegIdx + 1, segmentId: nextSeg.id, rowOffset: 0, pinPct: 0 };
 							} else {
 								this.vimCursorByTab.delete(key);
 								this.requestBottomSnap(key);
@@ -909,14 +1129,23 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 							return;
 						}
 						const steppedSeg = segments[steppedIdx]!;
-						nextCursor = { segmentIndex: steppedIdx, segmentId: steppedSeg.id, rowOffset: 0, pinPct: 0 };
+						if (steppedSeg.kind === "gap") {
+							const entryOffset =
+								lines > 0 ? Math.max(0, steppedSeg.approxLines - Math.min(3, steppedSeg.approxLines)) : 0;
+							nextCursor = makeGapCursor(steppedIdx, steppedSeg, entryOffset);
+						} else {
+							nextCursor = { segmentIndex: steppedIdx, segmentId: steppedSeg.id, rowOffset: 0, pinPct: 0 };
+						}
 					}
 				}
 
 				this.vimCursorByTab.set(key, nextCursor);
 				this.clearBottomSentinel(key);
 
-				if (nextCursor.pinPct > 0 && nextCursor.pinParentId) {
+				if (
+					(nextCursor.pinGapOffsetPx && nextCursor.pinGapOffsetPx > 0) ||
+					(nextCursor.pinPct > 0 && nextCursor.pinParentId)
+				) {
 					const pinId = `t.${key}.vim.pin`;
 					const switchedParent = prevCursor?.pinParentId !== nextCursor.pinParentId;
 					this.activePinSettle = undefined;
@@ -928,30 +1157,53 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 					renderer.requestRender(true);
 				} else {
 					this.clearPinReveal(key);
+					const targetSeg = segments[nextCursor.segmentIndex]!;
 					const targetNodeId =
 						nextCursor.segmentIndex === 0 && lines > 0 && topClearanceId
 							? topClearanceId
-							: segments[nextCursor.segmentIndex]!.id;
-					renderer.revealNode(targetNodeId, "start");
+							: targetSeg.kind === "block"
+								? targetSeg.id
+								: findFallbackRevealId(segments, nextCursor);
+					if (targetNodeId) renderer.revealNode(targetNodeId, "start");
 				}
 			},
 			scrollToOldest: () => {
 				const key = tabKey();
 				const segments = segmentsForTab(key);
-				const target = this.lastTopClearanceNodeIdByTab.get(key) ?? segments[0]?.id;
-				if (!target) return;
+				const topClearanceId = this.lastTopClearanceNodeIdByTab.get(key);
+				const firstSeg = segments[0];
+				if (!topClearanceId && !firstSeg) return;
 				this.clearBottomSentinel(key);
-				this.clearPinReveal(key);
 				this.vimHighlightByTab.delete(key);
-				if (segments.length > 0) {
-					this.vimCursorByTab.set(key, {
-						segmentIndex: 0,
-						segmentId: segments[0]!.id,
-						rowOffset: 0,
-						pinPct: 0,
-					});
+				if (topClearanceId) {
+					this.clearPinReveal(key);
+					if (firstSeg) {
+						this.vimCursorByTab.set(
+							key,
+							firstSeg.kind === "gap"
+								? makeGapCursor(0, firstSeg, 0, firstSeg.gapPx)
+								: { segmentIndex: 0, segmentId: firstSeg.id, rowOffset: 0, pinPct: 0 },
+						);
+					}
+					renderer.revealNode(topClearanceId, "start");
+					return;
 				}
-				renderer.revealNode(target, "start");
+				if (firstSeg!.kind === "gap") {
+					const topCursor = makeGapCursor(0, firstSeg!, 0, firstSeg!.gapPx);
+					this.vimCursorByTab.set(key, topCursor);
+					this.activePinSettle = undefined;
+					this.pendingPinReveal = { tabId: key, pinId: `t.${key}.vim.pin`, needsSettleFollowUp: true };
+					renderer.requestRender(true);
+					return;
+				}
+				this.clearPinReveal(key);
+				this.vimCursorByTab.set(key, {
+					segmentIndex: 0,
+					segmentId: firstSeg!.id,
+					rowOffset: 0,
+					pinPct: 0,
+				});
+				renderer.revealNode(firstSeg!.id, "start");
 			},
 			scrollToNewest: () => {
 				const key = tabKey();
@@ -1373,13 +1625,19 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			context,
 		});
 		const safeScrollTargets = chat.scrollTargets.filter((target) => !target.inWorkFold);
-		const scrollSegments = buildVimScrollSegments(safeScrollTargets);
+		const scrollMetrics = resolveScrollMetrics(context);
+		const { segments: scrollSegments, unsegmentedTrailingGapRows } = buildVimScrollSegments(
+			safeScrollTargets,
+			chat.trailingGapRows ?? 0,
+			chat.trailingGapPx ?? 0,
+			scrollMetrics.linePx,
+		);
 		if (chat.tailRevealNodeId) this.lastTailRevealNodeIdByTab.set(tabId, chat.tailRevealNodeId);
 		else this.lastTailRevealNodeIdByTab.delete(tabId);
 		if (chat.topClearanceNodeId) this.lastTopClearanceNodeIdByTab.set(tabId, chat.topClearanceNodeId);
 		else this.lastTopClearanceNodeIdByTab.delete(tabId);
 		this.lastScrollSegmentsByTab.set(tabId, scrollSegments);
-		this.lastTrailingGapRowsByTab.set(tabId, chat.trailingGapRows ?? 0);
+		this.lastTrailingGapRowsByTab.set(tabId, unsegmentedTrailingGapRows);
 		this.lastUserMessagesByTab.set(tabId, chat.userMessages);
 		const viewportSizeKey = `${context.cols}:${context.rows}`;
 		const prevViewportSizeKey = this.vimViewportSizeByTab.get(tabId);
@@ -1404,18 +1662,78 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 		let settleIds = chat.settleIds;
 		const isWelcomeOnly = mainNodes.length === 1 && mainNodes[0]!.p?.role === "omp.welcome";
 
-		// Mount the single transient `%` scroll pin inside the active Vim target when scrolled inside a block.
+		// Mount the single transient scroll pin inside the active Vim target when scrolled inside a block or work-fold gap.
 		const activeVimCursor = inVimMode ? this.vimCursorByTab.get(tabId) : undefined;
 		const wantsPinReveal = this.pendingPinReveal?.tabId === tabId ? this.pendingPinReveal : undefined;
 		if (wantsPinReveal) this.pendingPinReveal = undefined;
-		if (inVimMode && activeVimCursor && activeVimCursor.pinPct > 0 && activeVimCursor.pinParentId && !isWelcomeOnly) {
+		let vimPinStylesheet: { readonly name: string; readonly css: string } | undefined;
+		if (
+			inVimMode &&
+			activeVimCursor &&
+			activeVimCursor.pinGapOffsetPx &&
+			activeVimCursor.pinGapOffsetPx > 0 &&
+			!isWelcomeOnly
+		) {
+			const pinId = `t.${tabId}.vim.pin`;
+			const gapOffsetPx = activeVimCursor.pinGapOffsetPx;
+			const pinMark = `g${gapOffsetPx}`;
+			let injected = false;
+			let mountedParentId = activeVimCursor.pinParentId;
+			if (activeVimCursor.pinParentId) {
+				const res = injectVimScrollPin(
+					mainNodes,
+					activeVimCursor.pinParentId,
+					activeVimCursor.pinPlacement ?? "start",
+					pinId,
+					pinMark,
+				);
+				mainNodes = res.nodes;
+				injected = res.injected;
+				if (injected && settleIds.includes(activeVimCursor.pinParentId)) {
+					settleIds = settleIds.filter((id) => id !== activeVimCursor.pinParentId);
+				}
+			}
+			if (!injected) {
+				const anchorId = `t.${tabId}.vim.gap-anchor`;
+				const res = injectVimGapAnchorPin(mainNodes, activeVimCursor.gapAnchorBeforeId, anchorId, pinId, pinMark);
+				mainNodes = res.nodes;
+				injected = res.injected;
+				mountedParentId = anchorId;
+			}
+			if (injected) {
+				vimPinStylesheet = {
+					name: MPI_VIM_PIN_STYLESHEET_NAME,
+					css: buildVimGapPinStylesheet(gapOffsetPx, pinMark),
+				};
+				if (wantsPinReveal && this.boundRenderer) {
+					this.boundRenderer.revealNode(pinId, "start", false);
+					if (wantsPinReveal.needsSettleFollowUp && mountedParentId) {
+						this.activePinSettle = {
+							tabId,
+							surfaceId: this.boundRenderer.getInlineSurfaceId(),
+							ackSeq: this.boundRenderer.getInlineSurfaceSeq() + 1,
+							pinId,
+							parentId: mountedParentId,
+							pinPct: 0,
+							pinGapOffsetPx: gapOffsetPx,
+						};
+					}
+				}
+			}
+		} else if (
+			inVimMode &&
+			activeVimCursor &&
+			activeVimCursor.pinPct > 0 &&
+			activeVimCursor.pinParentId &&
+			!isWelcomeOnly
+		) {
 			const pinId = `t.${tabId}.vim.pin`;
 			const injected = injectVimScrollPin(
 				mainNodes,
 				activeVimCursor.pinParentId,
 				activeVimCursor.pinPlacement ?? "start",
 				pinId,
-				activeVimCursor.pinPct,
+				`p${activeVimCursor.pinPct}`,
 			);
 			mainNodes = injected.nodes;
 			if (injected.injected && settleIds.includes(activeVimCursor.pinParentId)) {
@@ -1435,18 +1753,12 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 						};
 					}
 				} else {
-					const matchedSeg = scrollSegments.find((seg) => seg.id === activeVimCursor.segmentId);
-					const fallbackId =
-						matchedSeg?.id ?? scrollSegments[activeVimCursor.segmentIndex]?.id ?? activeVimCursor.segmentId;
-					this.boundRenderer.revealNode(fallbackId, "start", false);
+					const fallbackId = findFallbackRevealId(scrollSegments, activeVimCursor);
+					if (fallbackId) this.boundRenderer.revealNode(fallbackId, "start", false);
 				}
 			}
 		} else if (wantsPinReveal && this.boundRenderer) {
-			const fallbackId = activeVimCursor
-				? (scrollSegments.find((seg) => seg.id === activeVimCursor.segmentId)?.id ??
-					scrollSegments[activeVimCursor.segmentIndex]?.id ??
-					activeVimCursor.segmentId)
-				: undefined;
+			const fallbackId = findFallbackRevealId(scrollSegments, activeVimCursor);
 			if (fallbackId) this.boundRenderer.revealNode(fallbackId, "start", false);
 		}
 
@@ -1487,9 +1799,16 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			context,
 		});
 
-		const dynamicStylesheets = drawerLayout?.splitReflow
-			? [{ name: MPI_DRAWER_STYLESHEET_NAME, css: buildDrawerInsetStylesheet(drawerLayout.widthPct) }]
-			: undefined;
+		const dynamicStylesheets: Array<{ readonly name: string; readonly css: string }> = [];
+		if (drawerLayout?.splitReflow) {
+			dynamicStylesheets.push({
+				name: MPI_DRAWER_STYLESHEET_NAME,
+				css: buildDrawerInsetStylesheet(drawerLayout.widthPct),
+			});
+		}
+		if (vimPinStylesheet) {
+			dynamicStylesheets.push(vimPinStylesheet);
+		}
 
 		return {
 			main: mainNodes,
@@ -1497,7 +1816,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			layer,
 			focusId: this.overlayProjector.getActiveFocusId() ?? dockResult.focusId,
 			settleIds,
-			...(dynamicStylesheets ? { stylesheets: dynamicStylesheets } : {}),
+			...(dynamicStylesheets.length > 0 ? { stylesheets: dynamicStylesheets } : {}),
 		};
 	}
 

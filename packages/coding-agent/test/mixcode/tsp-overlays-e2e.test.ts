@@ -2100,6 +2100,237 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 		}
 	});
 
+	it("steps smoothly with j/k across large .sf-work-shots galleries and trailing work-folds via negative-top mpi.vim.pin", () => {
+		const pngBuf = Buffer.alloc(24);
+		pngBuf.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+		pngBuf.writeUInt32BE(13, 8);
+		pngBuf.write("IHDR", 12, "ascii");
+		pngBuf.writeUInt32BE(1320, 16);
+		pngBuf.writeUInt32BE(960, 20);
+		const pngB64 = pngBuf.toString("base64");
+		const makeHost = (sm: SessionManager, tabId: string, rows = 36) => {
+			const peer = new SimulatedTernPeer();
+			peer.columns = 166;
+			peer.rows = rows;
+			const adapter = new TspTerminalAdapter(peer, {
+				capabilities: normalizeTspCapabilities({
+					r: "hello",
+					v: 1,
+					term: "tern",
+					features: ["styles", "flow", "font", "aside", "scroll"],
+					apc: peer.apcLimit,
+					credits: 2,
+					cols: 166,
+					cell: { w: 16, h: 33 },
+					dark: true,
+				}),
+			});
+			const renderer = new TuiTspRenderer(adapter, false, undefined, {
+				surfaceId: "mpi-main",
+				screenSurfaceId: "mpi-home",
+			});
+			let vimActive = true;
+			const editor = new MixcodePromptEditor(renderer, getEditorTheme(), KeybindingsManager.create());
+			editor.setCardChrome(() => ({ title: "Prompt", contextText: "", vimMode: vimActive }));
+			const footerData: ReadonlyFooterDataProvider = {
+				getGitBranch: () => "main",
+				getExtensionStatuses: () => new Map(),
+				getAvailableProviderCount: () => 1,
+				onBranchChange: () => () => {},
+			};
+			const session = {
+				sessionManager: sm,
+				model: { provider: "anthropic", id: "claude-sonnet-4-5", contextWindow: 200_000 },
+				thinkingLevel: "off",
+				isStreaming: false,
+				isBashRunning: false,
+				isCompacting: false,
+				getContextUsage: () => undefined,
+			} as unknown as AgentSession;
+			const bridge = new TspInteractiveBridge({
+				getUi: () => renderer,
+				getSession: () => session,
+				getFooterData: () => footerData,
+				getActiveTabId: () => tabId,
+				getTabBarModel: () => undefined,
+				getEditor: () => editor,
+				getStreamingMessage: () => undefined,
+				getWorkingMessage: () => undefined,
+				getPendingMessages: () => [],
+				getToolOutputExpanded: () => false,
+				getHideThinkingBlock: () => false,
+				isWidgetDrawerOpen: () => false,
+				closeWidgetDrawer: () => {},
+				getTabWidgets: () => [],
+				getHomeState: () => ({ active: false, mode: "launcher", version: "1.0.0", workdir: "/tmp" }),
+				onSelectTab: () => {},
+				onHomeSelectAgent: () => {},
+				onHomeAttachAgent: () => {},
+				onHomeAction: () => {},
+				onSendPrompt: () => {},
+				onExitVimMode: () => {
+					vimActive = false;
+				},
+			});
+			renderer.start();
+			bridge.attachIfActive();
+			renderer.renderNow();
+			const vimState = { active: true, topArmed: false, enterArmedAt: undefined as number | undefined };
+			const ctrl = bridge.createVimController(
+				() => vimState,
+				() => {},
+			)!;
+			return {
+				peer,
+				renderer,
+				ctrl,
+				setVimActive: (next: boolean) => {
+					vimActive = next;
+				},
+			};
+		};
+
+		const appendReadImages = (sm: SessionManager, count: number, startTs: number) => {
+			for (let i = 0; i < count; i++) {
+				const id = `shot_${startTs}_${i}`;
+				sm.appendMessage({
+					role: "assistant",
+					content: [{ type: "toolCall", id, name: "read", arguments: { path: `shot-${i}.png` } }],
+					api: "anthropic-messages",
+					provider: "anthropic",
+					model: "claude-sonnet-4-5",
+					usage: {
+						input: 5,
+						output: 5,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 10,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					},
+					stopReason: "toolUse",
+					timestamp: startTs + i * 20,
+				});
+				sm.appendMessage({
+					role: "toolResult",
+					toolCallId: id,
+					toolName: "read",
+					content: [
+						{ type: "text", text: "Read image file [image/png]" },
+						{ type: "image", data: pngB64, mimeType: "image/png" },
+					],
+					isError: false,
+					timestamp: startTs + i * 20 + 10,
+				});
+			}
+		};
+
+		// 1. 21-image folded gallery between a short user prompt and a short assistant reply.
+		const smMid = SessionManager.inMemory("/tmp");
+		smMid.appendMessage({ role: "user", content: "最后实机截图给我展示前后效果", timestamp: 100 });
+		appendReadImages(smMid, 21, 200);
+		smMid.appendMessage({
+			role: "assistant",
+			content: [
+				{
+					type: "text",
+					text: Array.from({ length: 30 }, (_, i) => `Summary line ${i + 1}: verified screenshot ${i + 1}.`).join(
+						"\n\n",
+					),
+				},
+			],
+			api: "anthropic-messages",
+			provider: "anthropic",
+			model: "claude-sonnet-4-5",
+			usage: {
+				input: 10,
+				output: 10,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 20,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "stop",
+			timestamp: 2000,
+		});
+
+		const mid = makeHost(smMid, "tab-shots");
+		// Start at the oldest block (`u1`) and press `j` repeatedly: must step smoothly through the gap gallery.
+		mid.ctrl.scrollToOldest();
+		mid.renderer.renderNow();
+
+		const downGapPx: number[] = [];
+		for (let step = 0; step < 8; step++) {
+			const beforeFrameCount = mid.peer.frames.length;
+			mid.ctrl.scrollLines(-3);
+			mid.renderer.renderNow();
+			const deltaFrames = mid.peer.frames.slice(beforeFrameCount);
+			const sheet = deltaFrames.find((fr) => fr.verb === "s" && fr.body.name === "mpi-vim-pin");
+			expect(sheet).toBeDefined();
+			const ops = deltaFrames.filter((fr) => fr.verb === "f").flatMap((fr) => (fr.body.ops as unknown[][]) ?? []);
+			const reveal = ops.find((op) => op[0] === "reveal");
+			expect(reveal?.[1]).toBe("t.tab-shots.vim.pin");
+			// Never reveal a folded tool node (which would force Tern to expand the work-fold).
+			expect(String(reveal?.[1])).not.toContain(".tool.");
+			const css = String(sheet!.body.css);
+			const m = /\[data-mark='g(\d+)'\]\{top:-(\d+)px\}/.exec(css);
+			expect(m).not.toBeNull();
+			expect(m![1]).toBe(m![2]);
+			downGapPx.push(Number.parseInt(m![2]!, 10));
+		}
+		for (let i = 1; i < downGapPx.length; i++) {
+			expect(downGapPx[i]!).toBeLessThan(downGapPx[i - 1]!);
+			expect(downGapPx[i - 1]! - downGapPx[i]!).toBeLessThanOrEqual(80);
+		}
+
+		// Now step back UP with `k`: pixel offset above `a1` must increase monotonically.
+		const upGapPx: number[] = [];
+		for (let step = 0; step < 5; step++) {
+			const beforeFrameCount = mid.peer.frames.length;
+			mid.ctrl.scrollLines(3);
+			mid.renderer.renderNow();
+			const deltaFrames = mid.peer.frames.slice(beforeFrameCount);
+			const sheet = deltaFrames.find((fr) => fr.verb === "s" && fr.body.name === "mpi-vim-pin");
+			expect(sheet).toBeDefined();
+			const m = /top:-(\d+)px/.exec(String(sheet!.body.css));
+			expect(m).not.toBeNull();
+			upGapPx.push(Number.parseInt(m![1]!, 10));
+		}
+		for (let i = 1; i < upGapPx.length; i++) {
+			expect(upGapPx[i]!).toBeGreaterThan(upGapPx[i - 1]!);
+			expect(upGapPx[i]! - upGapPx[i - 1]!).toBeLessThanOrEqual(80);
+		}
+
+		// Leaving Vim must remove mpi.vim.pin and clear the dynamic mpi-vim-pin stylesheet.
+		const beforeExit = mid.peer.frames.length;
+		mid.setVimActive(false);
+		mid.renderer.renderNow();
+		const exitFrames = mid.peer.frames.slice(beforeExit);
+		const clearedSheet = exitFrames.find((fr) => fr.verb === "s" && fr.body.name === "mpi-vim-pin");
+		expect(clearedSheet?.body.css).toBe("");
+		const exitOps = exitFrames.filter((fr) => fr.verb === "f").flatMap((fr) => (fr.body.ops as unknown[][]) ?? []);
+		expect(exitOps).toContainEqual(["del", "t.tab-shots.vim.pin"]);
+		expect(mid.peer.violations).toEqual([]);
+		mid.renderer.stop();
+
+		// 2. Trailing 21-image folded gallery at the end of the session (no following assistant block).
+		const smTail = SessionManager.inMemory("/tmp");
+		smTail.appendMessage({ role: "user", content: "Inspect trailing gallery", timestamp: 100 });
+		appendReadImages(smTail, 21, 200);
+		const tail = makeHost(smTail, "tab-tail-shots", 28);
+		const beforeTailK = tail.peer.frames.length;
+		tail.ctrl.scrollLines(3);
+		tail.renderer.renderNow();
+		const tailFrames = tail.peer.frames.slice(beforeTailK);
+		const tailOps = tailFrames.filter((fr) => fr.verb === "f").flatMap((fr) => (fr.body.ops as unknown[][]) ?? []);
+		expect(tailOps.some((op) => op[0] === "add" && op[1] === "t.tab-tail-shots.vim.gap-anchor")).toBe(true);
+		const tailReveal = tailOps.find((op) => op[0] === "reveal");
+		expect(tailReveal?.[1]).toBe("t.tab-tail-shots.vim.pin");
+		const tailSheet = tailFrames.find((fr) => fr.verb === "s" && fr.body.name === "mpi-vim-pin");
+		expect(String(tailSheet?.body.css)).toMatch(/top:-\d+px/);
+		expect(tail.peer.violations).toEqual([]);
+		tail.renderer.stop();
+	});
+
 	it("renders B+ resizable split drawer with left reflow on wide viewports, drag persistence, reset, fold, and narrow floating fallback", () => {
 		const peer = new SimulatedTernPeer();
 		peer.columns = 145; // 145 * 8 = 1160px (>= 960px wide reflow)
