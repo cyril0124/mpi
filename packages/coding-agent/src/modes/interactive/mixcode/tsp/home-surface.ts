@@ -95,6 +95,7 @@ export interface HomeSurfaceEventHandlers {
 	readonly onJumpToEdge?: (edge: "start" | "end") => void;
 	readonly onSubmitPrompt: (text: string) => void;
 	readonly onSelectAutocomplete?: (index: number) => void;
+	readonly onDismissAutocomplete?: () => void;
 	readonly onOpenModelPicker?: () => void;
 	readonly onOpenWorkdirPicker?: () => void;
 	readonly onOpenThinkingPicker?: () => void;
@@ -1083,6 +1084,7 @@ export class TspHomeSurfaceProjector {
 				onOpenTabJump: handlers.onOpenTabJump,
 				onSendPrompt: handlers.onSubmitPrompt,
 				onSelectAutocomplete: handlers.onSelectAutocomplete,
+				onDismissAutocomplete: handlers.onDismissAutocomplete,
 				onOpenModelPicker: handlers.onOpenModelPicker,
 				onOpenThinkingPicker: handlers.onOpenThinkingPicker,
 				onOpenDraftEditor: handlers.onOpenDraftEditor,

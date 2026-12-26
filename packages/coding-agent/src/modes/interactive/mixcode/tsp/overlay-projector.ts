@@ -45,10 +45,28 @@ const TSP_SELECTOR_OVERLAY_ID = "mpi.selector.overlay";
 
 /** Minimum viewport width (px) for true side-by-side split reflow; narrower falls back to floating overlay. */
 const TSP_WIDGET_DRAWER_SPLIT_REFLOW_MIN_PX = 960;
+/** Viewport width (px) at or below which TSP activates compact phone adaptations (full sheets, mobile autocomplete). */
+export const TSP_MOBILE_MAX_PX = 600;
+
+/**
+ * Estimate logical CSS viewport width in pixels from terminal columns and cell aspect ratio.
+ * Tern reports `capabilities.cell` in physical pixels (scaled by DPR and font zoom), so deriving
+ * cell width from the `w / h` ratio cancels both DPR and zoom into unzoomed surface CSS px.
+ */
+export function estimateTspViewportPx(context: TspRenderContext): number {
+	const cell = context.capabilities.cell;
+	const effectiveCellW =
+		cell && typeof cell.w === "number" && cell.w > 0 && typeof cell.h === "number" && cell.h > 0
+			? Math.min(8, Math.max(5.5, 16.8 * (cell.w / cell.h)))
+			: 8;
+	return Math.max(320, Math.round(context.cols * effectiveCellW));
+}
 
 export interface WidgetDrawerLayout {
 	/** True on wide viewports where Chat & Composer reflow left with zero occlusion. */
 	readonly splitReflow: boolean;
+	/** True on phone-sized viewports (`<= 600px`) where the drawer becomes a full-width modal sheet. */
+	readonly fullSheet: boolean;
 	/** Right panel share in `(0, 1)` (4 decimal places, matching Tern `split` event precision). */
 	readonly ratio: number;
 	/** Left transparent pane share (`1 - ratio`). */
@@ -73,28 +91,31 @@ function roundRatio(value: number): number {
 
 /** Compute responsive B+ split-drawer geometry from viewport capabilities and optional dragged width. */
 export function resolveWidgetDrawerLayout(context: TspRenderContext, customWidthCols?: number): WidgetDrawerLayout {
-	const cellW = Math.max(6, context.capabilities.cell?.w ?? 8);
-	const viewportPx = Math.max(320, context.cols * cellW);
+	const viewportPx = estimateTspViewportPx(context);
 	const splitReflow = viewportPx >= TSP_WIDGET_DRAWER_SPLIT_REFLOW_MIN_PX;
+	const fullSheet = viewportPx <= TSP_MOBILE_MAX_PX;
 
 	const minRatio = roundRatio(Math.min(0.42, Math.max(0.2, 240 / viewportPx)));
 	const maxRatio = splitReflow ? 0.58 : 0.72;
 	const defaultRatio = roundRatio(Math.min(0.42, Math.max(0.28, 430 / viewportPx)));
 
-	const isCustomWidth = customWidthCols !== undefined && Number.isFinite(customWidthCols) && customWidthCols > 0;
+	const isCustomWidth =
+		!fullSheet && customWidthCols !== undefined && Number.isFinite(customWidthCols) && customWidthCols > 0;
 	const rawRatio = isCustomWidth && context.cols > 0 ? customWidthCols / context.cols : defaultRatio;
 	const ratio = roundRatio(Math.max(minRatio, Math.min(maxRatio, rawRatio)));
 	const leftRatio = roundRatio(1 - ratio);
 	const widthPct = Math.max(20, Math.min(65, Math.round(ratio * 100)));
 
-	const panelPx = viewportPx * ratio;
-	const compact = panelPx < 340;
-	const bodyPaddingPx = compact ? 20 : 28;
-	const monoCellW = Math.max(8, cellW);
-	const bodyCols = Math.max(20, Math.floor((panelPx - bodyPaddingPx - 8) / monoCellW));
+	const panelPx = fullSheet ? viewportPx : viewportPx * ratio;
+	const compact = !fullSheet && panelPx < 340;
+	const bodyPaddingPx = fullSheet ? 48 : compact ? 20 : 28;
+	const bodyCols = fullSheet
+		? Math.max(24, Math.floor((panelPx - bodyPaddingPx) / 8))
+		: Math.max(20, Math.floor((panelPx - bodyPaddingPx - 8) / 8));
 
 	return {
 		splitReflow,
+		fullSheet,
 		ratio,
 		leftRatio,
 		minRatio,
@@ -317,6 +338,7 @@ export class TspOverlayProjector {
 	private readonly drawerRowHitByNodeId = new Map<string, TspWidgetRowHit>();
 	private readonly drawerCustomWidgets = new Map<string, TspRenderable>();
 	private hasModalBlockingDrawer = false;
+	private hasModalWidgetSheet = false;
 	private lastDrawerActiveKeys: string[] = [];
 	private lastViewportCols = 120;
 
@@ -328,6 +350,11 @@ export class TspOverlayProjector {
 	/** Whether the currently projected layer contains any modal overlay blocking background interaction. */
 	hasBlockingModal(): boolean {
 		return this.hasModalBlockingDrawer;
+	}
+
+	/** Whether the widget drawer is currently projected as a full-width modal sheet (phone viewport). */
+	hasModalWidgetDrawer(): boolean {
+		return this.hasModalWidgetSheet;
 	}
 
 	private getStableOverlayNumber(component: Component): number {
@@ -414,10 +441,16 @@ export class TspOverlayProjector {
 			nativeSelectorOverlays.some((node) => node.p?.modal !== false) ||
 			selectorChildren.length > 0 ||
 			hasCapturingTrackedOverlay;
+		const drawerLayout = widgetDrawer?.open
+			? resolveWidgetDrawerLayout(context, widgetDrawer.customWidthCols)
+			: undefined;
+		const drawerFullSheet = drawerLayout?.fullSheet === true;
 		this.hasModalBlockingDrawer = hasModalOverlay;
+		this.hasModalWidgetSheet = drawerFullSheet && !hasModalOverlay;
 
-		// Omit top-pinned tab bar whenever a modal overlay is active (Tern cannot match `.sf-layer:has(...)`).
-		if (tabBarNode && !hasModalOverlay) {
+		// Omit top-pinned tab bar whenever a modal overlay or full-width widget sheet is active
+		// (Tern cannot match `.sf-layer:has(...)`).
+		if (tabBarNode && !hasModalOverlay && !drawerFullSheet) {
 			layer.push(tabBarNode);
 		}
 
@@ -426,15 +459,16 @@ export class TspOverlayProjector {
 		}
 
 		// Right-edge resizable inspector panel for WidgetPanel when toggled open.
-		// Wide viewports use true side-by-side reflow (via `mpi.drawer.inset` in main/dock);
-		// narrow viewports (< 960px) float cleanly over the right edge without crushing chat.
+		// Wide viewports use true side-by-side reflow (via `mpi-drawer` stylesheet);
+		// mid-width viewports (600..960px) float over the right edge; phones (<= 600px)
+		// promote the drawer to a full-width native modal bottom sheet.
 		this.drawerCardKeyByNodeId.clear();
 		this.drawerRowHitByNodeId.clear();
 		this.drawerCustomWidgets.clear();
 		this.lastDrawerActiveKeys = [];
 		this.lastViewportCols = Math.max(1, context.cols);
-		if (widgetDrawer?.open) {
-			const layout = resolveWidgetDrawerLayout(context, widgetDrawer.customWidthCols);
+		if (widgetDrawer?.open && drawerLayout) {
+			const layout = drawerLayout;
 			const bodyChildren: TspNode[] = [];
 			const activeKeys: string[] = [];
 			let activeCount = 0;
@@ -464,152 +498,217 @@ export class TspOverlayProjector {
 						: `${count} widget${count === 1 ? "" : "s"}`;
 			const allCollapsed = activeKeys.length > 0 && activeKeys.every((k) => this.drawerCollapsedKeys.has(k));
 			const closeBtnId = `${TSP_WIDGET_DRAWER_ID}.close`;
-			const headerNodes: TspNode[] = [
-				{
-					id: `${TSP_WIDGET_DRAWER_ID}.ic`,
-					k: "icon",
-					p: { name: "sidebar", role: "mpi.widget-drawer.ic" },
-				},
-				{
-					id: `${TSP_WIDGET_DRAWER_ID}.title`,
-					k: "text",
-					p: { text: "Widgets", role: "mpi.widget-drawer.title", wrap: "none" },
-				},
-				...(meta
-					? [
-							{
-								id: `${TSP_WIDGET_DRAWER_ID}.meta`,
-								k: "text",
-								p: { text: meta, role: "mpi.widget-drawer.meta", wrap: "none" },
-							} satisfies TspNode,
-						]
-					: []),
-				{
-					id: `${TSP_WIDGET_DRAWER_ID}.head.sp`,
-					k: "spacer",
-					p: { size: "xs", grow: 1 },
-				},
-				...(layout.isCustomWidth
-					? [
-							{
-								id: `${TSP_WIDGET_DRAWER_ID}.reset`,
-								k: "button",
-								p: {
-									text: "Reset",
-									size: "sm",
-									variant: "quiet",
-									role: "mpi.widget-drawer.action",
-									title: "Reset panel width to default",
-									actions: { click: "drawer-reset-width" },
-								},
-							} satisfies TspNode,
-						]
-					: []),
-				...(count >= 2
-					? [
-							{
-								id: `${TSP_WIDGET_DRAWER_ID}.foldall`,
-								k: "button",
-								p: {
-									text: allCollapsed ? "Expand" : "Fold",
-									size: "sm",
-									variant: "quiet",
-									role: "mpi.widget-drawer.action",
-									title: allCollapsed ? "Expand all widget sections" : "Collapse all widget sections",
-									actions: { click: allCollapsed ? "drawer-expand-all" : "drawer-fold-all" },
-								},
-							} satisfies TspNode,
-						]
-					: []),
-				{
-					id: closeBtnId,
-					k: "button",
-					p: {
-						icon: "x",
-						size: "sm",
-						variant: "quiet",
-						aria: "Close widgets drawer",
-						title: "Close (→) · Drag left edge to resize",
-						actions: { click: "close-drawer" },
-					},
-				},
-			];
-
-			const panelMarks: string[] = [];
-			if (layout.compact) panelMarks.push("compact");
-			if (!layout.splitReflow) panelMarks.push("floating");
-			const panelMark = panelMarks.length > 0 ? panelMarks.join(" ") : undefined;
-			const tabBarRows = Math.min(5, Math.max(0, widgetDrawer.tabBarRows ?? 0));
-
 			const bodyContent: TspNode[] =
 				bodyChildren.length > 0
 					? bodyChildren
 					: [{ id: "mpi.drawer.empty", k: "empty", p: { title: "No active widgets" } }];
 
-			if (context.capabilities.kinds.has("split")) {
-				layer.push({
-					id: TSP_WIDGET_DRAWER_SPLIT_ID,
-					k: "split",
-					p: {
-						key: "mpi.widget.drawer",
-						role: "mpi.widget-drawer.split",
-						mark: `rows-${tabBarRows}`,
-						variant: "hairline",
-						dir: "row",
-						sizes: [layout.leftRatio, layout.ratio],
-						min: [roundRatio(1 - layout.maxRatio), layout.minRatio],
-						grow: 1,
+			if (layout.fullSheet) {
+				const footId = `${TSP_WIDGET_DRAWER_ID}.foot`;
+				const footChildren: TspNode[] = [];
+				if (count >= 2) {
+					footChildren.push({
+						id: `${TSP_WIDGET_DRAWER_ID}.foldall`,
+						k: "button",
+						p: {
+							text: allCollapsed ? "Expand all" : "Collapse all",
+							variant: "quiet",
+							actions: { click: allCollapsed ? "drawer-expand-all" : "drawer-fold-all" },
+						},
+					});
+				}
+				footChildren.push(
+					{ id: `${footId}.sp`, k: "spacer", p: { size: "xs", grow: 1 } },
+					{
+						id: `${TSP_WIDGET_DRAWER_ID}.foot.close`,
+						k: "button",
+						p: {
+							text: "Close",
+							variant: "primary",
+							actions: { click: "close-drawer" },
+						},
 					},
-					c: [
-						{
-							id: `${TSP_WIDGET_DRAWER_ID}.void`,
-							k: "spacer",
-							p: { size: "xs", role: "mpi.widget-drawer.void" },
-						},
-						{
-							id: TSP_WIDGET_DRAWER_ID,
-							k: "col",
-							p: {
-								role: "mpi.widget-drawer.panel",
-								...(panelMark ? { mark: panelMark } : {}),
-								gap: "none",
-							},
-							c: [
-								{
-									id: `${TSP_WIDGET_DRAWER_ID}.head`,
-									k: "row",
-									p: { role: "mpi.widget-drawer.head", align: "center", gap: "xs" },
-									c: headerNodes,
-								},
-								{
-									id: `${TSP_WIDGET_DRAWER_ID}.body`,
-									k: "col",
-									p: { role: "mpi.widget-drawer.body", gap: "none" },
-									c: bodyContent,
-								},
-							],
-						},
-					],
-				});
-			} else {
+				);
 				layer.push({
 					id: TSP_WIDGET_DRAWER_ID,
 					k: "overlay",
 					p: {
-						side: "right",
-						variant: "edge",
-						size: layout.ratio,
-						modal: false,
+						anchor: "center",
+						size: "full",
+						modal: true,
 						icon: "sidebar",
 						head: "Widgets",
 						...(meta ? { meta } : {}),
 						end: closeBtnId,
-						role: "mpi.widget-drawer",
-						...(panelMark ? { mark: panelMark } : {}),
+						foot: footId,
+						role: "mpi.widget-drawer.sheet",
 						actions: { outside: "close-drawer" },
 					},
-					c: [headerNodes[headerNodes.length - 1]!, ...bodyContent],
+					c: [
+						{
+							id: closeBtnId,
+							k: "button",
+							p: {
+								icon: "x",
+								text: "Done",
+								size: "sm",
+								variant: "quiet",
+								aria: "Close widgets",
+								actions: { click: "close-drawer" },
+							},
+						},
+						...bodyContent,
+						{
+							id: footId,
+							k: "row",
+							p: { role: "mpi.widget-drawer.foot", align: "center", gap: "sm" },
+							c: footChildren,
+						},
+					],
 				});
+			} else {
+				const headerNodes: TspNode[] = [
+					{
+						id: `${TSP_WIDGET_DRAWER_ID}.ic`,
+						k: "icon",
+						p: { name: "sidebar", role: "mpi.widget-drawer.ic" },
+					},
+					{
+						id: `${TSP_WIDGET_DRAWER_ID}.title`,
+						k: "text",
+						p: { text: "Widgets", role: "mpi.widget-drawer.title", wrap: "none" },
+					},
+					...(meta
+						? [
+								{
+									id: `${TSP_WIDGET_DRAWER_ID}.meta`,
+									k: "text",
+									p: { text: meta, role: "mpi.widget-drawer.meta", wrap: "none" },
+								} satisfies TspNode,
+							]
+						: []),
+					{
+						id: `${TSP_WIDGET_DRAWER_ID}.head.sp`,
+						k: "spacer",
+						p: { size: "xs", grow: 1 },
+					},
+					...(layout.isCustomWidth
+						? [
+								{
+									id: `${TSP_WIDGET_DRAWER_ID}.reset`,
+									k: "button",
+									p: {
+										text: "Reset",
+										size: "sm",
+										variant: "quiet",
+										role: "mpi.widget-drawer.action",
+										title: "Reset panel width to default",
+										actions: { click: "drawer-reset-width" },
+									},
+								} satisfies TspNode,
+							]
+						: []),
+					...(count >= 2
+						? [
+								{
+									id: `${TSP_WIDGET_DRAWER_ID}.foldall`,
+									k: "button",
+									p: {
+										text: allCollapsed ? "Expand" : "Fold",
+										size: "sm",
+										variant: "quiet",
+										role: "mpi.widget-drawer.action",
+										title: allCollapsed ? "Expand all widget sections" : "Collapse all widget sections",
+										actions: { click: allCollapsed ? "drawer-expand-all" : "drawer-fold-all" },
+									},
+								} satisfies TspNode,
+							]
+						: []),
+					{
+						id: closeBtnId,
+						k: "button",
+						p: {
+							icon: "x",
+							size: "sm",
+							variant: "quiet",
+							aria: "Close widgets drawer",
+							title: "Close (→) · Drag left edge to resize",
+							actions: { click: "close-drawer" },
+						},
+					},
+				];
+
+				const panelMarks: string[] = [];
+				if (layout.compact) panelMarks.push("compact");
+				if (!layout.splitReflow) panelMarks.push("floating");
+				const panelMark = panelMarks.length > 0 ? panelMarks.join(" ") : undefined;
+				const tabBarRows = Math.min(5, Math.max(0, widgetDrawer.tabBarRows ?? 0));
+
+				if (context.capabilities.kinds.has("split")) {
+					layer.push({
+						id: TSP_WIDGET_DRAWER_SPLIT_ID,
+						k: "split",
+						p: {
+							key: "mpi.widget.drawer",
+							role: "mpi.widget-drawer.split",
+							mark: `rows-${tabBarRows}`,
+							variant: "hairline",
+							dir: "row",
+							sizes: [layout.leftRatio, layout.ratio],
+							min: [roundRatio(1 - layout.maxRatio), layout.minRatio],
+							grow: 1,
+						},
+						c: [
+							{
+								id: `${TSP_WIDGET_DRAWER_ID}.void`,
+								k: "spacer",
+								p: { size: "xs", role: "mpi.widget-drawer.void" },
+							},
+							{
+								id: TSP_WIDGET_DRAWER_ID,
+								k: "col",
+								p: {
+									role: "mpi.widget-drawer.panel",
+									...(panelMark ? { mark: panelMark } : {}),
+									gap: "none",
+								},
+								c: [
+									{
+										id: `${TSP_WIDGET_DRAWER_ID}.head`,
+										k: "row",
+										p: { role: "mpi.widget-drawer.head", align: "center", gap: "xs" },
+										c: headerNodes,
+									},
+									{
+										id: `${TSP_WIDGET_DRAWER_ID}.body`,
+										k: "col",
+										p: { role: "mpi.widget-drawer.body", gap: "none" },
+										c: bodyContent,
+									},
+								],
+							},
+						],
+					});
+				} else {
+					layer.push({
+						id: TSP_WIDGET_DRAWER_ID,
+						k: "overlay",
+						p: {
+							side: "right",
+							variant: "edge",
+							size: layout.ratio,
+							modal: false,
+							icon: "sidebar",
+							head: "Widgets",
+							...(meta ? { meta } : {}),
+							end: closeBtnId,
+							role: "mpi.widget-drawer",
+							...(panelMark ? { mark: panelMark } : {}),
+							actions: { outside: "close-drawer" },
+						},
+						c: [headerNodes[headerNodes.length - 1]!, ...bodyContent],
+					});
+				}
 			}
 		}
 
@@ -839,9 +938,8 @@ export class TspOverlayProjector {
 		if (this.hasModalBlockingDrawer) return false;
 
 		if (
-			(event.id === TSP_WIDGET_DRAWER_ID || event.id === `${TSP_WIDGET_DRAWER_ID}.close`) &&
 			event.ev === "action" &&
-			(event.act === "close-drawer" || event.act === "close")
+			(event.act === "close-drawer" || (event.id === TSP_WIDGET_DRAWER_ID && event.act === "close"))
 		) {
 			handlers.onCloseWidgetDrawer();
 			return true;

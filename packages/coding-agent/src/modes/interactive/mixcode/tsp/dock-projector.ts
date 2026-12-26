@@ -36,7 +36,7 @@ import { TAB_STATUS_GLYPHS, tabStatusGlyph } from "../../components/mixcode/mult
 import { formatActivityAge } from "../../components/mixcode/multi-tab/tab-jump.ts";
 import type { ZenStatusMarker } from "../../components/mixcode/multi-tab/zen-status.ts";
 import { TAB_BAR_MAX_ROWS_SHARE } from "../interactive-helpers.ts";
-import { sanitizeTuiRows } from "./overlay-projector.ts";
+import { estimateTspViewportPx, sanitizeTuiRows, TSP_MOBILE_MAX_PX } from "./overlay-projector.ts";
 import { resolveComposerModelIcon } from "./provider-icons.ts";
 import { resolveAutocompleteItemIcon } from "./ui-icons.ts";
 import { type TspWidgetItem, TspWidgetProjector } from "./widget-projector.ts";
@@ -44,6 +44,7 @@ import { type TspWidgetItem, TspWidgetProjector } from "./widget-projector.ts";
 export const TSP_TABS_NODE_ID = "mpi.tabs";
 export const TSP_EDITOR_NODE_ID = "mpi.composer.editor";
 export const TSP_AUTOCOMPLETE_OVERLAY_ID = "mpi.composer.autocomplete";
+export const TSP_AUTOCOMPLETE_CLOSE_BTN_ID = `${TSP_AUTOCOMPLETE_OVERLAY_ID}.close`;
 export const TSP_MODEL_CHIP_ID = "mpi.composer.model";
 export const TSP_EFFORT_CHIP_ID = "mpi.composer.effort";
 export const TSP_EXPAND_BTN_ID = "mpi.composer.expand";
@@ -372,6 +373,7 @@ export interface DockEventHandlers {
 	readonly onOpenTabJump?: (options?: { focusHidden?: boolean }) => void;
 	readonly onSendPrompt: (text: string) => void;
 	readonly onSelectAutocomplete?: (index: number) => void;
+	readonly onDismissAutocomplete?: () => void;
 	readonly onOpenModelPicker?: () => void;
 	readonly onOpenThinkingPicker?: () => void;
 	readonly onOpenWorkdirPicker?: () => void;
@@ -1270,14 +1272,13 @@ export function buildComposerSection(input: ComposerSectionInput): ComposerSecti
 
 	let caretOverlay: TspNode | undefined;
 	if (composerFocused && snap.autocomplete && snap.autocomplete.items.length > 0) {
+		const isMobileViewport = estimateTspViewportPx(context) <= TSP_MOBILE_MAX_PX;
 		const items = snap.autocomplete.items;
 		const sel = Math.max(0, Math.min(snap.autocomplete.selectedIndex, items.length - 1));
 		const start = Math.max(0, Math.min(sel - 5, items.length - AUTOCOMPLETE_WINDOW_SIZE));
 		const visibleItems = items.slice(start, start + AUTOCOMPLETE_WINDOW_SIZE);
-		const filterQuery = snap.autocomplete.prefix
-			.trim()
-			.replace(/^[@/$]+/, "")
-			.replace(/^["']/, "");
+		const rawPrefix = snap.autocomplete.prefix.trim();
+		const filterQuery = rawPrefix.replace(/^[@/$]+/, "").replace(/^["']/, "");
 		const normalizeDesc = (raw: string | undefined): string | undefined => {
 			if (!raw) return undefined;
 			const clean = raw.replace(/\s+/g, " ").trim();
@@ -1285,7 +1286,7 @@ export function buildComposerSection(input: ComposerSectionInput): ComposerSecti
 		};
 		const hasDescriptions = items.some((item) => normalizeDesc(item.description) !== undefined);
 		let labelColMark: string | undefined;
-		if (hasDescriptions) {
+		if (hasDescriptions && !isMobileViewport) {
 			let maxLabelChars = 0;
 			for (const item of items) {
 				if (item.label.length > maxLabelChars) maxLabelChars = item.label.length;
@@ -1302,34 +1303,68 @@ export function buildComposerSection(input: ComposerSectionInput): ComposerSecti
 								: "col-xl";
 		}
 
-		const overlayChildren: TspNode[] = [
-			{
-				id: `${TSP_AUTOCOMPLETE_OVERLAY_ID}.list`,
-				k: "list",
-				p: {
-					selected: `ac.${sel}`,
-					...(filterQuery ? { filter: filterQuery } : {}),
-					...(labelColMark ? { mark: labelColMark } : {}),
-					max: { lines: 10 },
-				},
-				c: visibleItems.map((item, offset) => {
-					const icon = resolveAutocompleteItemIcon(item, snap.text, snap.cursorOffset);
-					const detail = normalizeDesc(item.description);
-					return {
-						id: `ac.${start + offset}`,
-						k: "item",
+		const overlayChildren: TspNode[] = [];
+		if (isMobileViewport) {
+			const headerKind = rawPrefix.startsWith("/")
+				? "Commands"
+				: rawPrefix.startsWith("@")
+					? "Files"
+					: rawPrefix.startsWith("$")
+						? "Skills"
+						: "Suggestions";
+			overlayChildren.push({
+				id: `${TSP_AUTOCOMPLETE_OVERLAY_ID}.mhead`,
+				k: "row",
+				p: { role: "mpi.ac.mhead", gap: "sm" },
+				c: [
+					{
+						id: `${TSP_AUTOCOMPLETE_OVERLAY_ID}.mhead.t`,
+						k: "text",
+						p: { text: `${headerKind} · ${items.length}`, tone: "muted", wrap: "none" },
+					},
+					{ id: `${TSP_AUTOCOMPLETE_OVERLAY_ID}.mhead.sp`, k: "spacer", p: { size: "xs", grow: 1 } },
+					{
+						id: TSP_AUTOCOMPLETE_CLOSE_BTN_ID,
+						k: "button",
 						p: {
-							label: item.label,
-							...(icon ? { icon } : {}),
-							...(detail ? { detail } : {}),
+							icon: "x",
+							size: "sm",
+							variant: "quiet",
+							aria: "Dismiss suggestions",
+							title: "Dismiss",
+							actions: { click: "dismiss-autocomplete" },
 						},
-					};
-				}),
+					},
+				],
+			});
+		}
+
+		overlayChildren.push({
+			id: `${TSP_AUTOCOMPLETE_OVERLAY_ID}.list`,
+			k: "list",
+			p: {
+				selected: `ac.${sel}`,
+				...(filterQuery ? { filter: filterQuery } : {}),
+				...(labelColMark ? { mark: labelColMark } : {}),
+				max: { lines: isMobileViewport ? 5 : 10 },
 			},
-		];
+			c: visibleItems.map((item, offset) => {
+				const icon = resolveAutocompleteItemIcon(item, snap.text, snap.cursorOffset);
+				const detail = normalizeDesc(item.description);
+				return {
+					id: `ac.${start + offset}`,
+					k: "item",
+					p: {
+						label: item.label,
+						...(icon ? { icon } : {}),
+						...(detail ? { detail } : {}),
+					},
+				};
+			}),
+		});
 
 		let footId: string | undefined;
-		if (hasDescriptions) {
+		if (hasDescriptions && !isMobileViewport) {
 			const selectedItem = items[sel]!;
 			const selectedDesc = normalizeDesc(selectedItem.description);
 			const selectedIcon = resolveAutocompleteItemIcon(selectedItem, snap.text, snap.cursorOffset);
@@ -1384,6 +1419,7 @@ export function buildComposerSection(input: ComposerSectionInput): ComposerSecti
 				role: "omp.autocomplete",
 				anchor: { caret: editorNodeId },
 				modal: false,
+				...(isMobileViewport ? { mark: "mobile", actions: { outside: "dismiss-autocomplete" } } : {}),
 				...(footId ? { foot: footId } : {}),
 			},
 			c: overlayChildren,
@@ -1906,6 +1942,14 @@ export class TspDockProjector {
 			}
 			if (event.act === "open-draft-editor") {
 				handlers.onOpenDraftEditor?.();
+				return true;
+			}
+			if (event.act === "dismiss-autocomplete") {
+				if (handlers.onDismissAutocomplete) {
+					handlers.onDismissAutocomplete();
+				} else if (editor instanceof MixcodePromptEditor) {
+					editor.dismissTspAutocomplete();
+				}
 				return true;
 			}
 			if (event.act === "exit-vim") {

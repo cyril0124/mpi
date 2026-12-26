@@ -7,6 +7,7 @@
 export const MPI_TSP_STYLESHEET_NAME = "mpi-main";
 export const MPI_DRAWER_STYLESHEET_NAME = "mpi-drawer";
 export const MPI_DRAFT_STYLESHEET_NAME = "mpi-draft";
+export const MPI_MOBILE_STYLESHEET_NAME = "mpi-mobile";
 export const MPI_VIM_PIN_STYLESHEET_NAME = "mpi-vim-pin";
 
 /**
@@ -2121,5 +2122,71 @@ export const MPI_DRAFT_STYLESHEET = compactTspCss(`
 		height: 36px;
 		padding: 0;
 	}
+}
+`);
+
+export const MPI_MOBILE_STYLESHEET = compactTspCss(`
+[data-role="omp.autocomplete"][data-mark="mobile"] .sf-item {
+	min-height: 36px;
+	font-size: 13px;
+}
+[data-role="mpi.ac.mhead"] {
+	width: 100%;
+	align-items: center;
+	padding: 6px 8px 6px 12px;
+	box-shadow: inset 0 -1px 0 var(--l1);
+}
+[data-role="mpi.ac.mhead"] > .sf-button.sm.only-ic {
+	width: 30px;
+	min-width: 30px;
+	height: 30px;
+	border-radius: 8px;
+	background: var(--fill-2);
+}
+.sf-overlay.sz-full[data-role="mpi.widget-drawer.sheet"] > .sf-ov-card > .sf-ov-head .sf-button.sm {
+	min-height: 36px;
+	height: 36px;
+	padding: 0 12px;
+	border-radius: 9px;
+	background: var(--fill-2);
+	color: var(--t1);
+}
+.sf-overlay.sz-full[data-role="mpi.widget-drawer.sheet"] > .sf-ov-card > .sf-ov-body {
+	display: flex;
+	flex-direction: column;
+	padding: 12px;
+	gap: 10px;
+}
+.sf-overlay.sz-full[data-role="mpi.widget-drawer.sheet"] .sf-card[data-role="mpi.widget.card"] {
+	border-radius: 12px;
+	background: var(--fill-1);
+	border-bottom: 0;
+	box-shadow: inset 0 0 0 1px var(--l1);
+}
+.sf-overlay.sz-full[data-role="mpi.widget-drawer.sheet"] .sf-card[data-role="mpi.widget.card"] > .sf-card-head {
+	min-height: 40px;
+	padding: 8px 14px;
+}
+.sf-overlay.sz-full[data-role="mpi.widget-drawer.sheet"] .sf-card[data-role="mpi.widget.card"] > .sf-card-body {
+	padding: 4px 14px 12px;
+	gap: 6px;
+}
+.sf-overlay.sz-full[data-role="mpi.widget-drawer.sheet"] [data-role="mpi.widget.line"] {
+	font-size: 13px;
+	line-height: 1.55;
+}
+.sf-overlay.sz-full[data-role="mpi.widget-drawer.sheet"] [data-role="mpi.widget.line"].sf-act {
+	min-height: 34px;
+}
+[data-role="mpi.widget-drawer.sheet"] [data-role="mpi.widget-drawer.foot"] {
+	width: 100%;
+	align-items: center;
+}
+[data-role="mpi.widget-drawer.sheet"] [data-role="mpi.widget-drawer.foot"] > .sf-button {
+	min-height: 36px;
+	height: 36px;
+	padding: 0 14px;
+	border-radius: 9px;
+	font-size: 13px;
 }
 `);

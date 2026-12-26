@@ -2331,7 +2331,7 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 		tail.renderer.stop();
 	});
 
-	it("renders B+ resizable split drawer with left reflow on wide viewports, drag persistence, reset, fold, and narrow floating fallback", () => {
+	it("renders B+ resizable split drawer with left reflow on wide viewports, drag persistence, reset, fold, narrow floating fallback, and phone full sheet", async () => {
 		const peer = new SimulatedTernPeer();
 		peer.columns = 145; // 145 * 8 = 1160px (>= 960px wide reflow)
 		const caps = normalizeTspCapabilities({
@@ -2390,6 +2390,7 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 		let drawerOpen = true;
 		let drawerWidth: number | undefined;
 		let lastBarWidth = 0;
+		let bgClicks = 0;
 		const barWidget: Component = {
 			render: (w) => {
 				lastBarWidth = w;
@@ -2431,8 +2432,12 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 				drawerOpen = false;
 			},
 			getHomeState: () => ({ active: false, mode: "launcher", version: "1.10.0", workdir: "/tmp/e2e-split-drawer" }),
-			onSelectTab: () => {},
-			onSendPrompt: () => {},
+			onSelectTab: () => {
+				bgClicks += 1;
+			},
+			onSendPrompt: () => {
+				bgClicks += 1;
+			},
 			onHomeSelectAgent: () => {},
 			onHomeAttachAgent: () => {},
 			onHomeAction: () => {},
@@ -2542,8 +2547,84 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 			?.c?.find((n) => n.id === TSP_WIDGET_DRAWER_ID);
 		expect(String(narrowPanel?.p?.mark ?? "")).toContain("floating");
 
-		// 6. Closing the drawer removes `mpi-drawer` via empty `css: ""` `s` verb.
-		drawerOpen = false;
+		// 6. Phone viewport (<= 600 CSS px, including 2x Retina 48 cols * 16x32 physical cell)
+		//    promotes the widget drawer to a full-width modal overlay sheet, hides the tabbar,
+		//    unfocuses the composer, blocks background clicks, folds/expands all, and closes cleanly.
+		const phoneCaps = normalizeTspCapabilities({
+			r: "hello",
+			v: 1,
+			cols: 48,
+			cell: { w: 16, h: 32 },
+			dark: true,
+			hour12: false,
+			kinds: [...caps.kinds],
+		});
+		const phoneDoc = bridge.buildInlineDocument(
+			{
+				cols: 48,
+				rows: 42,
+				dark: true,
+				reduceMotion: false,
+				hour12: false,
+				registerBlob: () => "blob:1",
+				capabilities: phoneCaps,
+			},
+			[],
+		);
+		expect(phoneDoc.stylesheets).toBeUndefined();
+		expect(phoneDoc.focusId).toBeNull();
+		expect(phoneDoc.layer?.find((n) => n.id === TSP_WIDGET_DRAWER_SPLIT_ID)).toBeUndefined();
+		expect(phoneDoc.layer?.find((n) => n.id === "mpi.tabs.wrap")).toBeUndefined();
+		const phoneSheet = phoneDoc.layer?.find((n) => n.id === TSP_WIDGET_DRAWER_ID);
+		expect(phoneSheet?.k).toBe("overlay");
+		expect(phoneSheet?.p?.size).toBe("full");
+		expect(phoneSheet?.p?.modal).toBe(true);
+		expect(phoneSheet?.p?.role).toBe("mpi.widget-drawer.sheet");
+		expect(lastBarWidth).toBeGreaterThanOrEqual(40);
+
+		// Footer Collapse/Expand works inside the full sheet.
+		peer.onInput?.(
+			`\x1b_tsp;e;${JSON.stringify({ ev: "action", sf: "mpi-main", id: `${TSP_WIDGET_DRAWER_ID}.foldall`, act: "drawer-fold-all" })}\x1b\\`,
+		);
+		const phoneFoldedDoc = bridge.buildInlineDocument(
+			{
+				cols: 48,
+				rows: 42,
+				dark: true,
+				reduceMotion: false,
+				hour12: false,
+				registerBlob: () => "blob:1",
+				capabilities: phoneCaps,
+			},
+			[],
+		);
+		expect(JSON.stringify(phoneFoldedDoc.layer)).toContain('"drawer-expand-all"');
+
+		// Background tab/composer clicks are blocked while the modal phone sheet is open.
+		editor.setText("queued prompt");
+		bridge.handleTspEvent({ ev: "action", sf: "mpi-main", id: "mpi.tabs.tab.t-split", act: "select-tab:t-split" });
+		bridge.handleTspEvent({ ev: "action", sf: "mpi-main", id: "mpi.composer.send", act: "send-prompt" });
+		expect(bgClicks).toBe(0);
+
+		// Footer Close button closes the drawer.
+		peer.onInput?.(
+			`\x1b_tsp;e;${JSON.stringify({ ev: "action", sf: "mpi-main", id: `${TSP_WIDGET_DRAWER_ID}.foot.close`, act: "close-drawer" })}\x1b\\`,
+		);
+		expect(drawerOpen).toBe(false);
+
+		// Re-open on phone (trigger real resize to 48 cols) and verify Escape closes the modal widget sheet
+		// without leaking to the composer, and removes `mpi-drawer` on phone.
+		peer.columns = 48;
+		peer.onResize?.();
+		drawerOpen = true;
+		renderer.renderNow();
+		peer.onInput?.("\x1b");
+		await new Promise((resolve) => setTimeout(resolve, 25));
+		expect(drawerOpen).toBe(false);
+
+		// 7. Closing the drawer removes `mpi-drawer` via empty `css: ""` `s` verb.
+		peer.columns = 145;
+		peer.onResize?.();
 		renderer.renderNow();
 		expect(peer.frames.some((fr) => fr.verb === "s" && fr.body.name === "mpi-drawer" && fr.body.css === "")).toBe(
 			true,

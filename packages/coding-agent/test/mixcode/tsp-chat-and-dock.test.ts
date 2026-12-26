@@ -39,6 +39,7 @@ import {
 	type ActiveToolSnapshot,
 	bindInteractiveModeTsp,
 	MPI_TSP_STYLESHEET,
+	TSP_AUTOCOMPLETE_CLOSE_BTN_ID,
 	TSP_AUTOCOMPLETE_OVERLAY_ID,
 	TSP_EDITOR_NODE_ID,
 	TSP_STOP_BTN_ID,
@@ -1519,6 +1520,100 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 		).toBe(true);
 		expect(selectedIdx).toBe(0);
 		expect(submitted).toEqual(["/model"]);
+	});
+
+	it("renders compact mobile autocomplete with close button and 5-line cap on phone viewports", async () => {
+		const sm = SessionManager.inMemory("/tmp/demo");
+		const fakeTui = { requestRender: vi.fn() } as unknown as TUI;
+		const editor = new MixcodePromptEditor(fakeTui, getEditorTheme(), KeybindingsManager.create());
+		editor.setAutocompleteProvider(
+			new CombinedAutocompleteProvider(
+				[
+					{ name: "model", description: "Switch model" },
+					{ name: "compact", description: "Compact conversation" },
+					{ name: "settings", description: "Open settings" },
+					{ name: "thinking", description: "Change effort" },
+					{ name: "resume", description: "Resume session" },
+					{ name: "tree", description: "Browse session tree" },
+				],
+				"/tmp/demo",
+			),
+		);
+		const footerData: ReadonlyFooterDataProvider = {
+			getGitBranch: () => null,
+			getExtensionStatuses: () => new Map(),
+			getAvailableProviderCount: () => 1,
+			onBranchChange: () => () => {},
+		};
+		const dockProjector = new TspDockProjector();
+		dockProjector.handleEvent({ ev: "edit", sf: "s1", id: TSP_EDITOR_NODE_ID, from: 0, to: 0, text: "/" }, editor, {
+			onSelectTab: () => {},
+			onSendPrompt: () => {},
+		});
+		await new Promise((resolve) => setTimeout(resolve, 20));
+
+		// Simulate a 390x844@2x Retina phone: physical cell is 16x32px (ratio 0.5 -> ~384 CSS px).
+		const phoneCaps = normalizeTspCapabilities({
+			r: "hello",
+			v: 1,
+			cols: 48,
+			cell: { w: 16, h: 32 },
+			dark: true,
+			hour12: false,
+		});
+		const phoneCtx: TspRenderContext = {
+			cols: 48,
+			rows: 42,
+			dark: true,
+			reduceMotion: false,
+			hour12: false,
+			capabilities: phoneCaps,
+			registerBlob: () => "b0",
+		};
+		const projected = dockProjector.project({
+			session: makeFakeSession(sm),
+			footerData,
+			editor,
+			composerFocused: true,
+			context: phoneCtx,
+		});
+
+		expect(projected.caretOverlay?.id).toBe(TSP_AUTOCOMPLETE_OVERLAY_ID);
+		expect(projected.caretOverlay?.p?.mark).toBe("mobile");
+		expect(projected.caretOverlay?.p?.foot).toBeUndefined();
+		expect(projected.caretOverlay?.p?.actions).toEqual({ outside: "dismiss-autocomplete" });
+
+		const mhead = projected.caretOverlay?.c?.find((n) => n.id === `${TSP_AUTOCOMPLETE_OVERLAY_ID}.mhead`);
+		expect(mhead?.c?.find((n) => n.id === `${TSP_AUTOCOMPLETE_OVERLAY_ID}.mhead.t`)?.p?.text).toBe("Commands · 6");
+		const closeBtn = mhead?.c?.find((n) => n.id === TSP_AUTOCOMPLETE_CLOSE_BTN_ID);
+		expect(closeBtn?.p?.actions).toEqual({ click: "dismiss-autocomplete" });
+
+		const acList = projected.caretOverlay?.c?.find((n) => n.id === `${TSP_AUTOCOMPLETE_OVERLAY_ID}.list`);
+		expect(acList?.p?.max).toEqual({ lines: 5 });
+		expect(acList?.p?.mark).toBeUndefined();
+		// All matches stay scrollable inside the 5-line viewport.
+		expect(acList?.c?.length).toBe(6);
+
+		// Clicking the close button dismisses autocomplete on the editor.
+		expect(
+			dockProjector.handleEvent(
+				{ ev: "action", sf: "s1", id: TSP_AUTOCOMPLETE_CLOSE_BTN_ID, act: "dismiss-autocomplete" },
+				editor,
+				{
+					onSelectTab: () => {},
+					onSendPrompt: () => {},
+					onDismissAutocomplete: () => editor.dismissTspAutocomplete(),
+				},
+			),
+		).toBe(true);
+		const afterDismiss = dockProjector.project({
+			session: makeFakeSession(sm),
+			footerData,
+			editor,
+			composerFocused: true,
+			context: phoneCtx,
+		});
+		expect(afterDismiss.caretOverlay).toBeUndefined();
 	});
 
 	it("falls back to rows when an extension replaces the editor component", () => {

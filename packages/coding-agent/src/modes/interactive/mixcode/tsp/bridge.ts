@@ -76,6 +76,8 @@ import {
 	MPI_DRAFT_STYLESHEET,
 	MPI_DRAFT_STYLESHEET_NAME,
 	MPI_DRAWER_STYLESHEET_NAME,
+	MPI_MOBILE_STYLESHEET,
+	MPI_MOBILE_STYLESHEET_NAME,
 	MPI_TSP_STYLESHEET,
 	MPI_TSP_STYLESHEET_NAME,
 	MPI_VIM_PIN_STYLESHEET_NAME,
@@ -608,6 +610,18 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 					this.boundRenderer?.requestRender(true);
 					return { consume: true };
 				}
+				if (
+					this.overlayProjector.hasModalWidgetDrawer() &&
+					this.getActiveEditorSelectors().length === 0 &&
+					!ui.hasCapturingOverlay()
+				) {
+					if (isKeyRelease(data)) return { consume: true };
+					if (getKeybindings().matches(data, "tui.select.cancel")) {
+						this.host.closeWidgetDrawer();
+						this.boundRenderer?.requestRender(true);
+					}
+					return { consume: true };
+				}
 				if (isKeyRelease(data)) return undefined;
 				// Support vim `j`/`k`/`g`/`G` navigation on the Agents screen when no modal/selector is open.
 				const home = this.host.getHomeState();
@@ -668,6 +682,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			!(editor instanceof MixcodePromptEditor) ||
 			!draft ||
 			(overlay && overlay.kind !== "draft-editor") ||
+			this.overlayProjector.hasModalWidgetDrawer() ||
 			focus !== editor ||
 			ui.hasCapturingOverlay() ||
 			this.getActiveEditorSelectors().length
@@ -704,6 +719,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 		return [
 			{ name: MPI_TSP_STYLESHEET_NAME, css: MPI_TSP_STYLESHEET },
 			{ name: MPI_DRAFT_STYLESHEET_NAME, css: MPI_DRAFT_STYLESHEET },
+			{ name: MPI_MOBILE_STYLESHEET_NAME, css: MPI_MOBILE_STYLESHEET },
 		];
 	}
 
@@ -1582,6 +1598,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 		const composerFocused =
 			!inVimMode &&
 			!this.activeOverlay &&
+			!drawerLayout?.fullSheet &&
 			activeSelectors.length === 0 &&
 			overlays.every((o) => o.options?.nonCapturing);
 
@@ -1912,6 +1929,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 		// Prevent clicks on background tabs, dock, or Home from bleeding through active modals.
 		if (
 			this.activeOverlay !== undefined ||
+			this.overlayProjector.hasModalWidgetDrawer() ||
 			(this.getActiveEditorSelectors().length > 0 && this.overlayProjector.hasBlockingModal()) ||
 			this.host.getUi().hasCapturingOverlay()
 		) {
@@ -1936,6 +1954,11 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 						editor.handleTspAutocompleteSelect(index);
 					}
 				},
+				onDismissAutocomplete: () => {
+					if (editor instanceof MixcodePromptEditor) {
+						editor.dismissTspAutocomplete();
+					}
+				},
 				onOpenModelPicker: () => this.host.onOpenModelPicker?.(),
 				onOpenThinkingPicker: () => this.host.onOpenThinkingPicker?.(),
 				onOpenWorkdirPicker: this.host.onOpenWorkdirPicker,
@@ -1957,6 +1980,11 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			onSelectAutocomplete: (index) => {
 				if (editor instanceof MixcodePromptEditor) {
 					editor.handleTspAutocompleteSelect(index);
+				}
+			},
+			onDismissAutocomplete: () => {
+				if (editor instanceof MixcodePromptEditor) {
+					editor.dismissTspAutocomplete();
 				}
 			},
 			onOpenModelPicker: () => this.host.onOpenModelPicker?.(),
