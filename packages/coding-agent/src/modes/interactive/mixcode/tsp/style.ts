@@ -54,6 +54,7 @@ export function buildDrawerInsetStylesheet(widthPct: number): string {
 	[data-role="omp.error"],
 	[data-role="omp.jobs.run"],
 	[data-role="mpi.custom-entry"],
+	[data-role="mpi.custom-message"],
 	.sf-card[data-chat-part="note"],
 	[data-role^="omp.notice."],
 	[data-role="omp.status-block"]
@@ -69,7 +70,8 @@ export function buildDrawerInsetStylesheet(widthPct: number): string {
 	.sf-section[data-role^="omp.thinking"],
 	.sf-card[data-chat-part="note"],
 	[data-role="omp.jobs.run"],
-	[data-role="mpi.custom-entry"]
+	[data-role="mpi.custom-entry"],
+	[data-role="mpi.custom-message"]
 ) {
 	margin-right: 0 !important;
 	width: auto !important;
@@ -2507,5 +2509,17 @@ export const MPI_MOBILE_STYLESHEET = compactTspCss(`
 	border-radius: 8px;
 	background: var(--fill-2);
 	color: var(--t1);
+}
+[data-role="mpi.custom-message"] {
+	position: relative;
+	flex: none;
+}
+.sf-work:not(.sf-folded):is([data-role="mpi.custom-message"], [data-role="mpi.custom-entry"], .sf-card[data-chat-part="note"]),
+.sf-work:not(.sf-folded):is([data-role="mpi.custom-message"], [data-role="mpi.custom-entry"], .sf-card[data-chat-part="note"]) + .sf-work:not(.sf-folded) {
+	margin-top: calc(10px - var(--sf-work-gap));
+}
+:is([data-role="mpi.custom-message"], [data-role="mpi.custom-entry"]) > .sf-card:not(.nohead, .inset) > .sf-card-body,
+.sf-card[data-chat-part="note"]:not(.nohead, .inset) > .sf-card-body {
+	padding-top: 4px;
 }
 `);
