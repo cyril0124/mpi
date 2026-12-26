@@ -6,6 +6,7 @@
 
 export const MPI_TSP_STYLESHEET_NAME = "mpi-main";
 export const MPI_DRAWER_STYLESHEET_NAME = "mpi-drawer";
+export const MPI_DRAFT_STYLESHEET_NAME = "mpi-draft";
 
 const VIM_SCROLL_PIN_PERCENT_RULES = Array.from(
 	{ length: 99 },
@@ -1990,5 +1991,123 @@ ${VIM_SCROLL_PIN_PERCENT_RULES}
 [data-role="mpi.dlg.sheet"][data-mark="narrow"] .sf-tabs.seg .sf-tab {
 	height: 32px;
 	padding: 0 10px;
+}
+`);
+
+export const MPI_DRAFT_STYLESHEET = compactTspCss(`
+[data-role="omp.composer.bar"]:not(:has([data-role="mpi.composer.usage"])) > [data-id="mpi.composer.expand"] {
+	margin-left: auto;
+}
+[data-role="omp.composer.bar"]:has([data-id="mpi.composer.expand"]) > :is([data-role="omp.composer.send"], [data-role="omp.composer.stop"]) {
+	margin-left: 6px;
+}
+[data-id="mpi.composer.bar"] > .sf-button.sm.only-ic[data-id="mpi.composer.expand"] {
+	--mpi-cn-rad: calc(0px * var(--cn-gut));
+	--mpi-cn-h: calc(26px + 0px * var(--cn-gut));
+	--mpi-rd-h: calc(28px + 0px * var(--rd-measure));
+	--mpi-sp-h: calc(26px + 0px * var(--sp-side));
+	height: var(--mpi-cn-h, var(--mpi-rd-h, var(--mpi-sp-h, 24px)));
+	width: var(--mpi-cn-h, var(--mpi-rd-h, var(--mpi-sp-h, 24px)));
+	min-width: var(--mpi-cn-h, var(--mpi-rd-h, var(--mpi-sp-h, 24px)));
+	padding: 0 !important;
+	border: 0;
+	border-radius: var(--mpi-cn-rad, 6px);
+	background: transparent;
+	box-shadow: none;
+	color: var(--t3);
+}
+[data-id="mpi.composer.bar"] > .sf-button.sm.only-ic[data-id="mpi.composer.expand"]:hover {
+	background: var(--fill-2);
+	color: var(--t1);
+}
+[data-role="omp.composer.send"] > .sf-icon[data-role="mpi.composer.send.ic"] {
+	display: none;
+}
+.sf-overlay.sz-full[data-role="mpi.draft.sheet"] > .sf-ov-card {
+	display: flex;
+	flex-direction: column;
+}
+.sf-overlay.sz-full[data-role="mpi.draft.sheet"] > .sf-ov-card > .sf-ov-body {
+	flex: 1 1 0;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px 14px;
+}
+.sf-overlay.sz-full[data-role="mpi.draft.sheet"] .sf-editor[data-role="mpi.draft.editor"] {
+	flex: 1 0 auto;
+	min-height: 180px;
+	width: 100%;
+	box-sizing: border-box;
+	padding: 10px 12px;
+	border-radius: 10px;
+	background: var(--fill-1);
+	box-shadow: inset 0 0 0 1px var(--l2);
+	font-size: 14px;
+	line-height: 1.55;
+}
+.sf-overlay.sz-full[data-role="mpi.draft.sheet"] .sf-editor.focused[data-role="mpi.draft.editor"] {
+	box-shadow: inset 0 0 0 1px var(--accent);
+}
+[data-role="mpi.draft.foot"] {
+	width: 100%;
+	align-items: center;
+}
+[data-role="mpi.draft.hint"] {
+	font: 12px/1.3 var(--sans);
+}
+@media (max-width: 600px) {
+	[data-id="mpi.composer.bar"] > .sf-button.sm.only-ic[data-id="mpi.composer.expand"] {
+		width: 32px;
+		min-width: 32px;
+		height: 32px;
+		padding: 0 !important;
+		border-radius: 10px;
+		background: var(--fill-2);
+		color: var(--t2);
+	}
+	[data-id="mpi.composer.bar"] > .sf-row[data-role="omp.composer.send"] {
+		padding-inline: 0 !important;
+	}
+	[data-role="omp.composer.send"] .kbd {
+		display: none;
+	}
+	[data-role="omp.composer.send"] > .sf-icon[data-role="mpi.composer.send.ic"] {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		width: 32px;
+		height: 32px;
+		border-radius: 999px;
+		background: var(--fill-2);
+		color: var(--t3);
+	}
+	[data-role="omp.composer.send"].sf-act > .sf-icon[data-role="mpi.composer.send.ic"] {
+		background: var(--accent);
+		color: #ffffff;
+	}
+	.sf-overlay.sz-full[data-role="mpi.draft.sheet"] {
+		padding: 6px;
+	}
+	.sf-overlay.sz-full[data-role="mpi.draft.sheet"] > .sf-ov-card > .sf-ov-body {
+		padding: 10px 12px;
+	}
+	.sf-overlay.sz-full[data-role="mpi.draft.sheet"] .sf-editor[data-role="mpi.draft.editor"] {
+		min-height: 220px;
+		padding: 10px 12px;
+		--sf-lh: 24px;
+		font-size: 16px;
+		line-height: 24px;
+	}
+	.sf-overlay.sz-full[data-role="mpi.draft.sheet"] .sf-button {
+		min-height: 36px;
+	}
+	.sf-overlay.sz-full[data-role="mpi.draft.sheet"] .sf-button.sm.only-ic {
+		width: 36px;
+		min-width: 36px;
+		height: 36px;
+		padding: 0;
+	}
 }
 `);

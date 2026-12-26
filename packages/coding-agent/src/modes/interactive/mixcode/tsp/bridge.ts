@@ -54,6 +54,7 @@ import { TspHomeSurfaceProjector } from "./home-surface.ts";
 import {
 	type ActiveTspNativeOverlay,
 	createTspCommandPalettePicker,
+	createTspDraftEditorOverlay,
 	createTspForkPicker,
 	createTspModelPicker,
 	createTspScopedModelsPicker,
@@ -71,6 +72,8 @@ import {
 import { resolveWidgetDrawerLayout, TspOverlayProjector } from "./overlay-projector.ts";
 import {
 	buildDrawerInsetStylesheet,
+	MPI_DRAFT_STYLESHEET,
+	MPI_DRAFT_STYLESHEET_NAME,
 	MPI_DRAWER_STYLESHEET_NAME,
 	MPI_TSP_STYLESHEET,
 	MPI_TSP_STYLESHEET_NAME,
@@ -129,6 +132,7 @@ export interface TspBridgeHost {
 	readonly onOpenWorkdirPicker?: () => void;
 	readonly onStopTurn?: () => void;
 	readonly onEditQueue?: () => void;
+	readonly onOpenExternalEditor?: () => void;
 	readonly onExitVimMode?: () => void;
 	readonly onHomeSelectAgent: (index: number) => void;
 	readonly onHomeAttachAgent: (index: number) => void;
@@ -516,7 +520,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 		if (
 			!(editor instanceof MixcodePromptEditor) ||
 			!draft ||
-			overlay ||
+			(overlay && overlay.kind !== "draft-editor") ||
 			focus !== editor ||
 			ui.hasCapturingOverlay() ||
 			this.getActiveEditorSelectors().length
@@ -550,11 +554,17 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 	}
 
 	getStylesheets(): readonly { readonly name: string; readonly css: string }[] {
-		return [{ name: MPI_TSP_STYLESHEET_NAME, css: MPI_TSP_STYLESHEET }];
+		return [
+			{ name: MPI_TSP_STYLESHEET_NAME, css: MPI_TSP_STYLESHEET },
+			{ name: MPI_DRAFT_STYLESHEET_NAME, css: MPI_DRAFT_STYLESHEET },
+		];
 	}
 
 	/** Called by TabUiHandover when switching tabs so scroll position is restored safely on render. */
 	onTabSwitched(outgoingTabId: string | undefined, incomingTabId: string): void {
+		if (this.activeOverlay?.kind === "draft-editor") {
+			this.disposeActiveOverlays();
+		}
 		if (outgoingTabId) {
 			this.clearBottomSentinel(outgoingTabId);
 			this.clearPinReveal(outgoingTabId);
@@ -618,6 +628,9 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 
 	/** Called by HomeController when entering/leaving MixCode Home or switching Launcher <-> Agents. */
 	onHomeSurfaceChanged(active: boolean): void {
+		if (this.activeOverlay?.kind === "draft-editor") {
+			this.disposeActiveOverlays();
+		}
 		if (!this.attachIfActive() || !this.boundRenderer) return;
 		this.lastAgentsSelectedRowId = undefined;
 		if (active) {
@@ -1251,6 +1264,23 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 		paused?.dispose?.();
 	}
 
+	openDraftEditor(): boolean {
+		if (!this.attachIfActive()) return false;
+		const editor = this.host.getEditor();
+		if (!(editor instanceof MixcodePromptEditor)) return false;
+		const snap = editor.getTspEditorSnapshot();
+		if (snap.vimMode || editor.shouldBlockEditorInput?.()) return false;
+		this.disposeActiveOverlays();
+		this.activeOverlay = createTspDraftEditorOverlay({
+			editor,
+			onSend: (text) => this.host.onSendPrompt(text),
+			onOpenExternalEditor: this.host.onOpenExternalEditor,
+			onClose: () => this.closeNativeOverlay(),
+		});
+		this.boundRenderer?.requestRender(true);
+		return true;
+	}
+
 	closeNativeOverlay(): void {
 		const hadActive = this.activeOverlay !== undefined;
 		this.disposeActiveOverlays();
@@ -1590,6 +1620,9 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 				onOpenModelPicker: () => this.host.onOpenModelPicker?.(),
 				onOpenThinkingPicker: () => this.host.onOpenThinkingPicker?.(),
 				onOpenWorkdirPicker: this.host.onOpenWorkdirPicker,
+				onOpenDraftEditor: () => {
+					this.openDraftEditor();
+				},
 			});
 			if (handledHome) {
 				ui?.requestRender(true);
@@ -1614,6 +1647,9 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			onEditQueue: () => this.host.onEditQueue?.(),
 			onToggleWidgetDrawer: () => this.host.onToggleWidgetDrawer?.(),
 			onToggleWidgetCollapsed: (key, collapsed) => this.host.onToggleInlineWidget?.(key, collapsed),
+			onOpenDraftEditor: () => {
+				this.openDraftEditor();
+			},
 			onExitVimMode: () => this.host.onExitVimMode?.(),
 		});
 		if (handledDock) {

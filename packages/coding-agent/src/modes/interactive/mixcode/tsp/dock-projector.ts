@@ -46,6 +46,7 @@ export const TSP_EDITOR_NODE_ID = "mpi.composer.editor";
 export const TSP_AUTOCOMPLETE_OVERLAY_ID = "mpi.composer.autocomplete";
 export const TSP_MODEL_CHIP_ID = "mpi.composer.model";
 export const TSP_EFFORT_CHIP_ID = "mpi.composer.effort";
+export const TSP_EXPAND_BTN_ID = "mpi.composer.expand";
 export const TSP_SEND_BTN_ID = "mpi.composer.send";
 export const TSP_STOP_BTN_ID = "mpi.composer.stop";
 
@@ -378,6 +379,7 @@ export interface DockEventHandlers {
 	readonly onEditQueue?: () => void;
 	readonly onToggleWidgetDrawer?: () => void;
 	readonly onToggleWidgetCollapsed?: (key: string, collapsed: boolean) => void;
+	readonly onOpenDraftEditor?: () => void;
 	readonly onExitVimMode?: () => void;
 }
 
@@ -1121,6 +1123,21 @@ export function buildComposerSection(input: ComposerSectionInput): ComposerSecti
 		});
 	}
 
+	if (snap) {
+		barChildren.push({
+			id: TSP_EXPAND_BTN_ID,
+			k: "button",
+			p: {
+				icon: "expand",
+				size: "sm",
+				variant: "quiet",
+				aria: "Expand editor",
+				title: "Expand editor",
+				actions: { click: "open-draft-editor" },
+			},
+		});
+	}
+
 	if (isStreaming) {
 		barChildren.push({
 			id: TSP_STOP_BTN_ID,
@@ -1142,7 +1159,10 @@ export function buildComposerSection(input: ComposerSectionInput): ComposerSecti
 				title: "Send (Enter)",
 				...(canSend ? { actions: { click: "send-prompt" } } : { disabled: true }),
 			},
-			c: [{ id: `${TSP_SEND_BTN_ID}.k`, k: "kbd", p: { keys: ["⏎"] } }],
+			c: [
+				{ id: `${TSP_SEND_BTN_ID}.k`, k: "kbd", p: { keys: ["⏎"] } },
+				{ id: `${TSP_SEND_BTN_ID}.ic`, k: "icon", p: { name: "arrow-up", role: "mpi.composer.send.ic" } },
+			],
 		});
 	}
 
@@ -1882,6 +1902,10 @@ export class TspDockProjector {
 			}
 			if (event.act === "toggle-widgets") {
 				handlers.onToggleWidgetDrawer?.();
+				return true;
+			}
+			if (event.act === "open-draft-editor") {
+				handlers.onOpenDraftEditor?.();
 				return true;
 			}
 			if (event.act === "exit-vim") {

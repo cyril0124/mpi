@@ -54,7 +54,11 @@ import {
 	resolveComposerModelIcon,
 	resolvePathIcon,
 	resolveSlashCommandIcon,
+	TSP_DRAFT_EDITOR_ID,
+	TSP_DRAFT_SHEET_ID,
 	TSP_EDITOR_NODE_ID,
+	TSP_EXPAND_BTN_ID,
+	TSP_SEND_BTN_ID,
 	TSP_WIDGET_DRAWER_ID,
 	TSP_WIDGET_DRAWER_SPLIT_ID,
 	TSP_WIDGET_ROW_CLICK_ACTION,
@@ -3394,5 +3398,199 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 			onCloseWidgetDrawer: () => {},
 		});
 		await expect(llamaProg).resolves.toBeUndefined();
+	});
+
+	it("expands composer into fullscreen TSP draft editor where Enter inserts newlines and Send submits", async () => {
+		const peer = new SimulatedTernPeer();
+		peer.columns = 48;
+		peer.rows = 30;
+		const adapter = new TspTerminalAdapter(peer, {
+			capabilities: normalizeTspCapabilities({
+				r: "hello",
+				v: 1,
+				term: "tern",
+				features: ["styles", "flow", "font", "aside", "scroll"],
+				apc: peer.apcLimit,
+				credits: 2,
+				cols: 48,
+				dark: true,
+			}),
+		});
+		const renderer = new TuiTspRenderer(adapter, false, undefined, {
+			surfaceId: "mpi-main",
+			screenSurfaceId: "mpi-home",
+		});
+		const sm = SessionManager.inMemory("/tmp/e2e-draft-sheet");
+		const session = {
+			sessionManager: sm,
+			model: { provider: "anthropic", id: "claude-sonnet-4-5", contextWindow: 200_000 },
+			thinkingLevel: "medium",
+			isStreaming: false,
+			isCompacting: false,
+			getContextUsage: () => ({ tokens: 12_000, contextWindow: 200_000 }),
+			getSteeringMessages: () => [],
+			getFollowUpMessages: () => [],
+		} as unknown as AgentSession;
+		const footerData: ReadonlyFooterDataProvider = {
+			getGitBranch: () => "master",
+			getExtensionStatuses: () => new Map(),
+			getAvailableProviderCount: () => 1,
+			onBranchChange: () => () => {},
+		};
+		const editor = new MixcodePromptEditor(renderer, getEditorTheme(), KeybindingsManager.create());
+		const submitted: string[] = [];
+		let externalOpened = 0;
+		const bridge = new TspInteractiveBridge({
+			getUi: () => renderer,
+			getSession: () => session,
+			getFooterData: () => footerData,
+			getActiveTabId: () => "t1",
+			getTabBarModel: () => undefined,
+			getEditor: () => editor,
+			getStreamingMessage: () => undefined,
+			getToolOutputExpanded: () => false,
+			getHideThinkingBlock: () => false,
+			getWorkingMessage: () => undefined,
+			getPendingMessages: () => [],
+			getTabWidgets: () => [],
+			isWidgetDrawerOpen: () => false,
+			closeWidgetDrawer: () => {},
+			getHomeState: () => ({ active: false, mode: "launcher", version: "1.10.0", workdir: "/tmp/e2e-draft-sheet" }),
+			onSelectTab: () => {},
+			onSendPrompt: (text) => {
+				submitted.push(text);
+				editor.setText("");
+			},
+			onOpenExternalEditor: () => {
+				externalOpened += 1;
+			},
+			onHomeSelectAgent: () => {},
+			onHomeAttachAgent: () => {},
+			onHomeAction: () => {},
+		});
+		bridge.attachIfActive();
+		renderer.setFocus(editor);
+		renderer.start();
+		renderer.renderNow();
+
+		const findById = (nodes: readonly TspNode[] | undefined, id: string): TspNode | undefined => {
+			if (!nodes) return undefined;
+			for (const node of nodes) {
+				if (node.id === id) return node;
+				const child = findById(node.c, id);
+				if (child) return child;
+			}
+			return undefined;
+		};
+
+		const renderDoc = () =>
+			bridge.buildInlineDocument(
+				{
+					cols: 48,
+					rows: 30,
+					dark: true,
+					reduceMotion: false,
+					hour12: false,
+					capabilities: adapter.capabilities,
+					registerBlob: () => "b0",
+				},
+				[],
+			);
+
+		// Composer exposes both the expand button and the mobile arrow-up send icon.
+		const initialDoc = renderDoc();
+		const expandBtn = findById(initialDoc.dock, TSP_EXPAND_BTN_ID);
+		expect(expandBtn?.k).toBe("button");
+		expect(expandBtn?.p?.actions).toEqual({ click: "open-draft-editor" });
+		const sendBtn = findById(initialDoc.dock, TSP_SEND_BTN_ID);
+		expect(sendBtn?.c?.some((child) => child.id === `${TSP_SEND_BTN_ID}.ic` && child.p?.name === "arrow-up")).toBe(
+			true,
+		);
+		expect(initialDoc.focusId).toBe(TSP_EDITOR_NODE_ID);
+
+		// Click expand button -> fullscreen Draft Sheet opens and claims focus.
+		bridge.handleTspEvent({
+			ev: "action",
+			sf: "mpi-main",
+			id: TSP_EXPAND_BTN_ID,
+			act: "open-draft-editor",
+		});
+		const openDoc = renderDoc();
+		expect(bridge.hasActiveNativeOverlay).toBe(true);
+		expect(openDoc.focusId).toBe(TSP_DRAFT_EDITOR_ID);
+		const sheet = findById(openDoc.layer, TSP_DRAFT_SHEET_ID);
+		expect(sheet?.k).toBe("overlay");
+		expect(sheet?.p?.size).toBe("full");
+		expect(sheet?.p?.modal).toBe(true);
+
+		// Typing + Enter inside the fullscreen draft editor inserts a literal newline (never submits).
+		peer.onInput?.("First line");
+		peer.onInput?.("\r");
+		peer.onInput?.("Second line");
+		expect(submitted).toEqual([]);
+		expect(editor.getText()).toBe("First line\nSecond line");
+
+		const multilineDoc = renderDoc();
+		const draftField = findById(multilineDoc.layer, TSP_DRAFT_EDITOR_ID);
+		expect(draftField?.p?.text).toBe("First line\nSecond line");
+		expect(findById(multilineDoc.layer, TSP_DRAFT_SHEET_ID)?.p?.meta).toBe("2 lines");
+
+		// Native TSP `edit` and `undo` events work against the expanded editor.
+		bridge.handleTspEvent({
+			ev: "edit",
+			sf: "mpi-main",
+			id: TSP_DRAFT_EDITOR_ID,
+			from: 22,
+			to: 22,
+			text: "\nThird line",
+			cursor: 33,
+			len: 22,
+		});
+		expect(editor.getText()).toBe("First line\nSecond line\nThird line");
+		bridge.handleTspEvent({ ev: "undo", sf: "mpi-main", id: TSP_DRAFT_EDITOR_ID });
+		expect(editor.getText()).toBe("First line\nSecond line");
+
+		// Escape closes the draft sheet while keeping the multi-line draft in the main composer.
+		peer.onInput?.("\x1b");
+		await new Promise((resolve) => setTimeout(resolve, 25));
+		expect(bridge.hasActiveNativeOverlay).toBe(false);
+		expect(editor.getText()).toBe("First line\nSecond line");
+		expect(renderDoc().focusId).toBe(TSP_EDITOR_NODE_ID);
+
+		// Re-open and click Send -> closes sheet and submits the full multi-line prompt.
+		bridge.handleTspEvent({
+			ev: "action",
+			sf: "mpi-main",
+			id: TSP_EXPAND_BTN_ID,
+			act: "open-draft-editor",
+		});
+		bridge.handleTspEvent({
+			ev: "action",
+			sf: "mpi-main",
+			id: `${TSP_DRAFT_SHEET_ID}.send`,
+			act: "draft-send",
+		});
+		expect(bridge.hasActiveNativeOverlay).toBe(false);
+		expect(submitted).toEqual(["First line\nSecond line"]);
+
+		// External editor action closes sheet and delegates to host callback.
+		bridge.openDraftEditor();
+		bridge.handleTspEvent({
+			ev: "action",
+			sf: "mpi-main",
+			id: `${TSP_DRAFT_SHEET_ID}.ext`,
+			act: "draft-external",
+		});
+		expect(bridge.hasActiveNativeOverlay).toBe(false);
+		expect(externalOpened).toBe(1);
+
+		// Tab switch automatically dismisses an open draft sheet.
+		bridge.openDraftEditor();
+		expect(bridge.hasActiveNativeOverlay).toBe(true);
+		bridge.onTabSwitched("t1", "t2");
+		expect(bridge.hasActiveNativeOverlay).toBe(false);
+
+		renderer.renderNow();
+		expect(peer.violations).toEqual([]);
 	});
 });

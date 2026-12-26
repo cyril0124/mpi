@@ -75,6 +75,7 @@ export interface InteractiveModeTspAccessors {
 	readonly onOpenWorkdirPicker?: () => void;
 	readonly onStopTurn?: () => void;
 	readonly onEditQueue?: () => void;
+	readonly onOpenExternalEditor?: () => void;
 	readonly onToggleWidgetDrawer?: () => void;
 	readonly onExitVimMode?: () => void;
 	readonly onHomeSelectAgent: (index: number) => void;
@@ -168,6 +169,7 @@ export class InteractiveModeTspHost {
 			onOpenWorkdirPicker: access.onOpenWorkdirPicker,
 			onStopTurn: () => access.onStopTurn?.(),
 			onEditQueue: () => access.onEditQueue?.(),
+			onOpenExternalEditor: access.onOpenExternalEditor,
 			onExitVimMode: () => access.onExitVimMode?.(),
 			onHomeSelectAgent: (index) => access.onHomeSelectAgent(index),
 			onHomeAttachAgent: (index) => access.onHomeAttachAgent(index),

@@ -98,6 +98,7 @@ export interface HomeSurfaceEventHandlers {
 	readonly onOpenModelPicker?: () => void;
 	readonly onOpenWorkdirPicker?: () => void;
 	readonly onOpenThinkingPicker?: () => void;
+	readonly onOpenDraftEditor?: () => void;
 }
 
 function groupTone(group: HomeBoardGroup): string {
@@ -1084,6 +1085,7 @@ export class TspHomeSurfaceProjector {
 				onSelectAutocomplete: handlers.onSelectAutocomplete,
 				onOpenModelPicker: handlers.onOpenModelPicker,
 				onOpenThinkingPicker: handlers.onOpenThinkingPicker,
+				onOpenDraftEditor: handlers.onOpenDraftEditor,
 			};
 			if (this.dockHelper.handleEvent(event, editor, dockHandlers, TSP_HOME_EDITOR_ID)) {
 				return true;

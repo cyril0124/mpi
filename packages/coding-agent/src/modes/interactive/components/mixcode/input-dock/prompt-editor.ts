@@ -10,7 +10,13 @@
  * Autocomplete rows stay outside the card, indented to the column the body starts in: they
  * belong to the editor's menu, not to its body.
  */
-import { type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import {
+	Editor,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+	truncateToWidth,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
 import { TspComposerImages } from "../../../mixcode/tsp/composer-images.ts";
 import { theme } from "../../../theme/theme.ts";
 import { CustomEditor } from "../../custom-editor.ts";
@@ -222,6 +228,52 @@ export class MixcodePromptEditor extends CustomEditor {
 		const applied = this.applyTspAutocompleteIndex(index);
 		if (applied) this.tui.requestRender();
 		return applied;
+	}
+
+	/** Dismiss any open autocomplete popup without triggering outer escape handlers. */
+	dismissTspAutocomplete(): void {
+		if (this.isShowingAutocomplete()) {
+			Editor.prototype.handleInput.call(this, "\x1b");
+			this.tui.requestRender();
+		}
+	}
+
+	/** Insert a literal newline at the caret (used by the fullscreen TSP draft sheet). */
+	handleTspDraftNewline(): void {
+		const offset = this.getTspCursorOffset();
+		this.applyTspRangeEdit(offset, offset, "\n", offset + 1);
+		this.dismissTspAutocomplete();
+		this.tui.requestRender();
+	}
+
+	/**
+	 * Forward raw editing keys from the fullscreen TSP draft sheet straight to the base
+	 * `Editor`, bypassing app-level shortcuts and invisible autocomplete menus.
+	 */
+	handleTspDraftInput(data: string): void {
+		const draft = this.tspImages;
+		if (draft?.deferInput(data)) return;
+		if (
+			draft &&
+			!this.shouldBlockEditorInput?.() &&
+			(data.startsWith("\x1b[200~") || draft.hasImages(this.getText())) &&
+			!this.chrome().vimMode
+		) {
+			if (
+				data.startsWith("\x1b[200~") &&
+				data.endsWith("\x1b[201~") &&
+				!this.getText().trimStart().startsWith("!") &&
+				draft.pastePaths(data.slice(6, -6))
+			) {
+				this.tui.requestRender();
+				return;
+			}
+			if (draft.handleDelete(data)) return;
+		}
+		this.dismissTspAutocomplete();
+		Editor.prototype.handleInput.call(this, data);
+		this.dismissTspAutocomplete();
+		this.tui.requestRender();
 	}
 
 	override setWorkingStatusIndicator(indicator: StatusIndicator | undefined): void {

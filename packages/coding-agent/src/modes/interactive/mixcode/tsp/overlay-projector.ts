@@ -798,7 +798,10 @@ export class TspOverlayProjector {
 
 		// Native pickers / prefs stack above extension overlays so Ctrl+T / Ctrl+P remain usable.
 		if (activeNativeOverlay) {
-			layer.push(activeNativeOverlay.buildNode());
+			layer.push(activeNativeOverlay.buildNode(context));
+			if (activeNativeOverlay.focusId) {
+				this.activeFocusId = activeNativeOverlay.focusId;
+			}
 		} else {
 			for (let i = this.overlayStack.length - 1; i >= 0; i--) {
 				const entry = this.overlayStack[i]!;

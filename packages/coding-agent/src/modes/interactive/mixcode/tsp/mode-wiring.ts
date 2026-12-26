@@ -103,6 +103,7 @@ interface InteractiveModeInternal {
 	toggleWidgetPanel?(): void;
 	leaveVimMode?(): void;
 	handleDequeue?(): void;
+	handleOpenExternalEditor?(): Promise<boolean>;
 	activateTabById(id: string): Promise<void>;
 	activateAgents(): Promise<void>;
 	runHomeAction(action: HomeAction): Promise<void>;
@@ -514,6 +515,9 @@ export function bindInteractiveModeTsp(
 		},
 		onEditQueue: () => {
 			mode.handleDequeue?.();
+		},
+		onOpenExternalEditor: () => {
+			void mode.handleOpenExternalEditor?.();
 		},
 		onExitVimMode: () => {
 			mode.leaveVimMode?.();

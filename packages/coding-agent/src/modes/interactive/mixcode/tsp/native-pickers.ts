@@ -20,6 +20,7 @@ import {
 	type SettingItem,
 	type TspEvent,
 	type TspNode,
+	type TspRenderContext,
 } from "@earendil-works/pi-tui";
 import { HOME_TAB_ID } from "../../../../core/mixcode/home/home-state.ts";
 import { isWorkingStatus } from "../../../../core/mixcode/multi-tab/types.ts";
@@ -28,6 +29,7 @@ import { shortenHomePath } from "../../../../utils/paths.ts";
 import { formatCwdForFooter } from "../../components/footer.ts";
 import type { CommandPaletteEntry } from "../../components/mixcode/command-palette/command-palette.ts";
 import { homeDir } from "../../components/mixcode/home-dir.ts";
+import type { MixcodePromptEditor } from "../../components/mixcode/input-dock/prompt-editor.ts";
 import { formatActivityAge, type TabJumpEntry } from "../../components/mixcode/multi-tab/tab-jump.ts";
 import {
 	buildTabLayoutPickerView,
@@ -64,12 +66,17 @@ export type TspNativeOverlayKind =
 	| "workdir-picker"
 	| "tab-layout-picker"
 	| "scoped-models-picker"
-	| "fork-picker";
+	| "fork-picker"
+	| "draft-editor";
+
+export const TSP_DRAFT_SHEET_ID = "mpi.draft.sheet";
+export const TSP_DRAFT_EDITOR_ID = "mpi.draft.editor";
 
 export interface ActiveTspNativeOverlay {
 	readonly kind: TspNativeOverlayKind;
 	readonly nodeId: string;
-	buildNode(): TspNode;
+	readonly focusId?: string;
+	buildNode(context?: TspRenderContext): TspNode;
 	handleEvent(event: TspEvent): boolean;
 	handleKey(data: string): boolean;
 	close(): void;
@@ -3944,6 +3951,206 @@ export function createTspForkPicker(options: ForkPickerOptions): ActiveTspNative
 				onActivate: activate,
 				onClose: options.onClose,
 			});
+		},
+		close: options.onClose,
+	};
+}
+
+export function createTspDraftEditorOverlay(options: {
+	readonly editor: MixcodePromptEditor;
+	readonly onSend: (text: string) => void;
+	readonly onOpenExternalEditor?: () => void;
+	readonly onClose: () => void;
+}): ActiveTspNativeOverlay {
+	const { editor } = options;
+	const nodeId = TSP_DRAFT_SHEET_ID;
+	const editorId = TSP_DRAFT_EDITOR_ID;
+	const closeId = `${nodeId}.close`;
+	const footId = `${nodeId}.foot`;
+	let inBracketedPaste = false;
+
+	editor.dismissTspAutocomplete();
+
+	const trySend = (): boolean => {
+		const snap = editor.getTspEditorSnapshot();
+		if (!snap.sendable || snap.text.trim().length === 0) return false;
+		const text = snap.text;
+		options.onClose();
+		options.onSend(text);
+		return true;
+	};
+
+	return {
+		kind: "draft-editor",
+		nodeId,
+		focusId: editorId,
+		buildNode(context) {
+			const snap = editor.getTspEditorSnapshot();
+			const lineCount = snap.text.length === 0 ? 0 : snap.text.split("\n").length;
+			const meta = lineCount > 1 ? `${lineCount} lines` : undefined;
+			const attachments = context ? editor.tspImages?.project(snap.text, context) : undefined;
+			const canSend = snap.sendable && snap.text.trim().length > 0;
+			const bodyChildren: TspNode[] = [];
+			if (attachments) bodyChildren.push(attachments.row);
+			bodyChildren.push({
+				id: editorId,
+				k: "editor",
+				p: {
+					text: snap.text,
+					cursor: snap.cursorOffset,
+					...(attachments ? { decor: attachments.decor } : {}),
+					placeholder: "Write your message…",
+					markdown: !snap.shellMode,
+					...(snap.shellMode ? { lang: "bash" } : {}),
+					role: "mpi.draft.editor",
+				},
+			});
+
+			const footChildren: TspNode[] = [
+				{
+					id: `${nodeId}.hint`,
+					k: "text",
+					p: { text: "Enter: newline", tone: "dim", role: "mpi.draft.hint", wrap: "none" },
+				},
+				{ id: `${nodeId}.sp`, k: "spacer", p: { size: "xs", grow: 1 } },
+			];
+			if (options.onOpenExternalEditor) {
+				footChildren.push({
+					id: `${nodeId}.ext`,
+					k: "button",
+					p: {
+						icon: "open",
+						size: "sm",
+						variant: "quiet",
+						aria: "External editor",
+						title: "Open in $EDITOR (Ctrl+G)",
+						actions: { click: "draft-external" },
+					},
+				});
+			}
+			footChildren.push({
+				id: `${nodeId}.send`,
+				k: "button",
+				p: {
+					text: "Send",
+					icon: "arrow-up",
+					variant: "primary",
+					...(canSend ? { actions: { click: "draft-send" } } : { disabled: true }),
+				},
+			});
+
+			return {
+				id: nodeId,
+				k: "overlay",
+				p: {
+					anchor: "center",
+					size: "full",
+					modal: true,
+					icon: "expand",
+					head: snap.shellMode ? "Bash draft" : "Draft",
+					...(meta ? { meta } : {}),
+					end: closeId,
+					foot: footId,
+					role: "mpi.draft.sheet",
+					actions: { outside: "draft-close" },
+				},
+				c: [
+					{
+						id: closeId,
+						k: "button",
+						p: {
+							icon: "shrink",
+							text: "Done",
+							size: "sm",
+							variant: "quiet",
+							aria: "Collapse editor",
+							title: "Back to composer (Esc)",
+							actions: { click: "draft-close" },
+						},
+					},
+					...bodyChildren,
+					{
+						id: footId,
+						k: "row",
+						p: { align: "center", gap: "sm", role: "mpi.draft.foot", composerPart: "bar" },
+						c: footChildren,
+					},
+				],
+			};
+		},
+		handleEvent(event) {
+			if (event.id === editorId) {
+				if (
+					event.ev === "edit" &&
+					typeof event.from === "number" &&
+					typeof event.to === "number" &&
+					typeof event.text === "string"
+				) {
+					const cursor = typeof event.cursor === "number" ? event.cursor : undefined;
+					const expectedLen = typeof event.len === "number" ? event.len : undefined;
+					editor.handleTspEdit(event.from, event.to, event.text, cursor, expectedLen);
+					editor.dismissTspAutocomplete();
+					return true;
+				}
+				if (event.ev === "undo") {
+					editor.handleTspUndo();
+					editor.dismissTspAutocomplete();
+					return true;
+				}
+			}
+			if (event.ev === "action" && typeof event.act === "string") {
+				if (event.act === "draft-close" || (event.id === nodeId && event.act === "close")) {
+					options.onClose();
+					return true;
+				}
+				if (event.act === "draft-send") {
+					trySend();
+					return true;
+				}
+				if (event.act === "draft-external" && options.onOpenExternalEditor) {
+					options.onClose();
+					options.onOpenExternalEditor();
+					return true;
+				}
+				if (event.act === "remove-image" && typeof event.id === "string") {
+					editor.tspImages?.remove(event.id);
+					return true;
+				}
+			}
+			return false;
+		},
+		handleKey(data) {
+			if (isKeyRelease(data)) return true;
+			const kb = getKeybindings();
+			const startIdx = data.lastIndexOf(BRACKETED_PASTE_START);
+			const endIdx = data.lastIndexOf(BRACKETED_PASTE_END);
+			const pasting = inBracketedPaste || startIdx !== -1;
+			if (startIdx !== -1 || endIdx !== -1) {
+				inBracketedPaste = startIdx > endIdx;
+			}
+			if (!pasting) {
+				if (kb.matches(data, "tui.select.cancel")) {
+					options.onClose();
+					return true;
+				}
+				if (kb.matches(data, "tui.input.submit") || kb.matches(data, "tui.input.newLine")) {
+					editor.handleTspDraftNewline();
+					return true;
+				}
+				if (kb.matches(data, "app.editor.external") && options.onOpenExternalEditor) {
+					options.onClose();
+					options.onOpenExternalEditor();
+					return true;
+				}
+				if (kb.matches(data, "tui.input.tab")) {
+					const offset = editor.getTspCursorOffset();
+					editor.handleTspEdit(offset, offset, "  ", offset + 2);
+					editor.dismissTspAutocomplete();
+					return true;
+				}
+			}
+			editor.handleTspDraftInput(data);
+			return true;
 		},
 		close: options.onClose,
 	};
