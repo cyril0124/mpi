@@ -231,6 +231,16 @@ export {
 } from "./batch/batch-command.ts";
 export { type CommandSource, collectSlashCommands, type TabArgumentOption } from "./command-list.ts";
 export { ForkCommands } from "./commands/fork-commands.ts";
+export {
+	type ConsoleNoticeEntry,
+	handleConsoleHistoryCommand as runConsoleHistoryCommand,
+	handleConsoleNoticeKey as runConsoleNoticeKey,
+	hideConsoleNotice as runHideConsoleNotice,
+	renderOutputBlock as runRenderOutputBlock,
+	runExternalEditorWithTui,
+	showConsoleNotice as runShowConsoleNotice,
+	showInspectionOutput as runShowInspectionOutput,
+} from "./console/console-notice-controller.ts";
 export { dumpTspLiveSurface, renderOffscreenTabWidgets } from "./ctl/ctl-dump.ts";
 export { TabExtensionLoader } from "./ctl/ctl-load-extension.ts";
 export { InteractiveCtlHost } from "./ctl/interactive-ctl-host.ts";
@@ -240,6 +250,14 @@ export {
 	type TabExtensionUi,
 	type TabInteraction,
 } from "./extensions/extension-ui-controller.ts";
+export {
+	removeCompactionQueuedMessage,
+	runFollowUpCommand,
+	runPopQueuedIntoEditor,
+	runQueueFollowUpFromEditor,
+	runRetractCurrentTurn,
+	runTryFlushSteerQueue,
+} from "./follow-up/retract-and-queue.ts";
 export { TurnController } from "./follow-up/turn-controller.ts";
 export {
 	HomeController,
@@ -283,6 +301,11 @@ export { type LoadRestoredTabsOptions, TabRestoreController } from "./multi-tab/
 export type { SessionActionHost } from "./multi-tab/tab-session-actions.ts";
 export { TabUiHandover, type TabUiHandoverPorts } from "./multi-tab/tab-ui-handover.ts";
 export { chronologicalTranscriptEntries } from "./multi-tab/transcript-entries.ts";
+export {
+	restoreTrashedSessionFile,
+	runResetCommand,
+	showTrashSelectorUi,
+} from "./multi-tab/trash-and-reset.ts";
 export { OverlayPickerController } from "./overlays/overlay-picker-controller.ts";
 export { createMouseSelectionOptions } from "./selection/selection-surface.ts";
 export {
@@ -296,4 +319,21 @@ export {
 	tryOpenTspTrashPicker,
 	tryOpenTspTreePicker,
 } from "./tsp/index.ts";
+export {
+	createMixcodeVimHost,
+	enterActiveTabVimMode as runEnterActiveTabVimMode,
+	handleVimKeyInput as runHandleVimKeyInput,
+	leaveVimMode as runLeaveVimMode,
+} from "./vim/vim-mode-controller.ts";
+export {
+	applyBoxedHiddenThinkingGlobal,
+	applyHomeAnimationGlobal,
+	applyIconModeGlobal,
+	applyInlineWidgetsGlobal,
+	applyShowResponseModelNoticesGlobal,
+	copyWidgetPanelSelection as runCopyWidgetPanelSelection,
+	handleWidgetPanelKey as runHandleWidgetPanelKey,
+	handleWidgetsCommand as runHandleWidgetsCommand,
+	toggleWidgetPanel as runToggleWidgetPanel,
+} from "./widgets/widget-and-display.ts";
 export { WorkdirController } from "./workdir/workdir-controller.ts";

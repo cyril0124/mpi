@@ -2,9 +2,9 @@ import { Container, Markdown, type MarkdownTheme, Text } from "@earendil-works/p
 import type { ParsedSkillBlock } from "../../../core/agent-session.ts";
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import { getMarkdownTheme, theme } from "../theme/theme.ts";
-import { ClickableCard } from "./clickable-card.ts";
 import { keyText } from "./keybinding-hints.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
+import { ClickableCard } from "./mixcode/clickable-card.ts";
 
 /**
  * Component that renders a skill invocation message with collapsed/expanded state.

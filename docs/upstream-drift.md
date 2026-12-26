@@ -247,13 +247,23 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
 - `packages/tui/src/tui.ts`, `packages/tui/src/index.ts`, `packages/tui/src/components/cancellable-loader.ts`,
   `packages/tui/src/components/editor.ts`, `packages/tui/src/components/input.ts`, `packages/tui/src/components/select-list.ts`:
   protected overlay-stack and terminal-ownership hooks for `TuiTspRenderer`, TSP exports, `CancellableLoader.cancel()`, and TSP snapshot/edit/selection adapters on `Editor`, `Input`, and `SelectList`
-- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/tui-renderer.ts`,
-  `packages/coding-agent/test/interactive-mode-suspend.test.ts`:
-  TSP renderer upgrade, `InteractiveModeTspHost` wiring, native picker hooks, composer image paste plumbing, suspend/resume ack draining, and suspend tests
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/tui-renderer.ts`:
+  TSP renderer upgrade, `InteractiveModeTspHost` wiring, native picker hooks, composer image paste plumbing, and suspend/resume ack draining (TSP suspend tests live in `packages/coding-agent/test/mixcode/tsp-suspend.test.ts`)
 - `packages/coding-agent/src/modes/interactive/components/bash-execution.ts`, `bordered-loader.ts`, `extension-editor.ts`, `extension-input.ts`, `extension-selector.ts`, `login-dialog.ts`, `oauth-selector.ts`, `settings-selector.ts`, `settings-submenu.ts`, `trust-selector.ts`:
   read-only `getTspSnapshot()` and `handleTsp*()` dialog adapters for native TSP projection
 - `packages/coding-agent/src/extensions/llama/ui.ts`, `packages/coding-agent/src/extensions/mcp/ui.ts`:
-  `TspRenderable` native overlay projection and event handling for `LlamaView` and `McpManagerView`
+  thin `TspRenderable` state hooks on `LlamaView` and `McpManagerView` delegating native overlay projection and event handling to `packages/coding-agent/src/extensions/mixcode/llama-ui-tsp.ts` and `mcp-ui-tsp.ts`
+- `AGENTS.md`: pointer to `MIXCODE.md` and TSP coverage requirement for interactive UI changes
+- `packages/coding-agent/package.json`, `package-lock.json`, `packages/coding-agent/install-lock/package-lock.json`, `scripts/npm-audit.mjs`:
+  `piConfig.name: "mpi"`, `fengari` dependency for Lua batch scripts, lockfile updates, and the `sprintf-js` advisory allowlist entry scoped to `fengari`
+- `packages/coding-agent/schemas/keybindings.schema.json`: schema properties for MixCode keybindings
+- `packages/tui/src/components/stack.ts`: callable `minSize: () => number` so layout floors track live component state
+- `packages/ai/src/api/azure-openai-responses.ts`, `bedrock-converse-stream.ts`, `google-generative-ai.ts`, `google-interactions.ts`, `google-vertex.ts`, `mistral-conversations.ts`, `openai-codex-responses.ts`, `openai-responses.ts`, `pi-messages.ts`:
+  one-line `notifyProviderError` calls inside terminal error catches (alongside `anthropic-messages.ts`, `openai-completions.ts`, and `providers/faux.ts`)
+- `packages/coding-agent/test/assistant-message.test.ts`, `packages/coding-agent/test/interactive-mode-extension-dialogs.test.ts`, `packages/coding-agent/test/suite/regressions/5943-session-start-notify.test.ts`, `packages/coding-agent/test/suite/regressions/startup-session-rebind-duplicate-subscription.test.ts`:
+  fork empty-label hidden-thinking fallback assertion, per-tab extension dialog test host fields, and `takeUnreportedDiagnostics` / `showRuntimeDiagnostics` stubs on session rebind contexts
+- `packages/tui/test/editor.test.ts`, `packages/tui/test/editor-history-keybindings.test.ts`:
+  end-of-entry cursor assertions matching MixCode's multi-line prompt history navigation
 
 The fork also adds keys to upstream's `keybindings.ts` — the `app.palette.*` bindings the command
 palette answers, the `app.workdir.*` bindings the workdir
@@ -280,4 +290,3 @@ Nothing upstream references them, so they can never conflict:
   read/unread decision. Source metadata aliases and unknown fields are retained, with no stored-format
   change. The state lock precedes the open-tabs lock; both share the original 5-second lock-wait
   budget, not a wall-clock limit including filesystem I/O.
-- `packages/coding-agent/src/modes/interactive/components/clickable-card.ts` — a fork module that sits outside the `mixcode/` folders

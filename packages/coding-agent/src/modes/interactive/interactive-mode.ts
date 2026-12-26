@@ -195,11 +195,16 @@ import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
 import { splitOversizedUserMessage, UserMessageComponent } from "./components/user-message.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
-import { type ExternalEditorResult, editInExternalEditor } from "./external-editor.ts";
+import type { ExternalEditorResult } from "./external-editor.ts";
 import {
 	type AgentTab,
 	activeToast,
 	adjustHomeSelectionAfterClose,
+	applyBoxedHiddenThinkingGlobal,
+	applyHomeAnimationGlobal,
+	applyIconModeGlobal,
+	applyInlineWidgetsGlobal,
+	applyShowResponseModelNoticesGlobal,
 	type BatchCommandHost,
 	bashAlreadyRunningWarning,
 	bindActiveTabShimmerRedraw,
@@ -210,19 +215,19 @@ import {
 	bindWorkingIndicatorRedraw,
 	type CommandSource,
 	type ComposerContext,
-	ConsoleNotice,
+	type ConsoleNoticeEntry,
 	chronologicalTranscriptEntries,
 	clampHomeSelectedTabIndex,
 	clearHomeTabCache,
 	clearToast,
 	collectSlashCommands,
 	composerPlaceholder,
-	consoleNoticeOverlayOptions,
 	copyConfirmation,
 	copyFailure,
 	createFollowUpQueueState,
 	createHomeSelection,
 	createInlineWidgetTabState,
+	createMixcodeVimHost,
 	createMouseSelectionOptions,
 	createVimTabState,
 	createWidgetPanelTabState,
@@ -239,14 +244,10 @@ import {
 	type ExtensionTerminalInputSubscription,
 	ExtensionUiController,
 	editorCardChrome,
-	enterVimMode,
-	FOLLOW_UP_BATCH_FLAG,
 	type FollowUpHost,
 	type FollowUpQueueState,
 	ForkCommands,
-	flushSteerQueue,
 	formatCompactInlineTabSwitchToast,
-	getConsoleHistory,
 	HOME_BACKDROP_MIN_HEIGHT,
 	HOME_BACKDROP_MIN_WIDTH,
 	HOME_TAB_ID,
@@ -263,7 +264,6 @@ import {
 	handleResumeIntoTabImpl,
 	handleSaveTabs,
 	handleVimEnterArmKey,
-	handleVimKey,
 	hasPointerCueAt,
 	homeSelectedTab,
 	type IconMode,
@@ -283,11 +283,9 @@ import {
 	isHomeCommandInput,
 	isHomeLauncherActive,
 	isProjectSkillsOnlyEnabled,
-	isUserMessageBlock,
 	isWorkingStatus,
 	type LoadRestoredTabsOptions,
 	listSavedTabLayouts,
-	listTrash,
 	loadMixCodeSettings,
 	type MetaAction,
 	type MixCodeSettings,
@@ -299,9 +297,7 @@ import {
 	notifySessionBashEnd,
 	notifySessionBashStart,
 	OverlayPickerController,
-	parseFollowUpArgs,
 	pauseFollowUps,
-	popQueuedMessage,
 	pushToast,
 	QUEUE_EDIT_ARM_WINDOW_MS,
 	QUIT_CONFIRM_WIDTH,
@@ -317,16 +313,33 @@ import {
 	registerTabEnvProvider,
 	reloadSettingsAcrossTabs,
 	rememberTabPrompt,
+	removeCompactionQueuedMessage,
 	renderOffscreenTabWidgets,
-	resetVimTabState,
-	resolveOutputEditor,
 	responseModelNoticeText,
-	restoreFromTrash,
-	resumeFollowUps,
-	retractableUserMessage,
+	restoreTrashedSessionFile,
 	runBatchCommand,
+	runConsoleHistoryCommand,
+	runConsoleNoticeKey,
+	runCopyWidgetPanelSelection,
+	runEnterActiveTabVimMode,
+	runExternalEditorWithTui,
+	runFollowUpCommand,
+	runHandleVimKeyInput,
+	runHandleWidgetPanelKey,
+	runHandleWidgetsCommand,
+	runHideConsoleNotice,
 	runInTabConsole,
+	runLeaveVimMode,
+	runPopQueuedIntoEditor,
+	runQueueFollowUpFromEditor,
+	runRenderOutputBlock,
+	runResetCommand,
+	runRetractCurrentTurn,
+	runShowConsoleNotice,
+	runShowInspectionOutput,
 	runStartupBatchScript,
+	runToggleWidgetPanel,
+	runTryFlushSteerQueue,
 	SETTINGS_PANEL_HEIGHT_PERCENT,
 	SETTINGS_PANEL_WIDTH_PERCENT,
 	type SessionActionHost,
@@ -334,8 +347,8 @@ import {
 	SINGLE_SESSION_TAB_ID,
 	setMessageClockHidden,
 	showSaveLayoutBeforeClosePrompt,
+	showTrashSelectorUi,
 	splitCompactArguments,
-	submitFollowUps,
 	switchTabSessionImpl,
 	syncFollowUpPreview,
 	TAB_BAR_MAX_ROWS_SHARE,
@@ -364,7 +377,6 @@ import {
 	tabSessionFile,
 	tabSessionId,
 	tabSessionLastActivityAt,
-	trashDir,
 	tryOpenTspForkPicker,
 	tryOpenTspModelPicker,
 	tryOpenTspScopedModelsPicker,
@@ -373,20 +385,13 @@ import {
 	tryOpenTspTrashPicker,
 	tryOpenTspTreePicker,
 	unwireConsoleSink,
-	userMessagePreviewLabel,
 	type VimKeyHost,
 	type VimTabState,
-	WIDGET_PANEL_MIN_TERMINAL_WIDTH,
 	WidgetPanelComponent,
 	type WidgetPanelTabState,
 	WindowedTranscript,
 	WorkdirController,
 	wireConsoleSink,
-	writeBoxedHiddenThinkingSetting,
-	writeHomeAnimationSetting,
-	writeIconModeSetting,
-	writeInlineWidgetsSetting,
-	writeShowResponseModelNoticesSetting,
 	type ZenStatusMarker,
 	zenStatusMarkers,
 } from "./mixcode/interactive-imports.ts";
@@ -889,9 +894,7 @@ export class InteractiveMode {
 	private windowedTranscript: WindowedTranscript;
 	private transcriptBlocksCache: TranscriptBlocksCache | undefined;
 	/** Console notice panel: the box bridged console lines are painted into. */
-	private consoleNotice:
-		| { component: ConsoleNotice; handle: OverlayHandle; unsubscribe: () => void; width: number }
-		| undefined;
+	private consoleNotice: ConsoleNoticeEntry | undefined;
 	private compactionHistorySpacer: Spacer | undefined = undefined;
 	private compactionHistoryText: Text | undefined = undefined;
 	// Track pending bash components (shown in pending area, moved to chat on submit), one list per
@@ -9624,14 +9627,7 @@ export class InteractiveMode {
 
 	/** Copy a finished side-panel selection and report it like any other copy. */
 	private copyWidgetPanelSelection(text: string): void {
-		void (async () => {
-			try {
-				await copyToClipboard(text);
-				this.notifyToast("success", copyConfirmation(countGraphemes(text)));
-			} catch (error) {
-				this.notifyToast("error", copyFailure(error instanceof Error ? error.message : String(error)));
-			}
-		})();
+		runCopyWidgetPanelSelection(text, (type, message) => this.notifyToast(type, message));
 	}
 
 	/**
@@ -9639,47 +9635,27 @@ export class InteractiveMode {
 	 * key keeps flowing (editor caret move, extension shortcuts, Home arrows).
 	 */
 	private handleWidgetPanelKey(): boolean {
-		if (this.homeSelection.active) return false;
-		if (this.ui.mode !== "fullscreen" && !this.tspHost?.bridge.isActive) return false;
-		if (this.ui.hasCapturingOverlay()) return false;
-		if (isShowingAutocomplete(this.editor)) return false;
-		if (this.editorText().length > 0) return false;
-		this.toggleWidgetPanel();
-		return true;
+		return runHandleWidgetPanelKey({
+			homeActive: this.homeSelection.active,
+			uiMode: this.ui.mode,
+			isTspActive: this.tspHost?.bridge.isActive === true,
+			hasCapturingOverlay: this.ui.hasCapturingOverlay(),
+			isShowingAutocomplete: isShowingAutocomplete(this.editor),
+			editorTextLength: this.editorText().length,
+			toggleWidgetPanel: () => this.toggleWidgetPanel(),
+		});
 	}
 
-	/**
-	 * Toggle the side panel for the active tab. Opening needs at least one
-	 * above/below-editor widget and a wide-enough terminal; a refused open says
-	 * why with a toast. Closing always succeeds and resets the scroll.
-	 */
+	/** Toggle the side panel for the active tab. */
 	private toggleWidgetPanel(): void {
-		const state = this.widgetPanelState();
-		if (!state) return;
-		if (state.open) {
-			state.open = false;
-			state.scrollOffset = 0;
-			this.ui.requestRender();
-			return;
-		}
-		const hasWidgets = this.extensionWidgetsAbove.size > 0 || this.extensionWidgetsBelow.size > 0;
-		if (!hasWidgets) {
-			this.notifyToast("info", "No extension widgets to show.");
-			this.ui.requestRender();
-			return;
-		}
-		const columns = this.ui.terminal.columns;
-		if (!this.tspHost?.bridge.isActive && columns > 0 && columns < WIDGET_PANEL_MIN_TERMINAL_WIDTH) {
-			this.notifyToast(
-				"warning",
-				`Terminal too narrow for the widget panel (need ${WIDGET_PANEL_MIN_TERMINAL_WIDTH} cols).`,
-			);
-			this.ui.requestRender();
-			return;
-		}
-		state.open = true;
-		state.scrollOffset = 0;
-		this.ui.requestRender();
+		runToggleWidgetPanel({
+			widgetPanelState: () => this.widgetPanelState(),
+			hasWidgets: () => this.extensionWidgetsAbove.size > 0 || this.extensionWidgetsBelow.size > 0,
+			terminalColumns: () => this.ui.terminal.columns,
+			isTspActive: () => this.tspHost?.bridge.isActive === true,
+			notifyToast: (type, message) => this.notifyToast(type, message),
+			requestRender: () => this.ui.requestRender(),
+		});
 	}
 
 	/**
@@ -9751,135 +9727,91 @@ export class InteractiveMode {
 		return [...this.extensionWidgetsAbove.keys(), ...this.extensionWidgetsBelow.keys()];
 	}
 
-	/**
-	 * `/widgets [expand|collapse|toggle] [key]`: set manual collapse state.
-	 *
-	 * A mixed group expands together and a fully expanded group collapses together.
-	 * Automatic collapses count as collapsed while the tail renders them, so
-	 * `/widgets` expands a tail the row budget folded instead of collapsing it
-	 * again. The bare toggle collapses by handing its widgets back to the budget,
-	 * so a second `/widgets` restores the automatic state instead of replacing the
-	 * pins with manual collapses the budget can never undo.
-	 */
+	/** `/widgets [expand|collapse|toggle] [key]`: set manual collapse state. */
 	private handleWidgetsCommand(args: string): void {
-		const state = this.inlineWidgetState();
-		if (!state) return;
-		const input = args.trim();
-		const match = /^(expand|collapse|toggle)(?:\s+(.*))?$/.exec(input);
-		const action = match?.[1] ?? "toggle";
-		// The remainder is an exact widget key, including spaces.
-		const key = match ? match[2]?.trim() : input;
-		const widgets = key ? this.getWidgetKeys().filter((widgetKey) => widgetKey === key) : this.getWidgetKeys();
-		if (widgets.length === 0) {
-			this.showError(key ? `Unknown widget: ${key}` : "No widgets in this tab");
-			return;
-		}
-		const autoActive = state.enabled;
-		const isCollapsed = (widgetKey: string): boolean =>
-			state.collapsed.get(widgetKey) === true || (autoActive && state.autoCollapsed.has(widgetKey));
-		const allExpanded = widgets.every((widgetKey) => !isCollapsed(widgetKey));
-		const collapse = action === "collapse" || (action === "toggle" && allExpanded);
-		const handBack = collapse && !key && autoActive;
-		for (const widgetKey of widgets) {
-			if (handBack && state.collapsed.has(widgetKey)) state.collapsed.delete(widgetKey);
-			else state.collapsed.set(widgetKey, collapse);
-			// Manual intent outranks the row budget: drop the key from the automatic
-			// set so the next frame honours the explicit choice.
-			state.autoCollapsed.delete(widgetKey);
-		}
-		this.refreshInlineWidgets();
+		runHandleWidgetsCommand(
+			{
+				inlineWidgetState: () => this.inlineWidgetState(),
+				getWidgetKeys: () => this.getWidgetKeys(),
+				showError: (message) => this.showError(message),
+				refreshInlineWidgets: () => this.refreshInlineWidgets(),
+			},
+			args,
+		);
 	}
 
-	/**
-	 * Apply the global `ui.inlineWidgets` default: write it to MixCode's settings
-	 * file and switch every open tab over immediately.
-	 */
 	private setInlineWidgetsGlobal(enabled: boolean): void {
-		this.mixcodeSettings = { ...this.mixcodeSettings, ui: { ...this.mixcodeSettings.ui, inlineWidgets: enabled } };
-		try {
-			writeInlineWidgetsSetting(mixcodeSettingsFilePath(), enabled);
-		} catch (error) {
-			this.showWarning(
-				`Failed to save mixcode_settings.json: ${error instanceof Error ? error.message : String(error)}`,
-			);
-		}
-		for (const state of this.inlineWidgetTabStates.values()) state.enabled = enabled;
-		this.refreshInlineWidgets();
+		applyInlineWidgetsGlobal(
+			{
+				getSettings: () => this.mixcodeSettings,
+				setSettings: (next) => {
+					this.mixcodeSettings = next;
+				},
+				inlineWidgetTabStates: this.inlineWidgetTabStates,
+				refreshInlineWidgets: () => this.refreshInlineWidgets(),
+				showWarning: (message) => this.showWarning(message),
+			},
+			enabled,
+		);
 	}
 
-	/**
-	 * Apply the global `ui.boxedHiddenThinking` default: write it to MixCode's
-	 * settings file and re-render every open assistant message immediately.
-	 */
 	private setBoxedHiddenThinkingGlobal(enabled: boolean): void {
-		this.mixcodeSettings = {
-			...this.mixcodeSettings,
-			ui: { ...this.mixcodeSettings.ui, boxedHiddenThinking: enabled },
-		};
-		try {
-			writeBoxedHiddenThinkingSetting(mixcodeSettingsFilePath(), enabled);
-		} catch (error) {
-			this.showWarning(
-				`Failed to save mixcode_settings.json: ${error instanceof Error ? error.message : String(error)}`,
-			);
-		}
-		for (const child of this.chatContainer.children) {
-			if (child instanceof AssistantMessageComponent) child.setBoxedHiddenThinking(enabled);
-		}
-		this.windowedTranscript?.resetMeasurements();
-		this.ui.requestRender();
+		applyBoxedHiddenThinkingGlobal(
+			{
+				getSettings: () => this.mixcodeSettings,
+				setSettings: (next) => {
+					this.mixcodeSettings = next;
+				},
+				chatChildren: this.chatContainer.children,
+				resetMeasurements: () => this.windowedTranscript?.resetMeasurements(),
+				requestRender: () => this.ui.requestRender(),
+				showWarning: (message) => this.showWarning(message),
+			},
+			enabled,
+		);
 	}
 
-	/**
-	 * Apply the `ui.icons.mode` setting: write it to MixCode's settings file and
-	 * repaint the meta row with the glyphs the new mode picks.
-	 */
 	private setIconModeGlobal(mode: IconMode): void {
-		this.mixcodeSettings = { ...this.mixcodeSettings, ui: { ...this.mixcodeSettings.ui, icons: { mode } } };
-		try {
-			writeIconModeSetting(mixcodeSettingsFilePath(), mode);
-		} catch (error) {
-			this.showWarning(
-				`Failed to save mixcode_settings.json: ${error instanceof Error ? error.message : String(error)}`,
-			);
-		}
-		this.footer.invalidate();
-		this.ui.requestRender();
+		applyIconModeGlobal(
+			{
+				getSettings: () => this.mixcodeSettings,
+				setSettings: (next) => {
+					this.mixcodeSettings = next;
+				},
+				invalidateFooter: () => this.footer.invalidate(),
+				requestRender: () => this.ui.requestRender(),
+				showWarning: (message) => this.showWarning(message),
+			},
+			mode,
+		);
 	}
 
-	/**
-	 * Apply the `ui.showResponseModelNotices` setting: write it to MixCode's settings
-	 * file and rebuild the transcript, so notices already rendered follow the switch.
-	 */
 	private setShowResponseModelNoticesGlobal(enabled: boolean): void {
-		this.mixcodeSettings = {
-			...this.mixcodeSettings,
-			ui: { ...this.mixcodeSettings.ui, showResponseModelNotices: enabled },
-		};
-		try {
-			writeShowResponseModelNoticesSetting(mixcodeSettingsFilePath(), enabled);
-		} catch (error) {
-			this.showWarning(
-				`Failed to save mixcode_settings.json: ${error instanceof Error ? error.message : String(error)}`,
-			);
-		}
-		this.rebuildChatFromMessages();
+		applyShowResponseModelNoticesGlobal(
+			{
+				getSettings: () => this.mixcodeSettings,
+				setSettings: (next) => {
+					this.mixcodeSettings = next;
+				},
+				rebuildChatFromMessages: () => this.rebuildChatFromMessages(),
+				showWarning: (message) => this.showWarning(message),
+			},
+			enabled,
+		);
 	}
 
-	/** Apply `ui.homeAnimation`: persist to MixCode settings and repaint Home immediately. */
 	private setHomeAnimationGlobal(enabled: boolean): void {
-		this.mixcodeSettings = {
-			...this.mixcodeSettings,
-			ui: { ...this.mixcodeSettings.ui, homeAnimation: enabled },
-		};
-		try {
-			writeHomeAnimationSetting(mixcodeSettingsFilePath(), enabled);
-		} catch (error) {
-			this.showWarning(
-				`Failed to save mixcode_settings.json: ${error instanceof Error ? error.message : String(error)}`,
-			);
-		}
-		this.ui.requestRender();
+		applyHomeAnimationGlobal(
+			{
+				getSettings: () => this.mixcodeSettings,
+				setSettings: (next) => {
+					this.mixcodeSettings = next;
+				},
+				requestRender: () => this.ui.requestRender(),
+				showWarning: (message) => this.showWarning(message),
+			},
+			enabled,
+		);
 	}
 
 	private attachExtensionTerminalInputListeners(tabId: string): void {
@@ -9981,60 +9913,17 @@ export class InteractiveMode {
 		return this.fallbackVimState;
 	}
 
-	/**
-	 * Transcript navigation for the modal surface. Every method is a no-op without a
-	 * viewport, where `available()` reports false and `/vim` refuses to enter.
-	 */
 	private createVimHost(): VimKeyHost {
-		const tspController = this.tspHost?.createVimController(
-			() => this.vimTabState(),
-			(labels, selectedIndex) => this.showUserMessagePreview(labels, selectedIndex),
-		);
-		if (tspController) {
-			return {
-				keybindings: this.keybindings,
-				controller: tspController,
-				notify: (message, type = "info") => this.notifyToast(type, message),
-			};
-		}
-		return {
+		return createMixcodeVimHost({
 			keybindings: this.keybindings,
-			controller: {
-				available: () => this.viewportTui() !== undefined,
-				// Scrolling goes through the alternate screen's own viewport API; only the
-				// direction is inverted, because the modal surface counts towards older
-				// output while a scroll view counts towards newer rows.
-				scrollLines: (lines) => this.viewportTui()?.scrollBy(-lines),
-				scrollToOldest: () => this.viewportTui()?.scrollToTop(),
-				scrollToNewest: () => this.viewportTui()?.scrollToBottom(),
-				jumpUserMessage: (direction) => {
-					const view = this.transcriptScrollView;
-					if (!view) return false;
-					const blocks = this.windowedTranscript.matchingBlocks(isUserMessageBlock);
-					if (blocks.length === 0) return false;
-					const labels = blocks.map((block) => userMessagePreviewLabel(block.block.getText()));
-					const state = this.vimTabState();
-					// No cursor yet means the viewport sits past the newest message, which is where
-					// a jump starts and where `right` runs out of messages.
-					const current = state.userMessageIndex ?? blocks.length;
-					const target =
-						direction === 1
-							? Math.min(current + 1, blocks.length)
-							: Math.max(0, Math.min(current, blocks.length) - 1);
-					state.userMessageIndex = target;
-					// The panel follows the cursor, whether the viewport moved or ran into an end.
-					this.showUserMessagePreview(labels, target);
-					// Running into an end leaves the cursor where it was; the caller then paints the
-					// newest output, which is where that end already is.
-					const row = target === current ? undefined : blocks[target]?.row;
-					if (row === undefined) return false;
-					view.syncContentHeight(this.windowedTranscript.currentLineCount());
-					view.scrollTo(row);
-					return true;
-				},
-			},
-			notify: (message, type = "info") => this.notifyToast(type, message),
-		};
+			tspHost: this.tspHost,
+			transcriptScrollView: this.transcriptScrollView,
+			windowedTranscript: this.windowedTranscript,
+			viewportTui: () => this.viewportTui(),
+			vimTabState: () => this.vimTabState(),
+			showUserMessagePreview: (labels, selectedIndex) => this.showUserMessagePreview(labels, selectedIndex),
+			notifyToast: (type, message) => this.notifyToast(type, message),
+		});
 	}
 
 	/** The transcript viewport, when the current renderer has one. */
@@ -10050,48 +9939,38 @@ export class InteractiveMode {
 	}
 
 	private enterActiveTabVimMode(): void {
-		// The modal surface drives the tab's transcript, which Home covers; entering it here would
-		// lock a composer that the page in front does not show.
-		if (this.homeSelection.active) {
-			this.notifyToast("warning", "Vim mode is not available on MixCode Home");
-			return;
-		}
-		const state = this.vimTabState();
-		if (enterVimMode(state, this.createVimHost())) this.refreshVimChrome();
+		runEnterActiveTabVimMode({
+			homeActive: this.homeSelection.active,
+			notifyToast: (type, message) => this.notifyToast(type, message),
+			vimTabState: () => this.vimTabState(),
+			createVimHost: () => this.createVimHost(),
+			refreshVimChrome: () => this.refreshVimChrome(),
+		});
 	}
 
-	/**
-	 * Vim key dispatch for the editor. A key that leaves the modal surface changes
-	 * what the editor should look like, so the frame is refreshed on a transition.
-	 */
 	private handleVimKeyInput(data: string): boolean {
-		const state = this.vimTabState();
-		if (!state.active) return false;
-		const handled = handleVimKey(state, data, this.createVimHost());
-		// The only transition this path can make is leaving the modal surface, and the
-		// module leaves it on its own (the exit key), so the teardown runs here too.
-		if (!state.active) this.afterVimExit();
-		return handled;
+		return runHandleVimKeyInput(
+			{
+				vimTabState: () => this.vimTabState(),
+				createVimHost: () => this.createVimHost(),
+				afterVimExit: () => this.afterVimExit(),
+			},
+			data,
+		);
 	}
 
-	/**
-	 * The transcript viewport is unmounted outside fullscreen mode, so the modal
-	 * surface cannot survive a mode switch back to regular rendering.
-	 */
 	private leaveVimModeIfUnavailable(): void {
 		if (this.viewportTui() !== undefined || this.tspHost?.bridge.isActive) return;
 		this.leaveVimMode();
 	}
 
-	/** Leave the modal transcript surface, if this tab is on it. */
 	private leaveVimMode(): void {
-		const state = this.vimTabState();
-		if (!state.active) return;
-		resetVimTabState(state);
-		this.afterVimExit();
+		runLeaveVimMode({
+			vimTabState: () => this.vimTabState(),
+			afterVimExit: () => this.afterVimExit(),
+		});
 	}
 
-	/** Drop what belongs to the modal surface and repaint the editor frame. */
 	private afterVimExit(): void {
 		this.hideUserMessagePreview();
 		this.refreshVimChrome();
@@ -10202,82 +10081,33 @@ export class InteractiveMode {
 	}
 
 	private async queueFollowUpFromEditor(): Promise<void> {
-		const text = (this.editor.getExpandedText?.() ?? this.editor.getText()).trim();
-		if (!text) return;
-
-		// A follow-up round belongs to the tab that queued it; Home's composer addresses the roster's
-		// selection instead, so the round would be queued on the tab behind Home. Keep the text here.
-		if (this.homeSelection.active) return;
-
-		if (
-			this.editor === this.defaultEditor &&
-			this.defaultEditor.tspImages?.hasImages(text) &&
-			(this.session.isStreaming || this.session.isCompacting || this.followUpState.followUpsPaused)
-		) {
-			this.showWarning("Use Enter to send an image instead of queuing a text-only follow-up.");
-			return;
-		}
-
-		// Queue input during compaction (extension commands execute immediately)
-		if (this.session.isCompacting) {
-			if (this.isExtensionCommand(text)) {
-				this.editor.addToHistory?.(text);
-				this.editor.setText("");
-				await runInTabConsole(this.tabManager?.getActive(), () => this.session.prompt(text));
-			} else {
-				// Follow-up rounds wait out the compaction like any other run; the
-				// drain dispatches them once compaction_end settles.
-				this.editor.addToHistory?.(text);
-				this.editor.setText("");
-				await submitFollowUps(this.followUpState, this.followUpHost, [text], "batch");
-			}
-			return;
-		}
-
-		// Alt+Enter queues a follow-up round (waits until agent finishes). The
-		// round merges with adjacent batch rounds; /follow-up queues exclusive
-		// rounds instead. Extension commands execute when their round arrives.
-		// A paused queue keeps its order: new rounds append instead of jumping ahead.
-		if (
-			this.session.isStreaming ||
-			(this.followUpState.followUpsPaused && this.followUpState.followUpQueue.length > 0)
-		) {
-			this.editor.addToHistory?.(text);
-			this.editor.setText("");
-			await submitFollowUps(this.followUpState, this.followUpHost, [text], "batch");
-		}
-		// If not streaming, Alt+Enter acts like regular Enter (trigger onSubmit)
-		else if (this.editor.onSubmit) {
-			this.editor.setText("");
-			this.editor.onSubmit(text);
-		}
+		await runQueueFollowUpFromEditor({
+			editor: this.editor,
+			homeActive: this.homeSelection.active,
+			hasBlockedImages: (text) =>
+				this.editor === this.defaultEditor && Boolean(this.defaultEditor.tspImages?.hasImages(text)),
+			session: this.session,
+			activeTab: this.tabManager?.getActive(),
+			followUpState: this.followUpState,
+			followUpHost: this.followUpHost,
+			isExtensionCommand: (text) => this.isExtensionCommand(text),
+			showWarning: (message) => this.showWarning(message),
+		});
 	}
 
-	/**
-	 * True while a compaction this session started still owns its own queue.
-	 *
-	 * The claim is process-wide: reading it directly makes the focused tab defer to a
-	 * compaction running behind another one, which takes that tab's interrupt keys away.
-	 */
 	private compactionClaimedFor(session: AgentSession): boolean {
 		return this.compactionClaimed && this.compactionClaimedSession === session;
 	}
 
-	/** Esc with queued steer texts: abort, then send the steer queue as one turn now. */
 	private tryFlushSteerQueue(): boolean {
-		// Compaction owns the queue until compaction_end; Esc falls through.
-		if (this.session.isCompacting || this.compactionClaimedFor(this.session)) return false;
-		if (this.followUpState.pendingSteer.length === 0) return false;
-		if (this.session.isStreaming) {
-			pauseFollowUps(this.followUpState);
-			void this.session.abort();
-		}
-		void flushSteerQueue(this.followUpState, this.followUpHost)
-			.then(() => this.ui.requestRender())
-			.catch((error: unknown) => {
-				this.showError(`Failed to send queued messages: ${error instanceof Error ? error.message : String(error)}`);
-			});
-		return true;
+		return runTryFlushSteerQueue({
+			session: this.session,
+			compactionClaimed: this.compactionClaimedFor(this.session),
+			followUpState: this.followUpState,
+			followUpHost: this.followUpHost,
+			requestRender: () => this.ui.requestRender(),
+			showError: (message) => this.showError(message),
+		});
 	}
 
 	/** `/batch <script> [-- <args...>]`: run a batch script against the tab fleet. */
@@ -10311,25 +10141,14 @@ export class InteractiveMode {
 
 	/** `/follow-up [--batch] [message]`: queue a round, or resume paused rounds. */
 	private async handleFollowUpCommand(rawArgs: string): Promise<void> {
-		const { batch, message } = parseFollowUpArgs(rawArgs);
-		if (batch && !message) {
-			this.showError(`Usage: /follow-up [${FOLLOW_UP_BATCH_FLAG}] <message>`);
-			return;
-		}
-		if (!message) {
-			try {
-				await resumeFollowUps(this.followUpState, this.followUpHost);
-			} catch (error) {
-				this.showError(error instanceof Error ? error.message : String(error));
-			}
-			return;
-		}
-		// Command texts queue as host rounds (executed on arrival, no model turn).
-		try {
-			await submitFollowUps(this.followUpState, this.followUpHost, [message], batch ? "batch" : "next");
-		} catch (error) {
-			this.showError(error instanceof Error ? error.message : String(error));
-		}
+		await runFollowUpCommand(
+			{
+				followUpState: this.followUpState,
+				followUpHost: this.followUpHost,
+				showError: (message) => this.showError(message),
+			},
+			rawArgs,
+		);
 	}
 
 	/** The editable list of one queue kind, matching popQueuedMessage's view. */
@@ -10429,207 +10248,106 @@ export class InteractiveMode {
 		this.restoreQueuedMessagesToEditor({ abort: true });
 	}
 
-	/**
-	 * Retract the in-flight turn as if it had never been submitted: abort the
-	 * stream, rewind the branch leaf to before the run's own user message, and put
-	 * that message back into an empty composer. Returns false when the run is not
-	 * retractable, so the caller aborts it normally.
-	 *
-	 * `owningSession` is the tab that armed the interrupt, captured by the caller: the
-	 * awaits below accept input, and the rest of the retract only belongs to that tab.
-	 */
 	private async retractCurrentTurn(owningSession: AgentSession): Promise<boolean> {
-		const sessionManager = owningSession.sessionManager;
-		// Compaction owns the run until it ends, and navigateTree refuses to run under it.
-		if (owningSession.isCompacting || this.compactionClaimedFor(owningSession)) return false;
-		// A queued follow-up round is recovered by the abort path instead: retracting
-		// under it would leave that queue to fire into the retracted conversation.
-		if (this.hasQueuedMessages()) return false;
-		// A composer the user is writing in is left alone: the confirmed Esc aborts
-		// instead of rewinding a turn out from under the draft.
-		if (this.editor.getText().trim()) return false;
-		const target = retractableUserMessage(sessionManager.getBranch(), this.runStartLeafId, this.runVisibleOutput);
-		if (!target) return false;
-		// Optimistic prefill: abort() waits for stream idle, which can lag behind the
-		// provider teardown, so the composer takes its text before that wait.
-		this.setEditorText(target.text);
-		this.ui.requestRender();
-		const leafBeforeRewind = sessionManager.getLeafId();
-		let cancelled = false;
-		let rewindText: string | undefined;
-		try {
-			if (owningSession.isStreaming) await owningSession.abort();
-			// The tab that armed the interrupt can leave the screen while the abort settles. The
-			// rewind then belongs to no visible surface, and the composer, the queues and the
-			// transcript belong to another tab, so it is dropped: the run stays aborted.
-			if (this.session !== owningSession) return true;
-			// The await accepts input: a round queued during it has to abort instead of being
-			// rewound under, and a run or compaction that started must not be rewound into.
-			if (
-				this.hasQueuedMessages() ||
-				owningSession.isStreaming ||
-				owningSession.isCompacting ||
-				this.compactionClaimedFor(owningSession)
-			) {
-				this.setEditorText("");
-				return false;
-			}
-			const result = await owningSession.navigateTree(target.id);
-			cancelled = result.cancelled;
-			rewindText = result.editorText;
-		} catch (error) {
-			// The rewind commits before navigateTree refreshes the context and notifies
-			// extensions, and abort() can fail before it: the composer keeps its copy unless
-			// the branch never moved.
-			if (sessionManager.getLeafId() === leafBeforeRewind) this.setEditorText("");
-			throw error;
-		}
-		if (this.session !== owningSession) return true;
-		if (cancelled) {
-			// An extension vetoed the rewind, so the turn stays in the transcript and
-			// the composer must not keep a second copy of its text.
-			this.setEditorText("");
-			this.ui.requestRender();
-			return true;
-		}
-
-		this.chatContainer.clear();
-		this.renderInitialMessages();
-		if (rewindText && !this.editor.getText().trim()) this.setEditorText(rewindText);
-		this.updatePendingMessagesDisplay();
-		this.ui.requestRender();
-		return true;
+		return runRetractCurrentTurn(
+			{
+				getCurrentSession: () => this.session,
+				compactionClaimedFor: (session) => this.compactionClaimedFor(session),
+				hasQueuedMessages: () => this.hasQueuedMessages(),
+				editor: this.editor,
+				runStartLeafId: this.runStartLeafId,
+				runVisibleOutput: this.runVisibleOutput,
+				setEditorText: (text) => this.setEditorText(text),
+				chatContainer: this.chatContainer,
+				renderInitialMessages: () => this.renderInitialMessages(),
+				updatePendingMessagesDisplay: () => this.updatePendingMessagesDisplay(),
+				requestRender: () => this.ui.requestRender(),
+			},
+			owningSession,
+		);
 	}
 
-	/** Pop one queue's last entry into the editor, parking a displaced draft in the prompt history. */
 	private popQueuedIntoEditor(kind: QueueKind): void {
-		const text = popQueuedMessage(this.followUpState, this.followUpHost, kind);
-		if (text === undefined) {
-			this.showWarning(`${kind === "steering" ? "Steer" : "Follow-up"} queue is empty`);
-			return;
-		}
-		// A text submitted during compaction lives in the compaction queue as well as in the
-		// preview mirror; pulling it back into the editor has to clear both, or the compaction-end
-		// flush sends the message the user just retracted.
-		this.discardCompactionQueuedMessage(kind, text);
-		const draft = this.editorText();
-		if (draft.trim()) this.stashEditorInput();
-		this.editor.setText(text);
-		this.updatePendingMessagesDisplay();
-		this.ui.requestRender();
+		runPopQueuedIntoEditor(
+			{
+				followUpState: this.followUpState,
+				followUpHost: this.followUpHost,
+				showWarning: (message) => this.showWarning(message),
+				discardCompactionQueuedMessage: (queueKind, text) => this.discardCompactionQueuedMessage(queueKind, text),
+				editorText: () => this.editorText(),
+				stashEditorInput: () => this.stashEditorInput(),
+				setEditorTextRaw: (text) => this.editor.setText(text),
+				updatePendingMessagesDisplay: () => this.updatePendingMessagesDisplay(),
+				requestRender: () => this.ui.requestRender(),
+			},
+			kind,
+		);
 	}
 
-	/** Remove one parked compaction message, newest match first. */
 	private discardCompactionQueuedMessage(kind: QueueKind, text: string): void {
-		const mode = kind === "steering" ? "steer" : "followUp";
-		const queue = this.compactionQueuedMessages;
-		for (let index = queue.length - 1; index >= 0; index -= 1) {
-			const entry = queue[index];
-			if (entry && entry.mode === mode && entry.text === text) {
-				queue.splice(index, 1);
-				return;
-			}
-		}
+		removeCompactionQueuedMessage(this.compactionQueuedMessages, kind, text);
 	}
 
-	/**
-	 * Paint a bridged console line in the notice panel above the composer. Consecutive
-	 * lines grow the open panel; a dismissed one is gone, so the next line opens a new
-	 * panel on top of whatever is on screen.
-	 */
 	private showConsoleNotice(line: string): void {
-		const open = this.consoleNotice;
-		if (open) {
-			open.component.append(line);
-			const options = consoleNoticeOverlayOptions(open.component.getText());
-			// Re-show the panel only when it has to grow: the text update above is enough
-			// otherwise, and hiding and showing it on every line would flicker.
-			if (options.width !== open.width) {
-				open.handle.hide();
-				this.consoleNotice = { ...open, handle: this.ui.showOverlay(open.component, options) };
-			}
-		} else {
-			const component = new ConsoleNotice(line, {
-				onCopy: () => {
-					void copyToClipboard(component.getText()).catch((error: unknown) => {
-						this.showError(
-							`Copying the notice failed: ${error instanceof Error ? error.message : String(error)}`,
-						);
-					});
+		runShowConsoleNotice(
+			{
+				getNotice: () => this.consoleNotice,
+				setNotice: (next) => {
+					this.consoleNotice = next;
 				},
-				onDismiss: () => this.hideConsoleNotice(),
-			});
-			const options = consoleNoticeOverlayOptions(line);
-			const unsubscribe = this.ui.addInputListener((data) => this.handleConsoleNoticeKey(data));
-			this.consoleNotice = {
-				component,
-				handle: this.ui.showOverlay(component, options),
-				unsubscribe,
-				width: Number(options.width),
-			};
-		}
+				showOverlay: (component, options) => this.ui.showOverlay(component, options),
+				addInputListener: (listener) => this.ui.addInputListener(listener),
+				handleNoticeKey: (data) => this.handleConsoleNoticeKey(data),
+				hideNotice: () => this.hideConsoleNotice(),
+				showError: (message) => this.showError(message),
+			},
+			line,
+		);
 	}
 
-	/**
-	 * Keys the open console notice answers without stealing the keyboard. Escape closes
-	 * the panel, unless a run or a bash command is live and Escape is its interrupt key;
-	 * capturing overlays, selectors, and extension dialogs always keep their own keys,
-	 * and the letter keys apply only while the composer is empty, so a draft always wins.
-	 */
 	private handleConsoleNoticeKey(data: string): { consume: boolean } | undefined {
-		const open = this.consoleNotice;
-		if (!open) return undefined;
-		if (this.ui.hasCapturingOverlay() || this.activeSelectorToken !== undefined || this.hasFocusedExtensionDialog()) {
-			return undefined;
-		}
-		const interrupt = this.session.isStreaming || this.session.isBashRunning;
-		if (interrupt && this.keybindings.matches(data, "app.interrupt")) return undefined;
-		if (this.keybindings.matches(data, "app.notice.dismiss")) {
-			this.hideConsoleNotice();
-			return { consume: true };
-		}
-		if (this.editorText().length > 0) return undefined;
-		if (this.keybindings.matches(data, "app.notice.copy")) {
-			void copyToClipboard(open.component.getText()).catch((error: unknown) => {
-				this.showError(`Copying the notice failed: ${error instanceof Error ? error.message : String(error)}`);
-			});
-			return { consume: true };
-		}
-		return undefined;
+		return runConsoleNoticeKey(
+			{
+				notice: this.consoleNotice,
+				hasBlockingSurface:
+					this.ui.hasCapturingOverlay() ||
+					this.activeSelectorToken !== undefined ||
+					this.hasFocusedExtensionDialog(),
+				isInterruptibleRun: this.session.isStreaming || this.session.isBashRunning,
+				keybindings: this.keybindings,
+				editorTextLength: () => this.editorText().length,
+				hideNotice: () => this.hideConsoleNotice(),
+				showError: (message) => this.showError(message),
+			},
+			data,
+		);
 	}
 
 	private hideConsoleNotice(): void {
-		const open = this.consoleNotice;
-		if (!open) return;
-		this.consoleNotice = undefined;
-		open.unsubscribe();
-		open.handle.hide();
-		this.ui.requestRender();
+		runHideConsoleNotice(
+			() => this.consoleNotice,
+			(next) => {
+				this.consoleNotice = next;
+			},
+			() => this.ui.requestRender(),
+		);
 	}
 
-	/**
-	 * `/console-history`: hand the captured lines to an external editor when one is
-	 * configured or installed, and fall back to a transcript block when none is.
-	 */
 	private async handleConsoleHistoryCommand(): Promise<void> {
-		const history = getConsoleHistory();
-		const text = history.length > 0 ? history.join("\n") : "No console history in this process.";
-		await this.showInspectionOutput(text, { title: "Console History" });
+		await runConsoleHistoryCommand((text, options) => this.showInspectionOutput(text, options));
 	}
 
-	/**
-	 * Show read-only command output: in the resolved external editor when one is
-	 * available, in a chat block otherwise. The text is handed over to be read, so
-	 * only an editor failure is reported and anything it wrote back is dropped.
-	 */
 	private async showInspectionOutput(text: string, options: { title?: string } = {}): Promise<void> {
-		const editor = resolveOutputEditor(this.configuredOutputEditor());
-		if (editor) {
-			const result = await this.runExternalEditor(editor, text);
-			if (result.status === "failed") this.showError(`External editor "${editor}" exited with an error.`);
-			return;
-		}
-		this.renderOutputBlock(options.title, text);
+		await runShowInspectionOutput(
+			{
+				configuredEditor: this.configuredOutputEditor(),
+				runExternalEditor: (editor, content) => this.runExternalEditor(editor, content),
+				showError: (message) => this.showError(message),
+				renderOutputBlock: (title, content) => this.renderOutputBlock(title, content),
+			},
+			text,
+			options,
+		);
 	}
 
 	/** `externalEditor` from the project scope first, then the global scope. */
@@ -10638,34 +10356,23 @@ export class InteractiveMode {
 		return typeof project === "string" ? project : this.settingsManager.getGlobalSettings().externalEditor;
 	}
 
-	/**
-	 * Show `text` in `editor` with the TUI down, so the editor owns the terminal,
-	 * and return what it produced. The caller decides how to report a failure.
-	 */
 	private async runExternalEditor(editor: string, text: string): Promise<ExternalEditorResult> {
-		const tspActive = this.tspHost?.bridge.isActive === true;
-		const tspSuspended = tspActive ? await this.tspHost!.bridge.suspendForExternalCommand() : false;
-		if (!tspActive) this.ui.stop();
-		try {
-			return await editInExternalEditor({ command: editor, content: text });
-		} finally {
-			if (tspSuspended) this.tspHost?.bridge.resume();
-			else if (!tspActive) this.ui.start();
-			this.ui.requestRender(true);
-		}
+		return runExternalEditorWithTui(
+			{
+				isTspActive: () => this.tspHost?.bridge.isActive === true,
+				suspendTsp: () => this.tspHost!.bridge.suspendForExternalCommand(),
+				resumeTsp: () => this.tspHost?.bridge.resume(),
+				stopUi: () => this.ui.stop(),
+				startUi: () => this.ui.start(),
+				requestFullRender: () => this.ui.requestRender(true),
+			},
+			editor,
+			text,
+		);
 	}
 
-	/** Render read-only command output as a bordered block in the transcript. */
 	private renderOutputBlock(title: string | undefined, text: string): void {
-		this.chatContainer.addChild(new Spacer(1));
-		this.chatContainer.addChild(new DynamicBorder());
-		if (title !== undefined) {
-			this.chatContainer.addChild(new Text(theme.bold(theme.fg("accent", title)), 1, 0));
-			this.chatContainer.addChild(new Spacer(1));
-		}
-		this.chatContainer.addChild(new Text(text, this.outputPad, 0));
-		this.chatContainer.addChild(new DynamicBorder());
-		this.ui.requestRender();
+		runRenderOutputBlock(this.chatContainer, this.outputPad, () => this.ui.requestRender(), title, text);
 	}
 
 	/**
@@ -10943,68 +10650,21 @@ export class InteractiveMode {
 	 */
 	private showTrashSelector(): void {
 		if (tryOpenTspTrashPicker(this.tspHost, this)) return;
-		const trashRoot = trashDir();
-		this.showSelector((done) => {
-			const selector = new SessionSelectorComponent(
-				(onProgress, signal) => SessionManager.list(this.sessionManager.getCwd(), trashRoot, onProgress, signal),
-				(onProgress, signal) => SessionManager.listAll(trashRoot, onProgress, signal),
-				async (trashPath) => {
-					done();
-					const restoredPath = await this.restoreTrashedSession(trashPath);
-					if (restoredPath) await this.handleResumeIntoTab(restoredPath);
-					else this.ui.requestRender();
-				},
-				() => {
-					done();
-					this.ui.requestRender();
-				},
-				() => {
-					void this.shutdown();
-				},
-				() => this.ui.requestRender(),
-				{
-					renameSession: async (sessionFilePath: string, nextName: string | undefined) => {
-						const next = (nextName ?? "").trim();
-						if (!next) return;
-						SessionManager.open(sessionFilePath).appendSessionInfo(next);
-					},
-					showRenameHint: true,
-					keybindings: this.keybindings,
-				},
-				this.sessionManager.getSessionFile(),
-			);
-			// An unindexed trash file opens in place, so a row here can be an open tab's session.
-			selector.setSessionDeleteGuard((sessionPath) => this.sessionOpenInTabGuard(sessionPath));
-			return { component: selector, focus: selector };
+		showTrashSelectorUi({
+			getCwd: () => this.sessionManager.getCwd(),
+			getSessionFile: () => this.sessionManager.getSessionFile(),
+			keybindings: this.keybindings,
+			showSelector: (create) => this.showSelector(create),
+			restoreTrashedSession: (trashPath) => this.restoreTrashedSession(trashPath),
+			handleResumeIntoTab: (sessionPath) => this.handleResumeIntoTab(sessionPath),
+			sessionOpenInTabGuard: (sessionPath) => this.sessionOpenInTabGuard(sessionPath),
+			requestRender: () => this.ui.requestRender(),
+			shutdown: () => this.shutdown(),
 		});
 	}
 
-	/**
-	 * Restore a trashed session and return the path to open, or undefined when it cannot be opened.
-	 *
-	 * A trash file the index does not know was dropped in by hand, so it opens in place. An indexed
-	 * entry whose restore fails is reported instead of opened from the trash: the next turns would
-	 * append to a file this app treats as deleted, so a later start drops the tab and the trash cap
-	 * can evict it.
-	 */
 	private async restoreTrashedSession(trashPath: string): Promise<string | undefined> {
-		const entry = (await listTrash()).find((item) => item.trashPath === trashPath);
-		if (!entry) return trashPath;
-		try {
-			return restoreFromTrash(entry.trashPath).originalPath;
-		} catch (error) {
-			// A move that landed before the index write failed leaves the file at its original path
-			// and no trash copy behind, which is a restore. A path an unrelated file or directory
-			// holds is not.
-			const trashCopyGone = !fs.existsSync(entry.trashPath);
-			const originalStats = trashCopyGone ? fs.statSync(entry.originalPath, { throwIfNoEntry: false }) : undefined;
-			if (originalStats?.isFile()) return entry.originalPath;
-			this.showError(
-				`Could not restore the session: ${error instanceof Error ? error.message : String(error)}. ` +
-					`Its file stays in the trash at ${entry.trashPath}.`,
-			);
-			return undefined;
-		}
+		return restoreTrashedSessionFile(trashPath, (message) => this.showError(message));
 	}
 
 	/**
@@ -11025,45 +10685,19 @@ export class InteractiveMode {
 		await handleResumeIntoTabImpl(this.resumeTabHost(), sessionPath);
 	}
 
-	/**
-	 * `/reset`: move the leaf back to the session root in the same tab, file and title, leaving the
-	 * abandoned branches in `/tree`.
-	 */
 	private async handleResetCommand(): Promise<void> {
-		if (this.session.isBashRunning) {
-			this.showWarning(bashAlreadyRunningWarning());
-			return;
-		}
-		// `/reset` awaits the `session_tree` handlers while keys keep arriving, so the mounted tab can
-		// change under it. The transcript rebuild and the notice belong to the tab that asked; a tab
-		// behind another one rebuilds from the new branch when it is shown again.
-		const requestingTab = this.tabManager?.activeTab();
-		const requestingSession = this.session;
-		const requestingTabIsMounted = () =>
-			this.tabManager === undefined ||
-			(requestingTab !== undefined && !this.homeSelection.active && this.activeTabIdForUi === requestingTab.id);
-		try {
-			const result = await requestingSession.resetLeafToRoot();
-			if (result.noop) {
-				if (requestingTabIsMounted()) this.showStatus("Already at session root (nothing to reset).");
-				return;
-			}
-			if (requestingTabIsMounted()) {
-				this.chatContainer.clear();
-				this.renderInitialMessages();
-				this.showStatus("Reset to session root. Earlier branches are in /tree.");
-			}
-			// Parked messages belong to the tab that reset, even when it is no longer the one in front.
-			const resetTabStillOpen =
-				requestingTab !== undefined && this.tabManager?.get(requestingTab.id) === requestingTab;
-			if (this.tabManager === undefined) {
-				void this.flushCompactionQueue({ willRetry: false });
-			} else if (resetTabStillOpen) {
-				void this.flushCompactionQueue({ willRetry: false, tabId: requestingTab.id });
-			}
-		} catch (error: unknown) {
-			this.showError(error instanceof Error ? error.message : String(error));
-		}
+		await runResetCommand({
+			session: this.session,
+			tabManager: this.tabManager,
+			homeActive: () => this.homeSelection.active,
+			activeTabIdForUi: () => this.activeTabIdForUi,
+			chatContainer: this.chatContainer,
+			renderInitialMessages: () => this.renderInitialMessages(),
+			showStatus: (message) => this.showStatus(message),
+			showWarning: (message) => this.showWarning(message),
+			showError: (message) => this.showError(message),
+			flushCompactionQueue: (options) => this.flushCompactionQueue(options),
+		});
 	}
 
 	/**

@@ -1,5 +1,5 @@
 import { Box, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
-import { BlockHover } from "./mixcode/hover/hover-block.ts";
+import { BlockHover } from "./hover/hover-block.ts";
 
 /**
  * A message card whose whole surface toggles it between collapsed and expanded

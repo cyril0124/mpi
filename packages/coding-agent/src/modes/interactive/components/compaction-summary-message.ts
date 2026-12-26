@@ -2,9 +2,9 @@ import { Container, Markdown, type MarkdownTheme, Spacer, Text } from "@earendil
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import type { CompactionSummaryMessage } from "../../../core/messages.ts";
 import { getMarkdownTheme, theme } from "../theme/theme.ts";
-import { ClickableCard } from "./clickable-card.ts";
 import { keyText } from "./keybinding-hints.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
+import { ClickableCard } from "./mixcode/clickable-card.ts";
 
 /**
  * Component that renders a compaction message with collapsed/expanded state.

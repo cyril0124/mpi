@@ -204,17 +204,25 @@
 - `packages/coding-agent/test/interactive-mode-startup-input.test.ts`：手工搭建的提交宿主补上输入分发前所需的 Home 挂载与 session 绑定
 - `packages/coding-agent/test/suite/regressions/4167-thinking-toggle-pending-tool-render.test.ts`：测试宿主补上对话区渲染会调用的 response-model notice 回调
 - `packages/coding-agent/test/suite/regressions/5080-signal-shutdown-extension-cleanup.test.ts`：覆盖信号退出和交互式退出的清理顺序，并检查退出已保存的会话时会省略单会话恢复提示
-- `packages/ai/src/types.ts`、`packages/ai/src/api/simple-options.ts`、`packages/ai/src/api/*` 下的十个文本适配器与 `packages/ai/src/providers/faux.ts`：`onProviderError` 流选项、它在 `streamSimple` 中的转发，以及每个终止 catch 里的一行 `notifyProviderError` 调用
+- `packages/ai/src/types.ts`、`packages/ai/src/api/simple-options.ts`、`packages/ai/src/api/` 下的十一个文本适配器（`anthropic-messages.ts`、`azure-openai-responses.ts`、`bedrock-converse-stream.ts`、`google-generative-ai.ts`、`google-interactions.ts`、`google-vertex.ts`、`mistral-conversations.ts`、`openai-codex-responses.ts`、`openai-completions.ts`、`openai-responses.ts`、`pi-messages.ts`）与 `packages/ai/src/providers/faux.ts`：`onProviderError` 流选项、它在 `streamSimple` 中的转发，以及每个终止 catch 里的一行 `notifyProviderError` 调用
 - `packages/tui/src/tui.ts`、`packages/tui/src/index.ts`、`packages/tui/src/components/cancellable-loader.ts`、
   `packages/tui/src/components/editor.ts`、`packages/tui/src/components/input.ts`、`packages/tui/src/components/select-list.ts`：
   供 `TuiTspRenderer` 使用的受保护浮层栈与终端所有权钩子、TSP 导出、`CancellableLoader.cancel()`，以及 `Editor`、`Input`、`SelectList` 上的 TSP 快照、编辑与选择适配方法
-- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`、`packages/coding-agent/src/modes/interactive/tui-renderer.ts`、
-  `packages/coding-agent/test/interactive-mode-suspend.test.ts`：
-  TSP 渲染器升级、`InteractiveModeTspHost` 接线、原生选择器钩子、输入区图片粘贴接线、挂起/恢复 ack 排空及相关测试
+- `packages/coding-agent/src/modes/interactive/interactive-mode.ts`、`packages/coding-agent/src/modes/interactive/tui-renderer.ts`：
+  TSP 渲染器升级、`InteractiveModeTspHost` 接线、原生选择器钩子、输入区图片粘贴接线、挂起/恢复 ack 排空（TSP 挂起测试位于 `packages/coding-agent/test/mixcode/tsp-suspend.test.ts`）
 - `packages/coding-agent/src/modes/interactive/components/bash-execution.ts`、`bordered-loader.ts`、`extension-editor.ts`、`extension-input.ts`、`extension-selector.ts`、`login-dialog.ts`、`oauth-selector.ts`、`settings-selector.ts`、`settings-submenu.ts`、`trust-selector.ts`：
   供原生 TSP 投影使用的只读 `getTspSnapshot()` 与 `handleTsp*()` 对话框适配方法
 - `packages/coding-agent/src/extensions/llama/ui.ts`、`packages/coding-agent/src/extensions/mcp/ui.ts`：
-  `LlamaView` 与 `McpManagerView` 的 `TspRenderable` 原生浮层投影与事件处理
+  `LlamaView` 与 `McpManagerView` 上的薄 `TspRenderable` 状态入口，将原生浮层投影与事件处理委托给 `packages/coding-agent/src/extensions/mixcode/llama-ui-tsp.ts` 与 `mcp-ui-tsp.ts`
+- `AGENTS.md`：指向 `MIXCODE.md` 的 fork 规则说明，以及交互 UI 改动需同步覆盖 TSP 的要求
+- `packages/coding-agent/package.json`、`package-lock.json`、`packages/coding-agent/install-lock/package-lock.json`、`scripts/npm-audit.mjs`：
+  `piConfig.name: "mpi"`、供 Lua batch 脚本使用的 `fengari` 依赖、对应锁文件更新，以及仅限 `fengari` 路径的 `sprintf-js` 审计白名单
+- `packages/coding-agent/schemas/keybindings.schema.json`：MixCode 快捷键 schema 定义
+- `packages/tui/src/components/stack.ts`：支持 `minSize: () => number` 回调，使布局最小尺寸随实时状态更新
+- `packages/coding-agent/test/assistant-message.test.ts`、`packages/coding-agent/test/interactive-mode-extension-dialogs.test.ts`、`packages/coding-agent/test/suite/regressions/5943-session-start-notify.test.ts`、`packages/coding-agent/test/suite/regressions/startup-session-rebind-duplicate-subscription.test.ts`：
+  fork 隐藏思考空标签回退断言、按标签页隔离的扩展对话框测试宿主字段，以及会话重绑上下文上的 `takeUnreportedDiagnostics` / `showRuntimeDiagnostics` 桩
+- `packages/tui/test/editor.test.ts`、`packages/tui/test/editor-history-keybindings.test.ts`：
+  匹配 MixCode 多行历史导航的光标定位断言（落到条目末尾）
 
 本 fork 还给 `keybindings.ts` 加了键位绑定 —— 命令面板响应的 `app.palette.*`、工作目录选择器响应的 `app.workdir.*`、排队消息编辑响应的 `app.queueEdit.*`，以及 Tab Jump 浮层响应的 `app.tab.jump` / `app.tabJump.toggleNonIdle`；`core/mixcode/multi-tab/tab-manager.ts` 与 `tab-state.ts` 是 fork 自有文件。
 
@@ -235,4 +243,3 @@
   只有目标尚未在打开的标签页集合中时，源 ID 的未读状态才会传给目标；已打开的目标保留自身
   的已读/未读决定。源 ID 的元数据别名与未知字段保留，存储格式不变。先获取 state 锁，再获取
   open-tabs 锁，两者共用原有的 5 秒锁等待预算；该预算不是包含文件 I/O 的总耗时上限。
-- `packages/coding-agent/src/modes/interactive/components/clickable-card.ts` —— 位于 `mixcode/` 目录之外的 fork 模块
