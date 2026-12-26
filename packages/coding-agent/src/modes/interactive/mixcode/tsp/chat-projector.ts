@@ -3683,11 +3683,15 @@ export class TspChatProjector {
 					},
 					{
 						id: `${prefix}.welcome.tip`,
-						k: "text",
+						k: "button",
 						p: {
 							role: "omp.welcome.tip-text",
+							icon: "folder",
 							text: cwd,
-							tone: "muted",
+							size: "sm",
+							variant: "quiet",
+							title: `Change working directory: ${cwd}`,
+							actions: { click: "open-workdir" },
 						},
 					},
 				],
@@ -3816,10 +3820,10 @@ export class TspChatProjector {
 			runChildren.push({
 				id: `${baseId}.wait`,
 				k: "row",
-				p: { gap: "sm" },
+				p: { role: "mpi.bash.wait", gap: "sm", align: "center" },
 				c: [
 					{ id: `${baseId}.wait.sp`, k: "spinner", p: { tone: "accent" } },
-					{ id: `${baseId}.wait.tx`, k: "text", p: { text: "Running… (Esc to cancel)", tone: "muted" } },
+					{ id: `${baseId}.wait.tx`, k: "text", p: { text: "Running…", tone: "muted", wrap: "none" } },
 				],
 			});
 		}
@@ -3854,6 +3858,22 @@ export class TspChatProjector {
 				id: `${baseId}.fc`,
 				k: "text",
 				p: { role: "omp.run.facts", text: facts.join(" · "), tone: "muted" },
+			});
+		}
+		if (isRunning) {
+			footChildren.push({ id: `${baseId}.sp`, k: "spacer", p: { size: "xs", grow: 1 } });
+			footChildren.push({
+				id: `${baseId}.cancel`,
+				k: "button",
+				p: {
+					text: "Cancel",
+					icon: "x",
+					size: "sm",
+					variant: "quiet",
+					role: "mpi.bash.cancel",
+					title: "Cancel command (Esc)",
+					actions: { click: "stop-turn" },
+				},
 			});
 		}
 		runChildren.push({

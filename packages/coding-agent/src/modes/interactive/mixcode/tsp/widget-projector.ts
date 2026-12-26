@@ -1671,10 +1671,11 @@ export class TspWidgetProjector {
 		const plain = entry.bodyLines[0]?.plain.trim() ?? "";
 		const hint = entry.interactive
 			? "Click row to interact · Right-click for menu"
-			: "Hover for details · Click chevron to collapse";
+			: "Click to open Drawer · Right-click for menu";
 		const hovercard = buildWidgetHovercard(entry, hint, plain);
 		const menu = buildWidgetMenuItems(entry.key, false);
 
+		const bodyClickAction = entry.interactive ? undefined : { click: "toggle-widgets" };
 		return {
 			id: nodeId,
 			k: "row",
@@ -1693,7 +1694,13 @@ export class TspWidgetProjector {
 				{
 					id: `${nodeId}.body`,
 					k: "col",
-					p: { role: "mpi.widget.headless.body", gap: "none", grow: 1, min: { w: "0ch" } },
+					p: {
+						role: "mpi.widget.headless.body",
+						gap: "none",
+						grow: 1,
+						min: { w: "0ch" },
+						...(bodyClickAction ? { actions: bodyClickAction } : {}),
+					},
 					c: bodyChildren,
 				},
 				{
@@ -1732,6 +1739,8 @@ export class TspWidgetProjector {
 					p: {
 						role: "mpi.widget.summary.label",
 						truncate: "end",
+						title: "Open widgets drawer",
+						actions: { click: "toggle-widgets" },
 						spans: [{ t: leadText, s: "strong" }, ...(firstMeta ? [{ t: `  ·  ${firstMeta}`, s: "muted" }] : [])],
 					},
 				},
@@ -1813,6 +1822,19 @@ export class TspWidgetProjector {
 				},
 			});
 		}
+		headChildren.push({
+			id: `${sectionId}.drawer`,
+			k: "button",
+			p: {
+				icon: "sidebar",
+				size: "sm",
+				variant: "quiet",
+				role: "mpi.widget.section.drawer",
+				aria: "Open widgets drawer",
+				title: "Open widgets drawer",
+				actions: { click: "toggle-widgets" },
+			},
+		});
 
 		const hoverHint = collapsed
 			? "Click to expand · Right-click for menu"

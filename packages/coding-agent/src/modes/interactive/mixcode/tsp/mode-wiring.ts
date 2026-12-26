@@ -26,13 +26,15 @@ import {
 	isHomeLauncherActive,
 } from "../../../../core/mixcode/home/home-state.ts";
 import type { AgentTab, TabManager } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
+import { TAB_COLOR_NAMES } from "../../../../core/mixcode/multi-tab/types.ts";
 import { trashDir } from "../../../../core/mixcode/session-trash.ts";
-import type { ToastHost } from "../../../../core/mixcode/toast/toast.ts";
+import { pushToast, type ToastHost } from "../../../../core/mixcode/toast/toast.ts";
 import { resolveModelScopeFromModels } from "../../../../core/model-resolver.ts";
 import { SessionManager } from "../../../../core/session-manager.ts";
 import { stripAnsi } from "../../../../utils/ansi.ts";
+import { copyToClipboard } from "../../../../utils/clipboard.ts";
 import type { BashExecutionComponent } from "../../components/bash-execution.ts";
-import type { HomeLauncherModel } from "../../components/mixcode/home/home-launcher-view.ts";
+import { type HomeLauncherModel, PACKAGE_UPDATE_COMMAND } from "../../components/mixcode/home/home-launcher-view.ts";
 import {
 	formatContextUsage,
 	formatElapsed,
@@ -546,6 +548,53 @@ export function bindInteractiveModeTsp(
 			} else {
 				void mode.runHomeAction(action);
 			}
+		},
+		onHomePackageUpdates: (packages) => {
+			const detail = packages.length > 0 ? ` (${packages.length} outdated)` : "";
+			const notify = (type: "info" | "error", message: string) => {
+				const toastHost = callbacks.getToastHost();
+				if (toastHost) {
+					pushToast(toastHost, { type, message });
+				} else if (type === "error") {
+					mode.showError(message);
+				} else {
+					mode.showStatus(message);
+				}
+				mode.ui.requestRender();
+			};
+			void copyToClipboard(PACKAGE_UPDATE_COMMAND).then(
+				() => notify("info", `Copied: ${PACKAGE_UPDATE_COMMAND}${detail}`),
+				(err: unknown) => notify("error", `Copy failed: ${err instanceof Error ? err.message : String(err)}`),
+			);
+		},
+		onHomeCycleAgentColor: (tabId) => {
+			const tab = mode.tabManager?.get(tabId);
+			if (!tab || !mode.tabManager) return;
+			const currentIdx = tab.color ? TAB_COLOR_NAMES.indexOf(tab.color) : -1;
+			const nextColor = TAB_COLOR_NAMES[(currentIdx + 1) % TAB_COLOR_NAMES.length]!;
+			mode.tabManager.setColor(tabId, nextColor);
+			const toastHost = callbacks.getToastHost();
+			if (toastHost) {
+				pushToast(toastHost, { type: "info", message: `Tab color: ${nextColor}` });
+			}
+			mode.ui.requestRender();
+		},
+		onCopyText: (text, label) => {
+			const notify = (type: "info" | "error", message: string) => {
+				const toastHost = callbacks.getToastHost();
+				if (toastHost) {
+					pushToast(toastHost, { type, message });
+				} else if (type === "error") {
+					mode.showError(message);
+				} else {
+					mode.showStatus(message);
+				}
+				mode.ui.requestRender();
+			};
+			void copyToClipboard(text).then(
+				() => notify("info", `Copied ${label}`),
+				(err: unknown) => notify("error", `Copy failed: ${err instanceof Error ? err.message : String(err)}`),
+			);
 		},
 		onDismissTopOverlay: (target?: Component) => {
 			const focused = mode.renderer.getFocusedComponent();

@@ -238,6 +238,21 @@ export class MixcodePromptEditor extends CustomEditor {
 		}
 	}
 
+	/** Exit shell (`!` / `!!`) mode by stripping the leading bang prefix while keeping typed text. */
+	exitTspShellMode(): boolean {
+		const text = this.getText();
+		const match = /^(\s*)(!!?)/.exec(text);
+		if (!match) return false;
+		const bangStart = match[1]!.length;
+		const bangLen = match[2]!.length;
+		const cursor = this.getTspCursorOffset();
+		const nextCursor = cursor <= bangStart ? cursor : Math.max(bangStart, cursor - bangLen);
+		this.applyTspRangeEdit(bangStart, bangStart + bangLen, "", nextCursor);
+		this.dismissTspAutocomplete();
+		this.tui.requestRender();
+		return true;
+	}
+
 	/** Insert a literal newline at the caret (used by the fullscreen TSP draft sheet). */
 	handleTspDraftNewline(): void {
 		const offset = this.getTspCursorOffset();

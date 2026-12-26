@@ -858,4 +858,246 @@ describe("TSP Multi-Tab switching, scroll reveal, and Home screen-over-inline", 
 		expect(idleRow?.p).toMatchObject({ role: "mpi.agents.row", mark: "tab-color-cyan" });
 		expect(colorBadge?.p).toMatchObject({ role: "mpi.agents.color-badge", mark: "tab-color-red", text: "red" });
 	});
+
+	it("wires clickable Launcher summary/updates and Agents badge, mobile Open button, detail status/color/workdir", () => {
+		const projector = new TspHomeSurfaceProjector();
+		const phoneCtx = {
+			cols: 48,
+			rows: 42,
+			dark: true,
+			reduceMotion: false,
+			hour12: false,
+			capabilities: normalizeTspCapabilities({
+				r: "hello",
+				v: 1,
+				cols: 48,
+				cell: { w: 16, h: 32 },
+				dark: true,
+				hour12: false,
+			}),
+			registerBlob: () => "b0",
+		};
+		const desktopCtx = {
+			cols: 120,
+			rows: 42,
+			dark: true,
+			reduceMotion: false,
+			hour12: false,
+			capabilities: normalizeTspCapabilities({
+				r: "hello",
+				v: 1,
+				cols: 120,
+				cell: { w: 9, h: 18 },
+				dark: true,
+				hour12: false,
+			}),
+			registerBlob: () => "b0",
+		};
+		const findById = (nodes: readonly TspNode[], id: string): TspNode | undefined => {
+			for (const node of nodes) {
+				if (node.id === id) return node;
+				if (node.c) {
+					const found = findById(node.c, id);
+					if (found) return found;
+				}
+			}
+			return undefined;
+		};
+
+		// Home Launcher with live activity + package updates renders clickable buttons; idle mobile omits key hint.
+		const launcherIdlePhone = projector.build({
+			mode: "launcher",
+			version: "1.0.0",
+			workdir: "/tmp/ws",
+			composerFocused: false,
+			context: phoneCtx,
+			launcher: {
+				version: "1.0.0",
+				workdir: "/tmp/ws",
+				model: "openai/gpt-5",
+				thinking: "off",
+				agentCount: 2,
+				workingCount: 0,
+				waitingCount: 0,
+				loadingCount: 0,
+				overlayOpen: false,
+			},
+		});
+		expect(findById(launcherIdlePhone.main, "mpi.home.summary")).toBeUndefined();
+
+		const launcherLive = projector.build({
+			mode: "launcher",
+			version: "1.0.0",
+			workdir: "/tmp/ws",
+			composerFocused: false,
+			context: phoneCtx,
+			launcher: {
+				version: "1.0.0",
+				workdir: "/tmp/ws",
+				model: "openai/gpt-5",
+				thinking: "off",
+				agentCount: 2,
+				workingCount: 1,
+				waitingCount: 1,
+				loadingCount: 0,
+				packageUpdates: ["pkg-a", "pkg-b"],
+				overlayOpen: false,
+			},
+		});
+		const summaryBtn = findById(launcherLive.main, "mpi.home.summary");
+		const updatesBtn = findById(launcherLive.main, "mpi.home.updates");
+		expect(summaryBtn?.k).toBe("button");
+		expect(summaryBtn?.p?.actions).toEqual({ click: "launcher-agents" });
+		expect(updatesBtn?.k).toBe("button");
+		expect(updatesBtn?.p?.actions).toEqual({ click: "launcher-updates" });
+
+		const launcherActions: string[] = [];
+		const copiedUpdates: Array<readonly string[]> = [];
+		expect(
+			projector.handleEvent(
+				{ ev: "action", sf: "mpi-home", id: "mpi.home.summary", act: "launcher-agents" },
+				undefined,
+				{
+					onSelectTab: () => {},
+					onSelectAgent: () => {},
+					onAttachAgent: () => {},
+					onAction: () => {},
+					onSubmitPrompt: () => {},
+					onLauncherAction: (a) => launcherActions.push(a),
+				},
+			),
+		).toBe(true);
+		expect(
+			projector.handleEvent(
+				{ ev: "action", sf: "mpi-home", id: "mpi.home.updates", act: "launcher-updates" },
+				undefined,
+				{
+					onSelectTab: () => {},
+					onSelectAgent: () => {},
+					onAttachAgent: () => {},
+					onAction: () => {},
+					onSubmitPrompt: () => {},
+					onPackageUpdates: (pkgs) => copiedUpdates.push(pkgs),
+				},
+			),
+		).toBe(true);
+		expect(launcherActions).toEqual(["agents"]);
+		expect(copiedUpdates).toEqual([["pkg-a", "pkg-b"]]);
+
+		// Agents Board stacked mobile vs desktop.
+		const agentsViewModel = {
+			version: "1.0.0",
+			workdir: "/tmp/ws",
+			workingCount: 1,
+			waitingCount: 0,
+			agents: [
+				{
+					card: {
+						id: "t-red",
+						title: "Hotfix auth",
+						status: "running" as const,
+						unread: false,
+						waiting: false,
+						color: "red" as const,
+						model: "anthropic/claude-sonnet-4",
+						workdir: "/tmp/ws/auth",
+						tokens: 12_000,
+						contextWindow: 200_000,
+					},
+					messages: [],
+				},
+			],
+			selectedIndex: 0,
+			nonIdleOnly: false,
+			overlayOpen: false,
+		};
+
+		const agentsDesktop = projector.build({
+			mode: "agents",
+			version: "1.0.0",
+			workdir: "/tmp/ws",
+			composerFocused: false,
+			context: desktopCtx,
+			viewModel: agentsViewModel,
+		});
+		expect(findById(agentsDesktop.main, "agent.0.open")).toBeUndefined();
+
+		const agentsMobile = projector.build({
+			mode: "agents",
+			version: "1.0.0",
+			workdir: "/tmp/ws",
+			composerFocused: false,
+			context: phoneCtx,
+			viewModel: agentsViewModel,
+		});
+		const agentsBadge = findById(agentsMobile.main, "mpi.home.agents.badge");
+		const rowOpenBtn = findById(agentsMobile.main, "agent.0.open");
+		const detailColor = findById(agentsMobile.main, "mpi.home.detail.color");
+		const detailStatus = findById(agentsMobile.main, "mpi.home.detail.status");
+		const detailDir = findById(agentsMobile.main, "mpi.home.detail.meta.dir");
+
+		expect(agentsBadge?.p?.actions).toEqual({ click: "toggle-non-idle" });
+		expect(rowOpenBtn?.k).toBe("button");
+		expect(rowOpenBtn?.p?.actions).toEqual({ click: "attach-agent:0" });
+		expect(detailColor?.p?.actions).toEqual({ click: "cycle-agent-color:t-red" });
+		expect(detailStatus?.p?.actions).toEqual({ click: "attach-agent:0" });
+		expect(detailDir?.p?.actions).toEqual({ click: "copy-agent-workdir" });
+
+		let toggled = 0;
+		const attached: number[] = [];
+		const cycledColors: string[] = [];
+		const copied: Array<{ text: string; label: string }> = [];
+		const agentsHandlers = {
+			onSelectTab: () => {},
+			onSelectAgent: () => {},
+			onAttachAgent: (i: number) => attached.push(i),
+			onAction: () => {},
+			onSubmitPrompt: () => {},
+			onToggleNonIdle: () => {
+				toggled++;
+			},
+			onCycleAgentColor: (tabId: string) => cycledColors.push(tabId),
+			onCopyText: (text: string, label: string) => copied.push({ text, label }),
+		};
+
+		expect(
+			projector.handleEvent(
+				{ ev: "action", sf: "mpi-home", id: "mpi.home.agents.badge", act: "toggle-non-idle" },
+				undefined,
+				agentsHandlers,
+			),
+		).toBe(true);
+		expect(
+			projector.handleEvent(
+				{ ev: "action", sf: "mpi-home", id: "agent.0.open", act: "attach-agent:0" },
+				undefined,
+				agentsHandlers,
+			),
+		).toBe(true);
+		expect(
+			projector.handleEvent(
+				{ ev: "action", sf: "mpi-home", id: "mpi.home.detail.status", act: "attach-agent:0" },
+				undefined,
+				agentsHandlers,
+			),
+		).toBe(true);
+		expect(
+			projector.handleEvent(
+				{ ev: "action", sf: "mpi-home", id: "mpi.home.detail.color", act: "cycle-agent-color:t-red" },
+				undefined,
+				agentsHandlers,
+			),
+		).toBe(true);
+		expect(
+			projector.handleEvent(
+				{ ev: "action", sf: "mpi-home", id: "mpi.home.detail.meta.dir", act: "copy-agent-workdir" },
+				undefined,
+				agentsHandlers,
+			),
+		).toBe(true);
+		expect(toggled).toBe(1);
+		expect(attached).toEqual([0, 0]);
+		expect(cycledColors).toEqual(["t-red"]);
+		expect(copied).toEqual([{ text: "/tmp/ws/auth", label: "Working directory" }]);
+	});
 });

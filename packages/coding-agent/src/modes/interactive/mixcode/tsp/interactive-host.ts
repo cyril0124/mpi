@@ -85,6 +85,9 @@ export interface InteractiveModeTspAccessors {
 	readonly onHomeToggleNonIdle?: () => void;
 	readonly onHomeAction: (action: HomeAction) => void;
 	readonly onHomeLauncherAction?: (action: "agents" | "resume" | "new-session") => void;
+	readonly onHomePackageUpdates?: (packages: readonly string[]) => void;
+	readonly onHomeCycleAgentColor?: (tabId: string) => void;
+	readonly onCopyText?: (text: string, label: string) => void;
 	readonly onDismissTopOverlay?: (target?: Component) => void;
 	readonly onDismissActiveSelector?: () => void;
 	readonly isShuttingDown?: () => boolean;
@@ -178,6 +181,9 @@ export class InteractiveModeTspHost {
 			onHomeToggleNonIdle: () => access.onHomeToggleNonIdle?.(),
 			onHomeAction: (action) => access.onHomeAction(action),
 			onHomeLauncherAction: (action) => access.onHomeLauncherAction?.(action),
+			onHomePackageUpdates: (packages) => access.onHomePackageUpdates?.(packages),
+			onHomeCycleAgentColor: (tabId) => access.onHomeCycleAgentColor?.(tabId),
+			onCopyText: (text, label) => access.onCopyText?.(text, label),
 			onDismissTopOverlay: (target) => access.onDismissTopOverlay?.(target),
 			onDismissActiveSelector: () => access.onDismissActiveSelector?.(),
 		};

@@ -145,6 +145,9 @@ export interface TspBridgeHost {
 	readonly onHomeToggleNonIdle?: () => void;
 	readonly onHomeAction: (action: HomeAction) => void;
 	readonly onHomeLauncherAction?: (action: "agents" | "resume" | "new-session") => void;
+	readonly onHomePackageUpdates?: (packages: readonly string[]) => void;
+	readonly onHomeCycleAgentColor?: (tabId: string) => void;
+	readonly onCopyText?: (text: string, label: string) => void;
 	readonly onDismissTopOverlay?: (target?: Component) => void;
 	readonly onDismissActiveSelector?: () => void;
 }
@@ -1920,6 +1923,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			},
 			onDismissOverlay: (target?: Component) => this.host.onDismissTopOverlay?.(target),
 			onDismissSelector: () => this.host.onDismissActiveSelector?.(),
+			onInjectKey: (data) => (ui ?? this.host.getUi()).injectInput(data),
 		});
 		if (handledOverlay) {
 			ui?.requestRender(true);
@@ -1965,6 +1969,9 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 				onOpenDraftEditor: () => {
 					this.openDraftEditor();
 				},
+				onPackageUpdates: (packages) => this.host.onHomePackageUpdates?.(packages),
+				onCycleAgentColor: (tabId) => this.host.onHomeCycleAgentColor?.(tabId),
+				onCopyText: (text, label) => this.host.onCopyText?.(text, label),
 			});
 			if (handledHome) {
 				ui?.requestRender(true);

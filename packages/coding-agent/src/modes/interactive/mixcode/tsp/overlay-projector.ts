@@ -292,6 +292,88 @@ export interface OverlayEventHandlers {
 	readonly onResizeWidgetDrawer?: (widthCols: number | undefined) => void;
 	readonly onDismissOverlay?: (target?: Component) => void;
 	readonly onDismissSelector?: () => void;
+	readonly onInjectKey?: (data: string) => void;
+}
+
+function buildMobileRowsTouchBar(prefix: string): {
+	readonly closeId: string;
+	readonly footId: string;
+	readonly closeBtn: TspNode;
+	readonly footNode: TspNode;
+} {
+	const closeId = `${prefix}.close`;
+	const footId = `${prefix}.touchbar`;
+	const closeBtn: TspNode = {
+		id: closeId,
+		k: "button",
+		p: {
+			icon: "x",
+			text: "Close",
+			size: "sm",
+			variant: "quiet",
+			aria: "Close overlay",
+			actions: { click: "tui-close" },
+		},
+	};
+	const footNode: TspNode = {
+		id: footId,
+		k: "row",
+		p: { role: "mpi.tui.touchbar", gap: "sm", align: "center" },
+		c: [
+			{
+				id: `${footId}.up`,
+				k: "button",
+				p: { icon: "arrow-up", size: "sm", variant: "quiet", aria: "Up", actions: { click: "tui-key:up" } },
+			},
+			{
+				id: `${footId}.down`,
+				k: "button",
+				p: { icon: "arrow-down", size: "sm", variant: "quiet", aria: "Down", actions: { click: "tui-key:down" } },
+			},
+			{ id: `${footId}.sp`, k: "spacer", p: { size: "xs", grow: 1 } },
+			{
+				id: `${footId}.esc`,
+				k: "button",
+				p: { text: "Esc", size: "sm", variant: "quiet", actions: { click: "tui-key:esc" } },
+			},
+			{
+				id: `${footId}.enter`,
+				k: "button",
+				p: { text: "Enter", size: "sm", variant: "primary", actions: { click: "tui-key:enter" } },
+			},
+		],
+	};
+	return { closeId, footId, closeBtn, footNode };
+}
+
+function handleMobileRowsTouchAction(
+	event: TspEvent,
+	prefix: string,
+	handlers: OverlayEventHandlers,
+	onClose: () => void,
+): boolean {
+	if (event.ev !== "action" || typeof event.act !== "string") return false;
+	if (event.id !== `${prefix}.close` && !event.id?.startsWith(`${prefix}.touchbar.`)) return false;
+	switch (event.act) {
+		case "tui-close":
+			onClose();
+			return true;
+		case "tui-key:up":
+			handlers.onInjectKey?.("\x1b[A");
+			return true;
+		case "tui-key:down":
+			handlers.onInjectKey?.("\x1b[B");
+			return true;
+		case "tui-key:enter":
+			handlers.onInjectKey?.("\r");
+			return true;
+		case "tui-key:esc":
+			if (handlers.onInjectKey) handlers.onInjectKey("\x1b");
+			else onClose();
+			return true;
+		default:
+			return false;
+	}
 }
 
 function stripNodeIdPrefix(event: TspEvent, prefix: string): TspEvent {
@@ -718,6 +800,9 @@ export class TspOverlayProjector {
 			this.overlayStack.push(...selectorStackEntries);
 		}
 		if (selectorChildren.length > 0) {
+			const hasRawRowsFallback = selectorChildren.some((node) => node.k === "rows");
+			const mobileFallback = hasRawRowsFallback && estimateTspViewportPx(context) <= TSP_MOBILE_MAX_PX;
+			const touchChrome = mobileFallback ? buildMobileRowsTouchBar(TSP_SELECTOR_OVERLAY_ID) : undefined;
 			layer.push({
 				id: TSP_SELECTOR_OVERLAY_ID,
 				k: "overlay",
@@ -725,10 +810,11 @@ export class TspOverlayProjector {
 					anchor: "center",
 					size: "lg",
 					modal: true,
+					...(touchChrome ? { head: "Menu", end: touchChrome.closeId, foot: touchChrome.footId } : {}),
 					role: "mpi.tui.overlay",
 					actions: { outside: "close-selector" },
 				},
-				c: selectorChildren,
+				c: touchChrome ? [touchChrome.closeBtn, ...selectorChildren, touchChrome.footNode] : selectorChildren,
 			});
 			let selectorFocusId: string | undefined;
 			for (let i = selectorChildDialogs.length - 1; i >= 0; i--) {
@@ -743,6 +829,13 @@ export class TspOverlayProjector {
 				handleEvent: (event, handlers) => {
 					for (let i = selectorChildDialogs.length - 1; i >= 0; i--) {
 						if (selectorChildDialogs[i]!.handleEvent(event)) return true;
+					}
+					if (
+						handleMobileRowsTouchAction(event, TSP_SELECTOR_OVERLAY_ID, handlers, () =>
+							handlers.onDismissSelector?.(),
+						)
+					) {
+						return true;
 					}
 					if (
 						event.id === TSP_SELECTOR_OVERLAY_ID &&
@@ -870,6 +963,8 @@ export class TspOverlayProjector {
 							? "bottom"
 							: "center";
 				const role = fullSheet ? "mpi.tui.overlay.full" : "mpi.tui.overlay";
+				const mobileFallback = isModal && estimateTspViewportPx(context) <= TSP_MOBILE_MAX_PX;
+				const touchChrome = mobileFallback ? buildMobileRowsTouchBar(ovId) : undefined;
 				layer.push({
 					id: ovId,
 					k: "overlay",
@@ -877,14 +972,22 @@ export class TspOverlayProjector {
 						anchor: tspAnchor,
 						size: overlaySize,
 						modal: isModal,
+						...(touchChrome ? { head: "Panel", end: touchChrome.closeId, foot: touchChrome.footId } : {}),
 						role,
 						...(isModal ? { actions: { outside: "close" } } : {}),
 					},
-					c: [rowsBlock],
+					c: touchChrome ? [touchChrome.closeBtn, rowsBlock, touchChrome.footNode] : [rowsBlock],
 				});
 				this.overlayStack.push({
 					modal: isModal,
 					handleEvent: (event, handlers) => {
+						if (
+							handleMobileRowsTouchAction(event, ovId, handlers, () =>
+								handlers.onDismissOverlay?.(entry.component),
+							)
+						) {
+							return true;
+						}
 						if (event.ev === "action" && event.act === "close" && event.id === ovId) {
 							handlers.onDismissOverlay?.(entry.component);
 							return true;

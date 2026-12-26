@@ -51,6 +51,7 @@ import {
 	type TabPreviewReader,
 	TspDockProjector,
 } from "./dock-projector.ts";
+import { estimateTspViewportPx, TSP_MOBILE_MAX_PX } from "./overlay-projector.ts";
 import { resolveComposerModelIcon } from "./provider-icons.ts";
 import { resolveModelStringIcon } from "./ui-icons.ts";
 
@@ -100,6 +101,9 @@ export interface HomeSurfaceEventHandlers {
 	readonly onOpenWorkdirPicker?: () => void;
 	readonly onOpenThinkingPicker?: () => void;
 	readonly onOpenDraftEditor?: () => void;
+	readonly onPackageUpdates?: (packages: readonly string[]) => void;
+	readonly onCycleAgentColor?: (tabId: string) => void;
+	readonly onCopyText?: (text: string, label: string) => void;
 }
 
 function groupTone(group: HomeBoardGroup): string {
@@ -239,6 +243,7 @@ function buildGroupedRosterNodes(
 	visibleIndices: readonly number[],
 	selectedRosterIdx: number,
 	now: number,
+	stacked: boolean,
 ): TspNode[] {
 	if (visibleIndices.length === 0) {
 		return [
@@ -340,6 +345,23 @@ function buildGroupedRosterNodes(
 							wrap: "none",
 						},
 					},
+					...(stacked
+						? [
+								{
+									id: `${rowId}.open`,
+									k: "button",
+									p: {
+										icon: "arrow-right",
+										size: "sm",
+										variant: "quiet",
+										role: "mpi.agents.row-open",
+										aria: `Open ${singleLinePreview(card.title)}`,
+										title: "Attach to this agent",
+										actions: { click: `attach-agent:${rosterIdx}` },
+									},
+								} satisfies TspNode,
+							]
+						: []),
 				],
 			});
 		}
@@ -472,7 +494,8 @@ function buildPeekPaneNodes(
 								text: card.color,
 								role: "mpi.agents.color-badge",
 								mark: `tab-color-${card.color}`,
-								title: `Tab color: ${card.color}`,
+								title: `Tab color: ${card.color} (tap to cycle)`,
+								actions: { click: `cycle-agent-color:${card.id}` },
 							},
 						} satisfies TspNode,
 					]
@@ -480,7 +503,12 @@ function buildPeekPaneNodes(
 			{
 				id: "mpi.home.detail.status",
 				k: "badge",
-				p: { text: formatPeekStatus(card, group, now), tone },
+				p: {
+					text: formatPeekStatus(card, group, now),
+					tone,
+					title: "Attach to this agent (Enter / →)",
+					actions: { click: `attach-agent:${selectedRosterIdx}` },
+				},
 			},
 			{
 				id: "mpi.home.detail.open",
@@ -561,10 +589,17 @@ function buildPeekPaneNodes(
 		detailMetaChildren.push({
 			id: "mpi.home.detail.meta.dir",
 			k: "row",
-			p: { gap: "xs", align: "center", title: card.workdir },
+			p: {
+				role: "mpi.agents.detail-dir",
+				gap: "xs",
+				align: "center",
+				title: `Copy path: ${card.workdir}`,
+				actions: { click: "copy-agent-workdir" },
+			},
 			c: [
 				{ id: "mpi.home.detail.meta.dir.ic", k: "icon", p: { name: "folder", tone: "muted" } },
 				{ id: "mpi.home.detail.meta.dir.t", k: "text", p: { text: dirText, tone: "muted", wrap: "none" } },
+				{ id: "mpi.home.detail.meta.dir.cp", k: "icon", p: { name: "copy", tone: "muted" } },
 			],
 		});
 	}
@@ -690,26 +725,46 @@ function buildLauncher(input: HomeSurfaceInput, tabBar: ReturnType<typeof buildT
 			},
 		],
 	});
+	const mobile = estimateTspViewportPx(context) <= TSP_MOBILE_MAX_PX;
 	const details: string[] = [];
 	if (launcher?.workingCount) details.push(`${launcher.workingCount} working`);
 	if (launcher?.waitingCount) details.push(`${launcher.waitingCount} waiting for input`);
 	if (launcher?.loadingCount) details.push(`${launcher.loadingCount} loading`);
 	if (context.rows >= 20) {
-		const send = keyDisplayText("app.home.send");
-		const attach = keyDisplayText("app.home.attach");
-		const hints = [send && `${send} to start`, count && attach && `${attach} for agents`].filter(Boolean);
-		const summary = (details.length ? details : hints).join("   ·   ");
-		if (summary) items.push({ id: "mpi.home.summary", k: "text", p: { role: "mpi.home.summary", text: summary } });
+		if (details.length > 0 && count > 0) {
+			items.push({
+				id: "mpi.home.summary",
+				k: "button",
+				p: {
+					role: "mpi.home.summary.btn",
+					variant: "quiet",
+					size: "sm",
+					text: details.join("   ·   "),
+					title: "Open Agents board",
+					actions: { click: "launcher-agents" },
+				},
+			});
+		} else if (!mobile) {
+			const send = keyDisplayText("app.home.send");
+			const attach = keyDisplayText("app.home.attach");
+			const hints = [send && `${send} to start`, count && attach && `${attach} for agents`].filter(Boolean);
+			const summary = (details.length ? details : hints).join("   ·   ");
+			if (summary) items.push({ id: "mpi.home.summary", k: "text", p: { role: "mpi.home.summary", text: summary } });
+		}
 	}
 	const updates = launcher?.packageUpdates;
 	if (updates?.length)
 		items.push({
 			id: "mpi.home.updates",
-			k: "text",
+			k: "button",
 			p: {
-				role: "mpi.home.summary",
+				role: "mpi.home.updates.btn",
+				variant: "quiet",
+				size: "sm",
+				icon: "download",
 				text: `Package updates (${updates.length}) · ${PACKAGE_UPDATE_COMMAND}`,
-				title: updates.join("\n"),
+				title: `Click to copy update command\n${updates.join("\n")}`,
+				actions: { click: "launcher-updates" },
 			},
 		});
 	return {
@@ -732,6 +787,8 @@ export class TspHomeSurfaceProjector {
 	private readonly dockHelper = new TspDockProjector();
 	private lastRosterLength: number | undefined;
 	private lastVisibleIndices: readonly number[] = [];
+	private lastPackageUpdates: readonly string[] = [];
+	private lastSelectedWorkdir: string | undefined;
 
 	build(input: HomeSurfaceInput): HomeSurfaceProjection {
 		const { mode, tabBarModel, viewModel, context } = input;
@@ -763,6 +820,8 @@ export class TspHomeSurfaceProjector {
 		if (mode === "launcher") {
 			this.lastRosterLength = viewModel?.agents.length;
 			this.lastVisibleIndices = [];
+			this.lastPackageUpdates = input.launcher?.packageUpdates ?? [];
+			this.lastSelectedWorkdir = undefined;
 			return buildLauncher(input, tabBar);
 		} else if (viewModel) {
 			const stacked = context.cols < 96;
@@ -771,6 +830,7 @@ export class TspHomeSurfaceProjector {
 			const visibleIndices = visibleRosterIndices(viewModel.nonIdleOnly, cards);
 			this.lastRosterLength = viewModel.agents.length;
 			this.lastVisibleIndices = visibleIndices;
+			this.lastPackageUpdates = [];
 			const hasValidSelectedIndex =
 				Number.isInteger(viewModel.selectedIndex) &&
 				viewModel.selectedIndex >= 0 &&
@@ -783,6 +843,7 @@ export class TspHomeSurfaceProjector {
 				selectedRosterIdx >= 0 && selectedRosterIdx < viewModel.agents.length
 					? viewModel.agents[selectedRosterIdx]
 					: undefined;
+			this.lastSelectedWorkdir = selectedEntry?.card.workdir;
 			selectedRowId = selectedRosterIdx >= 0 ? `agent.${selectedRosterIdx}` : undefined;
 
 			// Masthead (aligns with TUI `[ ← Home ]  AGENTS (N)  ...  MixCode vX.Y.Z`).
@@ -795,7 +856,12 @@ export class TspHomeSurfaceProjector {
 				{
 					id: "mpi.home.agents.badge",
 					k: "badge",
-					p: { text: `AGENTS (${viewModel.agents.length})`, tone: "accent" },
+					p: {
+						text: `AGENTS (${viewModel.agents.length})`,
+						tone: "accent",
+						title: "Toggle non-idle filter (Ctrl+F)",
+						actions: { click: "toggle-non-idle" },
+					},
 				},
 			];
 			if (!stacked && viewModel.workingCount > 0) {
@@ -934,7 +1000,13 @@ export class TspHomeSurfaceProjector {
 													bar: "auto",
 													grow: 1,
 												},
-												c: buildGroupedRosterNodes(viewModel, visibleIndices, selectedRosterIdx, now),
+												c: buildGroupedRosterNodes(
+													viewModel,
+													visibleIndices,
+													selectedRosterIdx,
+													now,
+													stacked,
+												),
 											},
 										],
 									},
@@ -1066,6 +1138,21 @@ export class TspHomeSurfaceProjector {
 			}
 			if (event.act === "launcher-new-session") {
 				handlers.onLauncherAction?.("new-session");
+				return true;
+			}
+			if (event.act === "launcher-updates") {
+				handlers.onPackageUpdates?.(this.lastPackageUpdates);
+				return true;
+			}
+			if (event.act.startsWith("cycle-agent-color:")) {
+				const tabId = event.act.slice("cycle-agent-color:".length);
+				if (tabId) handlers.onCycleAgentColor?.(tabId);
+				return true;
+			}
+			if (event.act === "copy-agent-workdir") {
+				if (this.lastSelectedWorkdir) {
+					handlers.onCopyText?.(this.lastSelectedWorkdir, "Working directory");
+				}
 				return true;
 			}
 			if (event.act === "toggle-non-idle") {

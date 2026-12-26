@@ -3905,4 +3905,222 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 		renderer.renderNow();
 		expect(peer.violations).toEqual([]);
 	});
+
+	it("improves mobile picker single-tap navigation, TabJump scopes, and raw rows fallback touch bar", () => {
+		const phoneCtx = {
+			cols: 48,
+			rows: 42,
+			dark: true,
+			reduceMotion: false,
+			hour12: false,
+			capabilities: normalizeTspCapabilities({
+				r: "hello",
+				v: 1,
+				cols: 48,
+				cell: { w: 16, h: 32 },
+				dark: true,
+				hour12: false,
+			}),
+			registerBlob: () => "b0",
+		};
+		const desktopCtx = {
+			cols: 120,
+			rows: 42,
+			dark: true,
+			reduceMotion: false,
+			hour12: false,
+			capabilities: normalizeTspCapabilities({
+				r: "hello",
+				v: 1,
+				cols: 120,
+				cell: { w: 9, h: 18 },
+				dark: true,
+				hour12: false,
+			}),
+			registerBlob: () => "b0",
+		};
+
+		// CommandPalette desktop requires re-tap on already-selected item; mobile activates on first tap.
+		const ranCommands: string[] = [];
+		const cmdPicker = createTspCommandPalettePicker({
+			entries: [
+				{ name: "model", description: "Switch model" },
+				{ name: "compact", description: "Compact" },
+			],
+			onRun: (name) => ranCommands.push(name),
+			onClose: () => {},
+		});
+		cmdPicker.buildNode(desktopCtx);
+		cmdPicker.handleEvent({ ev: "select", sf: "mpi-main", id: "mpi.picker.commands", item: "cmd.compact" });
+		expect(ranCommands).toEqual([]);
+		cmdPicker.handleEvent({ ev: "select", sf: "mpi-main", id: "mpi.picker.commands", item: "cmd.compact" });
+		expect(ranCommands).toEqual(["compact"]);
+
+		cmdPicker.buildNode(phoneCtx);
+		cmdPicker.handleEvent({ ev: "select", sf: "mpi-main", id: "mpi.picker.commands", item: "cmd.model" });
+		expect(ranCommands).toEqual(["compact", "model"]);
+
+		// TabJump exposes All/Active scopes and single-tap activates on mobile.
+		const activatedTabs: string[] = [];
+		const tabJump = createTspTabJumpPicker({
+			entries: [
+				{ id: "t1", title: "Active run", status: "running", unread: false, hidden: false, color: "red" },
+				{ id: "t2", title: "Idle tab", status: "idle", unread: false, hidden: false },
+			],
+			activeId: "t1",
+			onActivate: (id) => activatedTabs.push(id),
+			onClose: () => {},
+		});
+		const tjNode = tabJump.buildNode(phoneCtx);
+		expect(tjNode.p?.scopes).toEqual([
+			{ id: "all", label: "All", count: 2 },
+			{ id: "active", label: "Active", count: 1 },
+		]);
+		expect(tjNode.p?.scope).toBe("all");
+		tabJump.handleEvent({ ev: "action", sf: "mpi-main", id: "mpi.picker.tabs", act: "scope", value: "active" });
+		const tjActive = tabJump.buildNode(phoneCtx);
+		expect(tjActive.p?.scope).toBe("active");
+		expect((tjActive.p?.items as Array<{ id: string }>).map((i) => i.id)).toEqual(["t1"]);
+		tabJump.handleEvent({ ev: "action", sf: "mpi-main", id: "mpi.picker.tabs", act: "scope", value: "all" });
+		tabJump.handleEvent({ ev: "select", sf: "mpi-main", id: "mpi.picker.tabs", item: "t2" });
+		expect(activatedTabs).toEqual(["t2"]);
+
+		// WorkdirPicker on mobile shows `..` parent row, enters subdirs on single tap, and confirms current dir on single tap.
+		const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mpi-wd-mobile-"));
+		const subDir = path.join(tmpRoot, "alpha");
+		const nestedDir = path.join(subDir, "beta");
+		fs.mkdirSync(nestedDir, { recursive: true });
+		try {
+			const chosenWorkdirs: string[] = [];
+			const wdPicker = createTspWorkdirPicker({
+				startDir: subDir,
+				onChoose: (dir) => chosenWorkdirs.push(dir),
+				onClose: () => {},
+			});
+			const wdDesktop = wdPicker.buildNode(desktopCtx);
+			expect((wdDesktop.p?.items as Array<{ id: string }>).some((i) => i.id === "parent")).toBe(false);
+
+			const wdPhone = wdPicker.buildNode(phoneCtx);
+			const phoneIds = (wdPhone.p?.items as Array<{ id: string }>).map((i) => i.id);
+			expect(phoneIds).toContain("parent");
+			expect(phoneIds).toContain(`dir:${nestedDir}`);
+
+			// Single tap subdir on mobile enters it immediately.
+			wdPicker.handleEvent({ ev: "select", sf: "mpi-main", id: "mpi.picker.workdir", item: `dir:${nestedDir}` });
+			const wdEntered = wdPicker.buildNode(phoneCtx);
+			expect((wdEntered.p?.items as Array<{ id: string }>)[0]?.id).toBe(`current:${nestedDir}`);
+
+			// Single tap `parent` navigates back up to subDir.
+			wdPicker.handleEvent({ ev: "select", sf: "mpi-main", id: "mpi.picker.workdir", item: "parent" });
+			const wdBack = wdPicker.buildNode(phoneCtx);
+			expect((wdBack.p?.items as Array<{ id: string }>)[0]?.id).toBe(`current:${subDir}`);
+
+			// Single tap `current:` chooses immediately on mobile.
+			wdPicker.handleEvent({ ev: "select", sf: "mpi-main", id: "mpi.picker.workdir", item: `current:${subDir}` });
+			expect(chosenWorkdirs).toEqual([subDir]);
+		} finally {
+			fs.rmSync(tmpRoot, { recursive: true, force: true });
+		}
+
+		// TabLayoutPicker on mobile shows `..` parent row and single-tap enters dir / selects layout.
+		const chosenLayouts: string[] = [];
+		const layoutPicker = createTspTabLayoutPicker({
+			startDir: "/tmp/ws/.pi",
+			readListing: (dir) => {
+				if (dir === "/tmp/ws/.pi") {
+					return {
+						layouts: [
+							{
+								name: "dev.tabs.json",
+								path: "/tmp/ws/.pi/dev.tabs.json",
+								tabCount: 2,
+								savedAt: "2026-12-24T10:00:00Z",
+							},
+						],
+						dirs: ["archive"],
+					};
+				}
+				return { layouts: [], dirs: [] };
+			},
+			onChoose: (p) => chosenLayouts.push(p),
+			onClose: () => {},
+		});
+		const lpPhone = layoutPicker.buildNode(phoneCtx);
+		expect((lpPhone.p?.items as Array<{ id: string }>).map((i) => i.id)).toContain("parent");
+		layoutPicker.handleEvent({
+			ev: "select",
+			sf: "mpi-main",
+			id: "mpi.picker.tab-layout",
+			item: "layout:/tmp/ws/.pi/dev.tabs.json",
+		});
+		expect(chosenLayouts).toEqual(["/tmp/ws/.pi/dev.tabs.json"]);
+
+		// Mobile raw `k: "rows"` fallback overlay gets Close header + touchbar injecting keys; desktop omits them.
+		const rawPluginOverlay: Component = {
+			render: () => ["┌── Plugin Menu ──┐", "│ > Option A      │", "│   Option B      │", "└─────────────────┘"],
+			invalidate() {},
+		};
+		const ovProjector = new TspOverlayProjector();
+		const desktopLayer = ovProjector.project({
+			trackedOverlays: [{ component: rawPluginOverlay, hidden: false }],
+			context: desktopCtx,
+		});
+		expect(desktopLayer[0]?.p?.foot).toBeUndefined();
+		expect(desktopLayer[0]?.p?.end).toBeUndefined();
+
+		const phoneLayer = ovProjector.project({
+			trackedOverlays: [{ component: rawPluginOverlay, hidden: false }],
+			context: phoneCtx,
+		});
+		const ovNode = phoneLayer[0]!;
+		expect(ovNode.p?.end).toBe(`${ovNode.id}.close`);
+		expect(ovNode.p?.foot).toBe(`${ovNode.id}.touchbar`);
+
+		const injected: string[] = [];
+		let dismissed = 0;
+		const ovHandlers = {
+			onCloseWidgetDrawer: () => {},
+			onDismissOverlay: () => {
+				dismissed++;
+			},
+			onInjectKey: (data: string) => injected.push(data),
+		};
+		expect(
+			ovProjector.handleEvent(
+				{ ev: "action", sf: "mpi-main", id: `${ovNode.id}.touchbar.down`, act: "tui-key:down" },
+				undefined,
+				ovHandlers,
+			),
+		).toBe(true);
+		expect(
+			ovProjector.handleEvent(
+				{ ev: "action", sf: "mpi-main", id: `${ovNode.id}.touchbar.up`, act: "tui-key:up" },
+				undefined,
+				ovHandlers,
+			),
+		).toBe(true);
+		expect(
+			ovProjector.handleEvent(
+				{ ev: "action", sf: "mpi-main", id: `${ovNode.id}.touchbar.enter`, act: "tui-key:enter" },
+				undefined,
+				ovHandlers,
+			),
+		).toBe(true);
+		expect(
+			ovProjector.handleEvent(
+				{ ev: "action", sf: "mpi-main", id: `${ovNode.id}.touchbar.esc`, act: "tui-key:esc" },
+				undefined,
+				ovHandlers,
+			),
+		).toBe(true);
+		expect(
+			ovProjector.handleEvent(
+				{ ev: "action", sf: "mpi-main", id: `${ovNode.id}.close`, act: "tui-close" },
+				undefined,
+				ovHandlers,
+			),
+		).toBe(true);
+		expect(injected).toEqual(["\x1b[B", "\x1b[A", "\r", "\x1b"]);
+		expect(dismissed).toBe(1);
+	});
 });

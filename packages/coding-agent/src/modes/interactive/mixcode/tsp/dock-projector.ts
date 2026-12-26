@@ -1204,6 +1204,9 @@ export function buildComposerSection(input: ComposerSectionInput): ComposerSecti
 			p: {
 				role: "omp.composer.mode",
 				tone: snap.shellExcludeFromContext ? "muted" : "warning",
+				title: "Exit Bash mode",
+				aria: "Exit Bash mode",
+				actions: { click: "exit-bash-mode" },
 			},
 			c: [
 				{ id: "mpi.composer.mode.ic", k: "icon", p: { name: "terminal" } },
@@ -1212,6 +1215,7 @@ export function buildComposerSection(input: ComposerSectionInput): ComposerSecti
 					k: "text",
 					p: { text: snap.shellExcludeFromContext ? "Bash · no context" : "Bash" },
 				},
+				{ id: "mpi.composer.mode.x", k: "icon", p: { name: "x", role: "mpi.composer.mode.close" } },
 			],
 		});
 	}
@@ -1612,7 +1616,17 @@ function buildQueue(messages: readonly DockQueueItem[], collapsed: boolean, comp
 			},
 		);
 		if (messages.length === 1) parts.push(edit);
-		children.push({ id, k: "row", p: { role: "omp.queue.item", gap: "sm" }, c: parts });
+		children.push({
+			id,
+			k: "row",
+			p: {
+				role: "omp.queue.item",
+				gap: "sm",
+				title: "Edit queued messages",
+				actions: { click: "edit-queue" },
+			},
+			c: parts,
+		});
 	}
 	return {
 		id: "mpi.dock.queue",
@@ -1911,7 +1925,7 @@ export class TspDockProjector {
 				handlers.onOpenTabJump?.({ focusHidden: true });
 				return true;
 			}
-			if (event.act === "open-workdir" && event.id === "mpi.ft.cwd") {
+			if (event.act === "open-workdir" && (event.id === "mpi.ft.cwd" || event.id?.endsWith(".welcome.tip"))) {
 				handlers.onOpenWorkdirPicker?.();
 				return true;
 			}
@@ -1954,6 +1968,10 @@ export class TspDockProjector {
 			}
 			if (event.act === "exit-vim") {
 				handlers.onExitVimMode?.();
+				return true;
+			}
+			if (event.act === "exit-bash-mode" && editor instanceof MixcodePromptEditor) {
+				editor.exitTspShellMode();
 				return true;
 			}
 			if (event.act === "remove-image" && typeof event.id === "string" && editor instanceof MixcodePromptEditor) {

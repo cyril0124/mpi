@@ -52,6 +52,7 @@ import {
 	type WorkdirViewModel,
 } from "../../components/mixcode/workdir-picker/workdir-picker-model.ts";
 import { getModelSearchPenalty, getModelSearchText } from "../../model-search.ts";
+import { estimateTspViewportPx, TSP_MOBILE_MAX_PX } from "./overlay-projector.ts";
 import { buildModelRowMark, buildProviderScopeMark, type TspProviderMark } from "./provider-icons.ts";
 import { resolveSlashCommandIcon, resolveThinkingLevelIcon, resolveTreeEntryIcon } from "./ui-icons.ts";
 
@@ -315,10 +316,12 @@ export function createTspCommandPalettePicker(options: CommandPalettePickerOptio
 		options.onRun(name);
 	};
 
+	let mobileViewport = false;
 	return {
 		kind: "command-palette",
 		nodeId: "mpi.picker.commands",
-		buildNode() {
+		buildNode(context) {
+			if (context) mobileViewport = estimateTspViewportPx(context) <= TSP_MOBILE_MAX_PX;
 			const view = getView();
 			ensureSelection(view.ids);
 			return {
@@ -348,7 +351,11 @@ export function createTspCommandPalettePicker(options: CommandPalettePickerOptio
 				return true;
 			}
 			if (event.ev === "select" && typeof event.item === "string") {
-				selectedId = event.item;
+				if (mobileViewport || event.item === selectedId) {
+					activate(event.item);
+				} else {
+					selectedId = event.item;
+				}
 				return true;
 			}
 			if (event.ev === "activate" && typeof event.item === "string") {
@@ -561,10 +568,19 @@ export function createTspTabJumpPicker(options: TabJumpPickerOptions): ActiveTsp
 		options.onActivate(id);
 	};
 
+	const activeTabCount = options.entries.filter(
+		(e) => e.unread || e.waiting === true || e.status === "error" || e.status === "done" || isWorkingStatus(e.status),
+	).length;
+	const tabScopes = [
+		{ id: "all", label: "All", count: options.entries.length },
+		{ id: "active", label: "Active", count: activeTabCount },
+	];
+	let mobileViewport = false;
 	return {
 		kind: "tab-jump",
 		nodeId: "mpi.picker.tabs",
-		buildNode() {
+		buildNode(context) {
+			if (context) mobileViewport = estimateTspViewportPx(context) <= TSP_MOBILE_MAX_PX;
 			const view = getView();
 			ensureSelection(view.ids);
 			const hiddenSuffix = view.hiddenCount > 0 ? ` · ${view.hiddenCount} hidden` : "";
@@ -587,6 +603,8 @@ export function createTspTabJumpPicker(options: TabJumpPickerOptions): ActiveTsp
 					cursor: query.length,
 					selected: selectedId || undefined,
 					current: currentIds,
+					scopes: tabScopes,
+					scope: nonIdleOnly ? "active" : "all",
 					columns: TAB_JUMP_COLUMNS,
 					...(view.order ? { order: view.order } : {}),
 					empty: nonIdleOnly ? "No active (non-idle) tabs" : "No matching tabs",
@@ -603,7 +621,11 @@ export function createTspTabJumpPicker(options: TabJumpPickerOptions): ActiveTsp
 				return true;
 			}
 			if (event.ev === "select" && typeof event.item === "string") {
-				selectedId = event.item;
+				if (mobileViewport || event.item === selectedId) {
+					activate(event.item);
+				} else {
+					selectedId = event.item;
+				}
 				return true;
 			}
 			if (event.ev === "activate" && typeof event.item === "string") {
@@ -611,6 +633,11 @@ export function createTspTabJumpPicker(options: TabJumpPickerOptions): ActiveTsp
 				return true;
 			}
 			if (event.ev === "action") {
+				if (event.act === "scope" && (event.value === "all" || event.value === "active")) {
+					nonIdleOnly = event.value === "active";
+					reselectForQuery(getView().ids);
+					return true;
+				}
 				if (event.act === "toggle-non-idle") {
 					nonIdleOnly = !nonIdleOnly;
 					reselectForQuery(getView().ids);
@@ -1035,7 +1062,11 @@ export function createTspModelPicker(options: ModelPickerOptions): ActiveTspNati
 				return true;
 			}
 			if (event.ev === "select" && typeof event.item === "string") {
-				selectedId = event.item;
+				if (event.item === selectedId) {
+					choose(event.item, false);
+				} else {
+					selectedId = event.item;
+				}
 				return true;
 			}
 			if (event.ev === "activate" && typeof event.item === "string") {
@@ -1153,10 +1184,12 @@ export function createTspThinkingPicker<TLevel extends ThinkingLevel = ThinkingL
 		if (level) options.onSelect(level, persist);
 	};
 
+	let mobileViewport = false;
 	return {
 		kind: "thinking-picker",
 		nodeId: "mpi.picker.thinking",
-		buildNode() {
+		buildNode(context) {
+			if (context) mobileViewport = estimateTspViewportPx(context) <= TSP_MOBILE_MAX_PX;
 			const rows = options.levels;
 			ensureSelection(rows);
 			return {
@@ -1194,7 +1227,11 @@ export function createTspThinkingPicker<TLevel extends ThinkingLevel = ThinkingL
 		handleEvent(event) {
 			if (event.id !== "mpi.picker.thinking") return false;
 			if (event.ev === "select" && typeof event.item === "string") {
-				selectedId = event.item;
+				if (mobileViewport || event.item === selectedId) {
+					choose(event.item, false);
+				} else {
+					selectedId = event.item;
+				}
 				return true;
 			}
 			if (event.ev === "activate" && typeof event.item === "string") {
@@ -1608,8 +1645,12 @@ export function createTspSessionPicker(options: SessionPickerOptions): ActiveTsp
 				return true;
 			}
 			if (event.ev === "select" && typeof event.item === "string") {
-				selectedPath = event.item;
-				selectionTouched = true;
+				if (event.item === selectedPath) {
+					activate(event.item);
+				} else {
+					selectedPath = event.item;
+					selectionTouched = true;
+				}
 				return true;
 			}
 			if (event.ev === "activate" && typeof event.item === "string") {
@@ -1964,7 +2005,11 @@ export function createTspTreePicker(options: TreePickerOptions): ActiveTspNative
 				return true;
 			}
 			if (event.ev === "select" && typeof event.item === "string") {
-				selectedId = event.item;
+				if (event.item === selectedId) {
+					activate(event.item);
+				} else {
+					selectedId = event.item;
+				}
 				return true;
 			}
 			if (event.ev === "activate" && typeof event.item === "string") {
@@ -2722,12 +2767,14 @@ export function createTspWorkdirPicker(options: WorkdirPickerTspOptions): Active
 	};
 
 	const nodeId = "mpi.picker.workdir";
+	let mobileViewport = false;
 	ensureSelection(getView());
 
 	return {
 		kind: "workdir-picker",
 		nodeId,
-		buildNode() {
+		buildNode(context) {
+			if (context) mobileViewport = estimateTspViewportPx(context) <= TSP_MOBILE_MAX_PX;
 			const v = getView();
 			ensureSelection(v);
 			const dirCountLabel = `${v.view.dirCount} ${v.view.dirCount === 1 ? "dir" : "dirs"}`;
@@ -2748,16 +2795,39 @@ export function createTspWorkdirPicker(options: WorkdirPickerTspOptions): Active
 			}
 			const subtitle = `${pathDisplay} · ${dirCountLabel}${statusSuffix}`;
 			const groupLabel = `${pathDisplay}${statusSuffix}`;
-			const order =
-				v.ids.length > 0 ? [{ group: "cwd", label: groupLabel, count: v.view.dirCount }, ...v.ids] : undefined;
 			const selectedRow = v.rowById.get(selectedId);
 			const canEnter = Boolean(v.view.directPath || selectedRow?.kind === "dir");
-			const canParent = parentWorkdir(browsingDir) !== undefined;
+			const parentDir = parentWorkdir(browsingDir);
+			const canParent = parentDir !== undefined;
 			const canChoose =
 				selectedRow !== undefined &&
 				(selectedRow.kind === "current" ||
 					selectedRow.kind === "dir" ||
 					(selectedRow.kind === "custom" && selectedRow.exists));
+			const showParentRow = mobileViewport && canParent && query.trim().length === 0;
+			const parentItem = showParentRow
+				? {
+						id: "parent",
+						label: "..",
+						detail: formatCwdForFooter(parentDir, homeDir()),
+						icon: "arrow-up",
+					}
+				: undefined;
+			const insertAfterCurrent = v.ids[0]?.startsWith("current:") === true;
+			const items = parentItem
+				? insertAfterCurrent
+					? [v.items[0]!, parentItem, ...v.items.slice(1)]
+					: [parentItem, ...v.items]
+				: v.items;
+			const orderIds = parentItem
+				? insertAfterCurrent
+					? [v.ids[0]!, "parent", ...v.ids.slice(1)]
+					: ["parent", ...v.ids]
+				: v.ids;
+			const order =
+				orderIds.length > 0
+					? [{ group: "cwd", label: groupLabel, count: v.view.dirCount }, ...orderIds]
+					: undefined;
 
 			return {
 				id: nodeId,
@@ -2782,7 +2852,7 @@ export function createTspWorkdirPicker(options: WorkdirPickerTspOptions): Active
 						{ id: "toggle-hidden", label: "Hidden", keys: ["ctrl+h"], on: showHidden, end: true },
 						{ id: "select", label: "Use directory", keys: ["enter"], primary: true, disabled: !canChoose },
 					],
-					items: v.items,
+					items,
 				},
 			};
 		},
@@ -2795,10 +2865,35 @@ export function createTspWorkdirPicker(options: WorkdirPickerTspOptions): Active
 				return true;
 			}
 			if (event.ev === "select" && typeof event.item === "string") {
+				if (event.item === "parent") {
+					goToParent();
+					return true;
+				}
+				const row = getView().rowById.get(event.item);
+				if (mobileViewport) {
+					if (row?.kind === "dir") {
+						selectedId = event.item;
+						enterOrComplete();
+						return true;
+					}
+					if (row?.kind === "current" || (row?.kind === "custom" && row.exists)) {
+						chooseId(event.item);
+						return true;
+					}
+				}
+				if (event.item === selectedId) {
+					if (row?.kind === "dir") enterOrComplete();
+					else chooseId(event.item);
+					return true;
+				}
 				selectedId = event.item;
 				return true;
 			}
 			if (event.ev === "activate" && typeof event.item === "string") {
+				if (event.item === "parent") {
+					goToParent();
+					return true;
+				}
 				chooseId(event.item);
 				return true;
 			}
@@ -3060,12 +3155,14 @@ export function createTspTabLayoutPicker(options: TabLayoutPickerTspOptions): Ac
 	};
 
 	const nodeId = "mpi.picker.tab-layout";
+	let mobileViewport = false;
 	ensureSelection(getView());
 
 	return {
 		kind: "tab-layout-picker",
 		nodeId,
-		buildNode() {
+		buildNode(context) {
+			if (context) mobileViewport = estimateTspViewportPx(context) <= TSP_MOBILE_MAX_PX;
 			const v = getView();
 			ensureSelection(v);
 			const layoutLabel = `${v.view.layoutCount} ${v.view.layoutCount === 1 ? "layout" : "layouts"}`;
@@ -3089,17 +3186,31 @@ export function createTspTabLayoutPicker(options: TabLayoutPickerTspOptions): Ac
 			}
 			const subtitle = `${pathDisplay} · ${layoutLabel}${statusSuffix}`;
 			const groupLabel = `${pathDisplay}${statusSuffix}`;
-			const order =
-				v.ids.length > 0 ? [{ group: "cwd", label: groupLabel, count: v.view.layoutCount }, ...v.ids] : undefined;
 			const selectedRow = v.rowById.get(selectedId);
 			const canEnter = Boolean(v.view.directPath || selectedRow?.kind === "dir");
-			const canParent = parentLayoutDir(browsingDir) !== undefined;
+			const parentDir = parentLayoutDir(browsingDir);
+			const canParent = parentDir !== undefined;
 			const isDirSelected = selectedRow?.kind === "dir";
 			const canChoose =
 				selectedRow !== undefined &&
 				(selectedRow.kind === "layout" ||
 					selectedRow.kind === "dir" ||
 					(selectedRow.kind === "custom" && selectedRow.status === "ok"));
+			const showParentRow = mobileViewport && canParent && query.trim().length === 0;
+			const parentItem = showParentRow
+				? {
+						id: "parent",
+						label: "..",
+						detail: formatCwdForFooter(parentDir, homeDir()),
+						icon: "arrow-up",
+					}
+				: undefined;
+			const items = parentItem ? [parentItem, ...v.items] : v.items;
+			const orderIds = parentItem ? ["parent", ...v.ids] : v.ids;
+			const order =
+				orderIds.length > 0
+					? [{ group: "cwd", label: groupLabel, count: v.view.layoutCount }, ...orderIds]
+					: undefined;
 
 			return {
 				id: nodeId,
@@ -3130,7 +3241,7 @@ export function createTspTabLayoutPicker(options: TabLayoutPickerTspOptions): Ac
 							disabled: !canChoose,
 						},
 					],
-					items: v.items,
+					items,
 				},
 			};
 		},
@@ -3143,10 +3254,35 @@ export function createTspTabLayoutPicker(options: TabLayoutPickerTspOptions): Ac
 				return true;
 			}
 			if (event.ev === "select" && typeof event.item === "string") {
+				if (event.item === "parent") {
+					goToParent();
+					return true;
+				}
+				const row = getView().rowById.get(event.item);
+				if (mobileViewport) {
+					if (row?.kind === "dir") {
+						selectedId = event.item;
+						enterOrComplete();
+						return true;
+					}
+					if (row?.kind === "layout" || (row?.kind === "custom" && row.status === "ok")) {
+						chooseId(event.item);
+						return true;
+					}
+				}
+				if (event.item === selectedId) {
+					if (row?.kind === "dir") enterOrComplete();
+					else chooseId(event.item);
+					return true;
+				}
 				selectedId = event.item;
 				return true;
 			}
 			if (event.ev === "activate" && typeof event.item === "string") {
+				if (event.item === "parent") {
+					goToParent();
+					return true;
+				}
 				chooseId(event.item);
 				return true;
 			}
@@ -3544,10 +3680,12 @@ export function createTspScopedModelsPicker(options: ScopedModelsPickerOptions):
 
 	const nodeId = "mpi.picker.scoped-models";
 
+	let mobileViewport = false;
 	return {
 		kind: "scoped-models-picker",
 		nodeId,
-		buildNode() {
+		buildNode(context) {
+			if (context) mobileViewport = estimateTspViewportPx(context) <= TSP_MOBILE_MAX_PX;
 			const v = getView();
 			ensureSelection(v);
 			const scopes = getScopes();
@@ -3650,7 +3788,12 @@ export function createTspScopedModelsPicker(options: ScopedModelsPickerOptions):
 				return true;
 			}
 			if (event.ev === "select" && typeof event.item === "string") {
-				selectedId = event.item;
+				if (mobileViewport || event.item === selectedId) {
+					selectedId = event.item;
+					toggleSelected(event.item);
+				} else {
+					selectedId = event.item;
+				}
 				return true;
 			}
 			if (event.ev === "activate" && typeof event.item === "string") {
@@ -3909,7 +4052,11 @@ export function createTspForkPicker(options: ForkPickerOptions): ActiveTspNative
 				return true;
 			}
 			if (event.ev === "select" && typeof event.item === "string") {
-				selectedId = event.item;
+				if (event.item === selectedId) {
+					activate(event.item);
+				} else {
+					selectedId = event.item;
+				}
 				return true;
 			}
 			if (event.ev === "activate" && typeof event.item === "string") {

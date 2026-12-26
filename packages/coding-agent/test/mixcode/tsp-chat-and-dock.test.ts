@@ -3060,4 +3060,145 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 		expect(JSON.stringify(toolNode)).not.toContain('"k":"rows"');
 		expect(innerResultRender).not.toHaveBeenCalled();
 	});
+
+	it("wires clickable actions for running bash cancel, queue rows, bash mode pill exit, and welcome cwd", () => {
+		const sm = SessionManager.inMemory("/tmp/dead-tap-chat");
+		const fakeTui = { requestRender: vi.fn() } as unknown as TUI;
+		const editor = new MixcodePromptEditor(fakeTui, getEditorTheme(), KeybindingsManager.create());
+		const footerData: ReadonlyFooterDataProvider = {
+			getGitBranch: () => "main",
+			getExtensionStatuses: () => new Map(),
+			getAvailableProviderCount: () => 1,
+			onBranchChange: () => () => {},
+		};
+		const chatProjector = new TspChatProjector();
+		const dockProjector = new TspDockProjector();
+
+		// Welcome screen cwd tip is a clickable button routed through dockProjector.
+		const welcomeProj = chatProjector.project({
+			session: { sessionManager: sm, cwd: "/tmp/dead-tap-chat" } as unknown as AgentSession,
+			tabId: "t1",
+			version: "1.0.0",
+			toolOutputExpanded: false,
+			hideThinkingBlock: false,
+			context: makeContext(),
+		});
+		const findNode = (nodes: readonly TspNode[], pred: (n: TspNode) => boolean): TspNode | undefined => {
+			for (const n of nodes) {
+				if (pred(n)) return n;
+				if (n.c) {
+					const inner = findNode(n.c, pred);
+					if (inner) return inner;
+				}
+			}
+			return undefined;
+		};
+		const welcomeCwdBtn = findNode(welcomeProj.nodes, (n) => n.id.endsWith(".welcome.tip"));
+		expect(welcomeCwdBtn?.k).toBe("button");
+		expect(welcomeCwdBtn?.p?.actions).toEqual({ click: "open-workdir" });
+
+		let workdirOpened = 0;
+		expect(
+			dockProjector.handleEvent({ ev: "action", sf: "s1", id: welcomeCwdBtn!.id, act: "open-workdir" }, editor, {
+				onSelectTab: () => {},
+				onSendPrompt: () => {},
+				onOpenWorkdirPicker: () => {
+					workdirOpened++;
+				},
+			}),
+		).toBe(true);
+		expect(workdirOpened).toBe(1);
+
+		// Running Bash execution block exposes a clickable Cancel button both before and during streaming output.
+		const runningBash = new BashExecutionComponent("sleep 60", fakeTui);
+		const bashProjEmpty = chatProjector.project({
+			session: { sessionManager: sm, cwd: "/tmp/dead-tap-chat" } as unknown as AgentSession,
+			tabId: "t1",
+			chatContainerChildren: [runningBash],
+			toolOutputExpanded: false,
+			hideThinkingBlock: false,
+			context: makeContext(),
+		});
+		expect(findNode(bashProjEmpty.nodes, (n) => n.id.endsWith(".cancel"))?.p?.actions).toEqual({
+			click: "stop-turn",
+		});
+
+		runningBash.appendOutput("running check...\n");
+		const bashProj = chatProjector.project({
+			session: { sessionManager: sm, cwd: "/tmp/dead-tap-chat" } as unknown as AgentSession,
+			tabId: "t1",
+			chatContainerChildren: [runningBash],
+			toolOutputExpanded: false,
+			hideThinkingBlock: false,
+			context: makeContext(),
+		});
+		const cancelBtn = findNode(bashProj.nodes, (n) => n.id.endsWith(".cancel"));
+		expect(cancelBtn?.k).toBe("button");
+		expect(cancelBtn?.p?.text).toBe("Cancel");
+		expect(cancelBtn?.p?.actions).toEqual({ click: "stop-turn" });
+
+		let stopped = 0;
+		expect(
+			dockProjector.handleEvent({ ev: "action", sf: "s1", id: cancelBtn!.id, act: "stop-turn" }, editor, {
+				onSelectTab: () => {},
+				onSendPrompt: () => {},
+				onStopTurn: () => {
+					stopped++;
+				},
+			}),
+		).toBe(true);
+		expect(stopped).toBe(1);
+
+		// Every queued item row is clickable to edit the queue.
+		// Bash mode pill (`!` and `!!`) has exit-bash-mode action and strips the bang prefix preserving text & cursor.
+		editor.setText("!!git status");
+		const dockProj = dockProjector.project({
+			session: makeFakeSession(sm),
+			footerData,
+			editor,
+			pendingMessages: [
+				{ kind: "steer", text: "First queued note" },
+				{ kind: "follow-up", text: "Second queued note" },
+			],
+			composerFocused: true,
+			context: makeContext(),
+		});
+		const queueRow0 = findNode(dockProj.dockNodes, (n) => n.id === "mpi.dock.queue.0");
+		const queueRow1 = findNode(dockProj.dockNodes, (n) => n.id === "mpi.dock.queue.1");
+		expect(queueRow0?.p?.actions).toEqual({ click: "edit-queue" });
+		expect(queueRow1?.p?.actions).toEqual({ click: "edit-queue" });
+
+		let editedQueue = 0;
+		expect(
+			dockProjector.handleEvent({ ev: "action", sf: "s1", id: "mpi.dock.queue.1", act: "edit-queue" }, editor, {
+				onSelectTab: () => {},
+				onSendPrompt: () => {},
+				onEditQueue: () => {
+					editedQueue++;
+				},
+			}),
+		).toBe(true);
+		expect(editedQueue).toBe(1);
+
+		const bashModePill = findNode(dockProj.dockNodes, (n) => n.id === "mpi.composer.mode");
+		expect(bashModePill?.p?.actions).toEqual({ click: "exit-bash-mode" });
+		expect(bashModePill?.c?.some((n) => n.id === "mpi.composer.mode.x")).toBe(true);
+
+		expect(
+			dockProjector.handleEvent({ ev: "action", sf: "s1", id: "mpi.composer.mode", act: "exit-bash-mode" }, editor, {
+				onSelectTab: () => {},
+				onSendPrompt: () => {},
+			}),
+		).toBe(true);
+		expect(editor.getText()).toBe("git status");
+
+		editor.setText("!ls -la");
+		expect(editor.exitTspShellMode()).toBe(true);
+		expect(editor.getText()).toBe("ls -la");
+		expect(editor.exitTspShellMode()).toBe(false);
+
+		editor.setText("  !!git diff");
+		expect(editor.exitTspShellMode()).toBe(true);
+		expect(editor.getText()).toBe("  git diff");
+	});
 });

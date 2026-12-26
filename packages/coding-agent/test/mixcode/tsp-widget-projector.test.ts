@@ -703,4 +703,54 @@ describe("TspWidgetProjector", () => {
 		expect(flatten(legacyDock).find((n) => n.id === "mpi.w.above.multi")?.k).toBe("card");
 		expect(flatten(legacyDock).find((n) => n.id === "mpi.w.above.multi")?.p?.variant).toBe("bare");
 	});
+
+	it("wires toggle-widgets click actions on summary label, non-interactive headless bodies, and section header drawer buttons", () => {
+		const projector = new TspWidgetProjector();
+		const ctx = makeContext(120, 42);
+		const state = createInlineWidgetTabState(true);
+
+		// Extreme overflow summary mode: summary label opens widgets drawer alongside the button.
+		const narrowSummary = projector.projectDock({
+			tabId: "t-click",
+			widgets: ["jobs", "metrics", "ci", "logs", "deploy", "agents"].map((key) => ({
+				id: `above.${key}`,
+				component: makeWidget([`● ${key}`, `  line 1 for ${key}`, `  line 2 for ${key}`]),
+			})),
+			inlineState: state,
+			availableDockCols: 44,
+			context: makeContext(44, 24),
+		});
+		const summaryLabel = flatten(narrowSummary).find((n) => n.id === "mpi.dock.widgets.summary.label");
+		expect(summaryLabel?.p?.actions).toEqual({ click: "toggle-widgets" });
+
+		// Non-interactive headless ANSI row opens drawer on tap; interactive headless row keeps its own row clicks.
+		const ansiBar = makeWidget(["\x1b[32m█████░░░░░\x1b[0m 50%"]);
+		const interactiveAnsi: Component = {
+			render: () => ["\x1b[36m████░░░░░░\x1b[0m 40% [Cancel]"],
+			handleMouse: () => ({ handled: true }),
+			invalidate() {},
+		};
+		const multiSection = makeWidget(["● Tasks", "  1. Check logs", "  2. Run suite"]);
+
+		const dock = projector.projectDock({
+			tabId: "t-click",
+			widgets: [
+				{ id: "above.bar", component: ansiBar },
+				{ id: "above.ibar", component: interactiveAnsi },
+				{ id: "above.tasks", component: multiSection },
+			],
+			inlineState: state,
+			context: ctx,
+		});
+		const nodes = flatten(dock);
+		const staticHeadlessBody = nodes.find((n) => n.id === "mpi.w.above.bar.body");
+		const interactiveHeadlessBody = nodes.find((n) => n.id === "mpi.w.above.ibar.body");
+		const sectionDrawerBtn = nodes.find((n) => n.id === "mpi.w.above.tasks.drawer");
+
+		expect(staticHeadlessBody?.p?.actions).toEqual({ click: "toggle-widgets" });
+		expect(interactiveHeadlessBody?.p?.actions).toBeUndefined();
+		expect(sectionDrawerBtn?.k).toBe("button");
+		expect(sectionDrawerBtn?.p?.icon).toBe("sidebar");
+		expect(sectionDrawerBtn?.p?.actions).toEqual({ click: "toggle-widgets" });
+	});
 });
