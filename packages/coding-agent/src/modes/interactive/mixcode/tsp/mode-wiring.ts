@@ -15,7 +15,11 @@ import {
 	type TuiMainScreen,
 	type TuiTspRenderer,
 } from "@earendil-works/pi-tui";
-import { type AgentSession, resolveTreeNavigationTarget } from "../../../../core/agent-session.ts";
+import {
+	type AgentSession,
+	type AgentSessionEvent,
+	resolveTreeNavigationTarget,
+} from "../../../../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../../../../core/agent-session-runtime.ts";
 import { calculateContextTokens } from "../../../../core/compaction/index.ts";
 import type { ReadonlyFooterDataProvider } from "../../../../core/footer-data-provider.ts";
@@ -53,7 +57,7 @@ import { UserMessageComponent } from "../../components/user-message.ts";
 import { refreshModelCatalogs } from "../../model-catalog-refresh.ts";
 import type { ExtensionUiController } from "../extensions/extension-ui-controller.ts";
 import { SINGLE_SESSION_TAB_ID } from "../interactive-helpers.ts";
-import type { ActiveToolSnapshot } from "./chat-projector.ts";
+import type { ActiveToolSnapshot, NestedToolEditSnapshot } from "./chat-projector.ts";
 import type { DockQueueItem } from "./dock-projector.ts";
 import { InteractiveModeTspHost } from "./interactive-host.ts";
 
@@ -171,6 +175,8 @@ const BUILT_IN_TSP_TOOLS: ReadonlySet<string> = new Set([
 const liveToolStartedAt = new WeakMap<Component, number>();
 const MAX_RECENT_TOOLS_PER_SESSION = 64;
 const MAX_CHAT_TAIL_TOOL_SCAN = 48;
+const MAX_NESTED_EDIT_PARENTS_PER_SESSION = 64;
+const MAX_NESTED_EDITS_PER_PARENT = 64;
 
 function hasCustomExtensionToolRenderer(toolName: string, comp: Component, rawToolDefinition: unknown): boolean {
 	if (isTspRenderable(comp)) return true;
@@ -242,6 +248,86 @@ function recordRecentTool(
 		if (oldest === undefined) break;
 		map.delete(oldest);
 	}
+}
+
+interface SessionNestedEditStore {
+	readonly pending: Map<string, { readonly rootParentId: string; readonly args: unknown }>;
+	readonly editsByParent: Map<string, NestedToolEditSnapshot[]>;
+}
+
+function extractNestedDiffDetails(
+	toolName: string,
+	args: unknown,
+	details: unknown,
+): Record<string, unknown> | undefined {
+	const rec = details && typeof details === "object" ? (details as Record<string, unknown>) : undefined;
+	const patch = typeof rec?.patch === "string" && rec.patch.length > 0 ? rec.patch : undefined;
+	const diff = typeof rec?.diff === "string" && rec.diff.length > 0 ? rec.diff : undefined;
+	if (patch || diff) {
+		return { ...(patch ? { patch } : {}), ...(diff ? { diff } : {}) };
+	}
+	if (toolName === "write" && args && typeof args === "object") {
+		const argRec = args as Record<string, unknown>;
+		const hasPath = typeof argRec.path === "string" || typeof argRec.file_path === "string";
+		if (hasPath && typeof argRec.content === "string") return {};
+	}
+	return undefined;
+}
+
+function ensureNestedEditTracker(
+	storesBySession: WeakMap<AgentSession, SessionNestedEditStore>,
+	session: AgentSession,
+): SessionNestedEditStore {
+	const existing = storesBySession.get(session);
+	if (existing) return existing;
+	const store: SessionNestedEditStore = {
+		pending: new Map(),
+		editsByParent: new Map(),
+	};
+	storesBySession.set(session, store);
+	if (typeof session.subscribe === "function") {
+		session.subscribe((event: AgentSessionEvent) => {
+			if (event.type === "agent_end") {
+				store.pending.clear();
+				return;
+			}
+			if (event.type === "tool_execution_start" && event.parentToolCallId) {
+				const parentPending = store.pending.get(event.parentToolCallId);
+				store.pending.set(event.toolCallId, {
+					rootParentId: parentPending ? parentPending.rootParentId : event.parentToolCallId,
+					args: event.args,
+				});
+				return;
+			}
+			if (event.type === "tool_execution_end" && event.parentToolCallId) {
+				const pending = store.pending.get(event.toolCallId);
+				store.pending.delete(event.toolCallId);
+				if (event.isError || !pending) return;
+				const diffDetails = extractNestedDiffDetails(event.toolName, pending.args, event.result?.details);
+				if (!diffDetails) return;
+				const rootParentId = pending.rootParentId;
+				const prev = store.editsByParent.get(rootParentId) ?? [];
+				if (prev.length >= MAX_NESTED_EDITS_PER_PARENT) return;
+				const next: NestedToolEditSnapshot[] = [
+					...prev,
+					{
+						toolCallId: event.toolCallId,
+						toolName: event.toolName,
+						args: pending.args,
+						durationMs: event.durationMs,
+						details: diffDetails,
+					},
+				];
+				store.editsByParent.set(rootParentId, next);
+				while (store.editsByParent.size > MAX_NESTED_EDIT_PARENTS_PER_SESSION) {
+					const oldest = store.editsByParent.keys().next().value;
+					if (oldest === undefined) break;
+					store.editsByParent.delete(oldest);
+				}
+			}
+		});
+	}
+	return store;
 }
 
 /** Extract live tool snapshots (including custom extension renderers) from `pendingTools`. */
@@ -360,6 +446,15 @@ export function bindInteractiveModeTsp(
 	const mode = modeObj as InteractiveModeInternal;
 	const previewTails = new WeakMap<AgentSession["messages"], PreviewTail>();
 	const recentToolsBySession = new WeakMap<AgentSession, Map<string, Component & Record<string, unknown>>>();
+	const nestedEditsBySession = new WeakMap<AgentSession, SessionNestedEditStore>();
+
+	const trackAllLiveSessions = (): void => {
+		if (mode.session) ensureNestedEditTracker(nestedEditsBySession, mode.session);
+		for (const tab of mode.tabManager?.list?.() ?? []) {
+			if (tab.runtime?.session) ensureNestedEditTracker(nestedEditsBySession, tab.runtime.session);
+		}
+	};
+	trackAllLiveSessions();
 
 	const findRecentToolComponent = (callId: string): (Component & Record<string, unknown>) | undefined => {
 		const session = mode.session;
@@ -425,7 +520,10 @@ export function bindInteractiveModeTsp(
 			return mode.pendingBashComponents?.get(tabId) ?? [];
 		},
 		getStreamingMessage: () => mode.streamingMessage,
-		getActiveTools: () => snapshotPendingTools(mode.pendingTools, recentToolsBySession, mode.session),
+		getActiveTools: () => {
+			trackAllLiveSessions();
+			return snapshotPendingTools(mode.pendingTools, recentToolsBySession, mode.session);
+		},
 		resolveFinishedTool: (callId) => {
 			const comp = findRecentToolComponent(callId);
 			if (!comp || comp.isPartial !== false || comp.result === undefined) return undefined;
@@ -436,6 +534,11 @@ export function bindInteractiveModeTsp(
 			if (!comp || comp.isPartial !== false) return undefined;
 			const toolName = typeof comp.toolName === "string" ? comp.toolName : "tool";
 			return hasCustomExtensionToolRenderer(toolName, comp, comp.toolDefinition) ? comp : undefined;
+		},
+		resolveNestedToolEdits: (callId) => {
+			trackAllLiveSessions();
+			const session = mode.session;
+			return session ? ensureNestedEditTracker(nestedEditsBySession, session).editsByParent.get(callId) : undefined;
 		},
 		getToolOutputExpanded: () => mode.toolOutputExpanded,
 		getHideThinkingBlock: () => mode.hideThinkingBlock,

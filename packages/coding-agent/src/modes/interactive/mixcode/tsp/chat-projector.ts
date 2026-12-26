@@ -52,6 +52,15 @@ export interface ActiveToolSnapshot {
 	readonly customComponent?: Component;
 }
 
+/** Nested file-mutation call (`edit`/`write` or diff-bearing tool) captured from `ctx.executeTool()`. */
+export interface NestedToolEditSnapshot {
+	readonly toolCallId: string;
+	readonly toolName: string;
+	readonly args: unknown;
+	readonly durationMs?: number;
+	readonly details?: Record<string, unknown>;
+}
+
 export interface ChatProjectorInput {
 	readonly session: AgentSession;
 	readonly tabId: string;
@@ -62,6 +71,8 @@ export interface ChatProjectorInput {
 	readonly resolveFinishedTool?: (callId: string) => ActiveToolSnapshot | undefined;
 	/** Retain custom extension renderer components across `tool_execution_end` → `toolResult` settle. */
 	readonly resolveCustomToolComponent?: (callId: string) => Component | undefined;
+	/** Captured nested edit/write calls made by a parent tool (e.g. `codemode`) in the live session. */
+	readonly resolveNestedToolEdits?: (callId: string) => readonly NestedToolEditSnapshot[] | undefined;
 	readonly chatContainerChildren?: readonly Component[];
 	readonly pendingBashComponents?: readonly BashExecutionComponent[];
 	readonly toolOutputExpanded: boolean;
@@ -232,6 +243,7 @@ interface SettledProjectionCache {
 	readonly entryCount: number;
 	readonly tabId: string;
 	readonly version: string | undefined;
+	readonly hasNestedToolEditsResolver: boolean;
 	readonly cwd: string;
 	readonly showLinkUrls: boolean;
 	readonly toolOutputExpanded: boolean;
@@ -334,6 +346,7 @@ interface CachedEntryProjection {
 	readonly entryRenderer?: unknown;
 	readonly customToolComponents?: readonly (Component | undefined)[];
 	readonly settledToolResults?: readonly (SettledToolResult | undefined)[];
+	readonly nestedToolEdits?: readonly (readonly NestedToolEditSnapshot[] | undefined)[];
 	readonly node?: TspNode;
 	readonly scrollTargets: readonly ChatScrollTarget[];
 	readonly userMessage?: { readonly id: string; readonly label: string };
@@ -2323,10 +2336,15 @@ export class TspChatProjector {
 		if (this.foldOverrides.get(nodeId) === collapsed) return;
 		this.foldOverrides.set(nodeId, collapsed);
 		this.foldRevision += 1;
+		const nestedMarker = nodeId.indexOf(".nested.");
 		const baseId =
 			extractEntryBaseId(nodeId) ??
 			this.toolEntryBaseIdByNodeId.get(nodeId) ??
-			(nodeId.endsWith(".file") ? this.toolEntryBaseIdByNodeId.get(nodeId.slice(0, -5)) : undefined);
+			(nodeId.endsWith(".file")
+				? this.toolEntryBaseIdByNodeId.get(nodeId.slice(0, -5))
+				: nestedMarker > 0
+					? this.toolEntryBaseIdByNodeId.get(nodeId.slice(0, nestedMarker))
+					: undefined);
 		if (baseId) {
 			this.entryFoldVersions.set(baseId, (this.entryFoldVersions.get(baseId) ?? 0) + 1);
 		} else {
@@ -2693,6 +2711,7 @@ export class TspChatProjector {
 			activeTools,
 			resolveFinishedTool,
 			resolveCustomToolComponent,
+			resolveNestedToolEdits,
 			chatContainerChildren,
 			pendingBashComponents,
 			toolOutputExpanded,
@@ -2753,6 +2772,7 @@ export class TspChatProjector {
 			cachedProj.entryCount === branchIndex.entryCount &&
 			cachedProj.tabId === tabId &&
 			cachedProj.version === version &&
+			cachedProj.hasNestedToolEditsResolver === Boolean(resolveNestedToolEdits) &&
 			cachedProj.cwd === cwd &&
 			cachedProj.showLinkUrls === showLinkUrls &&
 			cachedProj.toolOutputExpanded === toolOutputExpanded &&
@@ -2794,6 +2814,7 @@ export class TspChatProjector {
 					activeTools,
 					resolveFinishedTool,
 					resolveCustomToolComponent,
+					resolveNestedToolEdits,
 					toolOutputExpanded,
 					hideThinkingBlock,
 					formatMarkdown,
@@ -3056,6 +3077,7 @@ export class TspChatProjector {
 				entryOutputPad?: 0 | 1,
 				customToolComponents?: readonly (Component | undefined)[],
 				settledToolResults?: readonly (SettledToolResult | undefined)[],
+				nestedToolEdits?: readonly (readonly NestedToolEditSnapshot[] | undefined)[],
 			): CachedEntryProjection | undefined => {
 				const cached = this.entryCache.get(entry);
 				if (
@@ -3074,7 +3096,8 @@ export class TspChatProjector {
 					cached.entryRenderer === entryRenderer &&
 					(entryOutputPad === undefined || cached.outputPad === entryOutputPad) &&
 					sameOptionalValues(cached.customToolComponents, customToolComponents) &&
-					sameOptionalValues(cached.settledToolResults, settledToolResults)
+					sameOptionalValues(cached.settledToolResults, settledToolResults) &&
+					sameOptionalValues(cached.nestedToolEdits, nestedToolEdits)
 				) {
 					return cached;
 				}
@@ -3547,10 +3570,12 @@ export class TspChatProjector {
 					let hasCustomToolComp = false;
 					const customToolComponents: (Component | undefined)[] = [];
 					const settledToolResults: (SettledToolResult | undefined)[] = [];
+					const nestedToolEdits: (readonly NestedToolEditSnapshot[] | undefined)[] = [];
 					for (const b of assistant.content) {
 						if (b.type !== "toolCall") continue;
 						const callId = b.id;
 						settledToolResults.push(callId ? toolResults.get(callId) : undefined);
+						nestedToolEdits.push(callId ? resolveNestedToolEdits?.(callId) : undefined);
 						const live = callId ? activeTools?.get(callId) : undefined;
 						if (live) {
 							hasActiveTool = true;
@@ -3573,6 +3598,7 @@ export class TspChatProjector {
 								undefined,
 								customToolComponents,
 								settledToolResults,
+								nestedToolEdits,
 							)?.assistant
 						: undefined;
 					let projection: AssistantProjection;
@@ -3595,6 +3621,7 @@ export class TspChatProjector {
 							activeTools,
 							resolveFinishedTool,
 							resolveCustomToolComponent,
+							resolveNestedToolEdits,
 							toolOutputExpanded,
 							hideThinkingBlock,
 							formatMarkdown,
@@ -3618,6 +3645,7 @@ export class TspChatProjector {
 							renderCols: hasCustomToolComp ? customEntryCols : undefined,
 							customToolComponents,
 							settledToolResults,
+							nestedToolEdits,
 							assistant: projection,
 							scrollTargets: projection.scrollTargets,
 						});
@@ -3698,6 +3726,7 @@ export class TspChatProjector {
 				activeTools,
 				resolveFinishedTool,
 				resolveCustomToolComponent,
+				resolveNestedToolEdits,
 				toolOutputExpanded,
 				hideThinkingBlock,
 				formatMarkdown,
@@ -3718,7 +3747,14 @@ export class TspChatProjector {
 				const toolId = allocateToolId(toolIdAllocator, prefix, prefix, callId, unattachedIdx++);
 				const stableStart = this.resolveStableToolStartedAt(toolId, active.startedAtMs);
 				const snapshot = stableStart !== active.startedAtMs ? { ...active, startedAtMs: stableStart } : active;
-				const toolNode = this.projectToolNode(toolId, snapshot, toolOutputExpanded, context);
+				const toolNode = this.projectToolNode(
+					toolId,
+					snapshot,
+					toolOutputExpanded,
+					context,
+					undefined,
+					resolveNestedToolEdits?.(callId),
+				);
 				nodes.push(toolNode);
 				scrollTargets.push({
 					id: toolId,
@@ -3834,6 +3870,7 @@ export class TspChatProjector {
 				entryCount: branchIndex.entryCount,
 				tabId,
 				version,
+				hasNestedToolEditsResolver: Boolean(resolveNestedToolEdits),
 				cwd,
 				showLinkUrls,
 				toolOutputExpanded,
@@ -3986,6 +4023,7 @@ export class TspChatProjector {
 		activeTools: ReadonlyMap<string, ActiveToolSnapshot> | undefined,
 		resolveFinishedTool: ((callId: string) => ActiveToolSnapshot | undefined) | undefined,
 		resolveCustomToolComponent: ((callId: string) => Component | undefined) | undefined,
+		resolveNestedToolEdits: ((callId: string) => readonly NestedToolEditSnapshot[] | undefined) | undefined,
 		toolOutputExpanded: boolean,
 		hideThinkingBlock: boolean,
 		formatMarkdown: (source: string) => string,
@@ -4175,7 +4213,8 @@ export class TspChatProjector {
 						};
 				if (children.length > 0) flushReply();
 				const summary = summarizeToolTarget(snapshot.args);
-				const tool = this.projectToolNode(toolId, snapshot, toolOutputExpanded, context, summary);
+				const nestedEdits = call.id ? resolveNestedToolEdits?.(call.id) : undefined;
+				const tool = this.projectToolNode(toolId, snapshot, toolOutputExpanded, context, summary, nestedEdits);
 				if (
 					snapshot.toolName === "read" &&
 					!snapshot.customComponent &&
@@ -4293,6 +4332,7 @@ export class TspChatProjector {
 		toolOutputExpanded: boolean,
 		context: TspRenderContext,
 		summary = summarizeToolTarget(tool.args),
+		nestedEdits?: readonly NestedToolEditSnapshot[],
 	): TspNode {
 		const status = tool.isPartial ? "running" : tool.isError ? "error" : "done";
 		const tone = tool.isPartial ? "pending" : tool.isError ? "error" : "success";
@@ -4423,14 +4463,35 @@ export class TspChatProjector {
 			}
 		}
 
+		if (nestedEdits && nestedEdits.length > 0) {
+			for (let i = 0; i < nestedEdits.length; i++) {
+				const nested = nestedEdits[i]!;
+				const nestedId = `${toolId}.nested.${i}`;
+				const nestedSnapshot: ActiveToolSnapshot = {
+					toolCallId: nested.toolCallId,
+					toolName: nested.toolName,
+					args: nested.args,
+					isPartial: false,
+					isError: false,
+					durationMs: nested.durationMs,
+					details: nested.details,
+				};
+				const nestedNode = this.projectToolNode(nestedId, nestedSnapshot, toolOutputExpanded, context);
+				if (nestedNode.c?.some((child) => child.k === "diff")) {
+					bodyChildren.push(nestedNode);
+				}
+			}
+		}
+
 		const exitCode =
 			typeof tool.details?.exitCode === "number"
 				? tool.details.exitCode
 				: isShell && tool.isError
 					? parseShellExitCode(tool.resultText)
 					: undefined;
+		const hasNestedDiff = bodyChildren.some((child) => child.k === "tool");
 		const title = TOOL_VERB_TITLES[tool.toolName] ?? tool.toolName;
-		const access = TOOL_ACCESS_KINDS[tool.toolName];
+		const access = TOOL_ACCESS_KINDS[tool.toolName] ?? (hasNestedDiff ? "write" : undefined);
 		const preview = bodyChildren.length === 0 || isBuiltInRead ? undefined : isShell ? { tail: 6 } : { lines: 6 };
 		let age: number | undefined;
 		if (tool.isPartial) {

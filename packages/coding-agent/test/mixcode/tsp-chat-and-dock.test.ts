@@ -3433,4 +3433,151 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 		expect(Buffer.byteLength(MPI_TSP_STYLESHEET, "utf8")).toBeLessThan(65_536);
 		expect(Buffer.byteLength(MPI_MOBILE_STYLESHEET, "utf8")).toBeLessThan(65_536);
 	});
+
+	it("surfaces nested edit/write diffs from codemode calls for Tern work-head stats and review", () => {
+		const { session, editor, footerData, context } = makeDockInput();
+		const listeners: Array<(event: unknown) => void> = [];
+		(session as unknown as { subscribe: (fn: (event: unknown) => void) => () => void }).subscribe = (fn) => {
+			listeners.push(fn);
+			return () => {};
+		};
+		const emit = (event: unknown) => {
+			for (const listener of listeners) listener(event);
+		};
+
+		const sm = session.sessionManager;
+		sm.appendMessage({ role: "user", content: "Batch edit via codemode", timestamp: 1 });
+		sm.appendMessage(
+			fauxAssistantMessage(
+				[fauxToolCall("codemode", { code: 'await tools.edit({ path: "src/a.ts" });' }, { id: "call/cm1" })],
+				{ stopReason: "toolUse" },
+			),
+		);
+		const mode = {
+			activeTabIdForUi: "a",
+			session,
+			editor,
+			ui: { hasCapturingOverlay: () => false },
+			footerDataProvider: footerData,
+			extensionWidgetsAbove: new Map(),
+			extensionWidgetsBelow: new Map(),
+			widgetPanelState: () => undefined,
+			getTabBarModel: () => undefined,
+			homeSelection: { active: false },
+			toolOutputExpanded: false,
+			hideThinkingBlock: false,
+		};
+		const { bridge } = bindInteractiveModeTsp(mode, {
+			getLogDirectory: () => "/tmp",
+			getToastHost: () => undefined,
+			onHomeSelect: vi.fn(),
+			onHomeAttach: vi.fn(),
+		});
+
+		// Nested edits starting before the first chat render (and with slash-bearing parent IDs) are still captured.
+		emit({
+			type: "tool_execution_start",
+			toolCallId: "call/cm1/1",
+			toolName: "edit",
+			args: { path: "src/a.ts" },
+			parentToolCallId: "call/cm1",
+		});
+		emit({
+			type: "tool_execution_end",
+			toolCallId: "call/cm1/1",
+			toolName: "edit",
+			result: {
+				content: [{ type: "text", text: "Successfully replaced 1 block(s) in src/a.ts." }],
+				details: { diff: "@@ -1,2 +1,3 @@\n const a = 1;\n-const b = 2;\n+const b = 20;\n+const c = 30;" },
+			},
+			isError: false,
+			durationMs: 14,
+			parentToolCallId: "call/cm1",
+		});
+		emit({
+			type: "tool_execution_start",
+			toolCallId: "call/cm1/2",
+			toolName: "write",
+			args: { path: "src/b.ts", content: "export const x = 1;\nexport const y = 2;\n" },
+			parentToolCallId: "call/cm1",
+		});
+		emit({
+			type: "tool_execution_end",
+			toolCallId: "call/cm1/2",
+			toolName: "write",
+			result: { content: [{ type: "text", text: "Successfully wrote to src/b.ts" }], details: undefined },
+			isError: false,
+			durationMs: 9,
+			parentToolCallId: "call/cm1",
+		});
+		emit({
+			type: "tool_execution_start",
+			toolCallId: "call/cm1/3",
+			toolName: "read",
+			args: { path: "src/a.ts" },
+			parentToolCallId: "call/cm1",
+		});
+		emit({
+			type: "tool_execution_end",
+			toolCallId: "call/cm1/3",
+			toolName: "read",
+			result: { content: [{ type: "text", text: "const a = 1;" }], details: undefined },
+			isError: false,
+			durationMs: 4,
+			parentToolCallId: "call/cm1",
+		});
+		emit({
+			type: "tool_execution_start",
+			toolCallId: "call/cm1/4",
+			toolName: "edit",
+			args: { path: "src/fail.ts" },
+			parentToolCallId: "call/cm1",
+		});
+		emit({
+			type: "tool_execution_end",
+			toolCallId: "call/cm1/4",
+			toolName: "edit",
+			result: { content: [{ type: "text", text: "No match" }], details: { diff: "-x\n+y" } },
+			isError: true,
+			durationMs: 5,
+			parentToolCallId: "call/cm1",
+		});
+
+		sm.appendMessage({
+			role: "toolResult",
+			toolCallId: "call/cm1",
+			toolName: "codemode",
+			content: [fauxText("Script completed\nWall time 0.1 seconds\nOutput:\nok")],
+			isError: false,
+			timestamp: 5000,
+			durationMs: 120,
+		});
+		sm.appendMessage(fauxAssistantMessage([fauxText("Updated both files.")]));
+
+		const doc = bridge.buildInlineDocument(context, []);
+		const codemodeTool = doc.main?.find((n) => n.k === "tool" && n.p?.name === "codemode");
+		expect(codemodeTool?.p?.access).toBe("write");
+		const nestedTools = (codemodeTool?.c ?? []).filter((n) => n.k === "tool");
+		expect(nestedTools).toHaveLength(2);
+		expect(nestedTools[0]).toMatchObject({
+			k: "tool",
+			p: { name: "edit", title: "Edit", target: "src/a.ts", targetKind: "path", meta: ["+2 −1"] },
+			c: [{ k: "diff", p: { path: "src/a.ts" } }],
+		});
+		expect(nestedTools[1]).toMatchObject({
+			k: "tool",
+			p: { name: "write", title: "Write", target: "src/b.ts", targetKind: "path", meta: ["+2"] },
+			c: [{ k: "diff", p: { path: "src/b.ts" } }],
+		});
+
+		// Toggling a nested diff tool keeps its fold override across re-renders.
+		const nestedId = nestedTools[0]!.id;
+		expect(nestedTools[0]!.p?.collapsed).toBe(true);
+		bridge.handleTspEvent({ ev: "toggle", sf: "s1", id: nestedId, collapsed: false });
+		const reopened = bridge.buildInlineDocument(context, []);
+		const reopenedNested = reopened.main
+			?.find((n) => n.k === "tool" && n.p?.name === "codemode")
+			?.c?.find((n) => n.id === nestedId);
+		expect(reopenedNested?.p?.collapsed).toBe(false);
+	});
 });

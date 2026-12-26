@@ -44,6 +44,7 @@ import type { TabJumpEntry } from "../../components/mixcode/multi-tab/tab-jump.t
 import {
 	type ActiveToolSnapshot,
 	type ChatScrollTarget,
+	type NestedToolEditSnapshot,
 	resolveLogicalCellPx,
 	resolveScrollMetrics,
 	TspChatProjector,
@@ -111,6 +112,8 @@ export interface TspBridgeHost {
 	readonly resolveFinishedTool?: (callId: string) => ActiveToolSnapshot | undefined;
 	/** Retain custom extension renderer components across `tool_execution_end` → `toolResult` settle. */
 	readonly resolveCustomToolComponent?: (callId: string) => Component | undefined;
+	/** Captured nested edit/write calls made by a parent tool (e.g. `codemode`) in the live session. */
+	readonly resolveNestedToolEdits?: (callId: string) => readonly NestedToolEditSnapshot[] | undefined;
 	readonly getToolOutputExpanded: () => boolean;
 	readonly getHideThinkingBlock: () => boolean;
 	readonly getWorkingMessage: () => string | undefined;
@@ -1667,6 +1670,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			activeTools: this.host.getActiveTools?.(),
 			resolveFinishedTool: this.host.resolveFinishedTool,
 			resolveCustomToolComponent: this.host.resolveCustomToolComponent,
+			resolveNestedToolEdits: this.host.resolveNestedToolEdits,
 			chatContainerChildren: this.host.getChatContainerChildren?.(),
 			pendingBashComponents: this.host.getPendingBashComponents?.(),
 			toolOutputExpanded: this.host.getToolOutputExpanded(),

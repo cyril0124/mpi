@@ -28,7 +28,7 @@ import type { TabBarModel } from "../../components/mixcode/multi-tab/tab-bar.ts"
 import { SettingsPanel } from "../../components/mixcode/settings/settings-panel.ts";
 import type { WidgetPanelTabState } from "../../components/mixcode/widget-panel/widget-panel.ts";
 import { type TspBridgeHost, TspInteractiveBridge } from "./bridge.ts";
-import type { ActiveToolSnapshot } from "./chat-projector.ts";
+import type { ActiveToolSnapshot, NestedToolEditSnapshot } from "./chat-projector.ts";
 import { createTspRendererFromAdapter, probeAndWrapTspTerminal } from "./setup.ts";
 
 export interface InteractiveModeTspAccessors {
@@ -48,6 +48,7 @@ export interface InteractiveModeTspAccessors {
 	readonly getActiveTools?: () => ReadonlyMap<string, ActiveToolSnapshot> | undefined;
 	readonly resolveFinishedTool?: (callId: string) => ActiveToolSnapshot | undefined;
 	readonly resolveCustomToolComponent?: (callId: string) => Component | undefined;
+	readonly resolveNestedToolEdits?: (callId: string) => readonly NestedToolEditSnapshot[] | undefined;
 	readonly getToolOutputExpanded: () => boolean;
 	readonly getHideThinkingBlock: () => boolean;
 	readonly getWorkingMessage: () => string | undefined;
@@ -120,6 +121,7 @@ export class InteractiveModeTspHost {
 			getActiveTools: () => access.getActiveTools?.(),
 			resolveFinishedTool: access.resolveFinishedTool,
 			resolveCustomToolComponent: access.resolveCustomToolComponent,
+			resolveNestedToolEdits: access.resolveNestedToolEdits,
 			getToolOutputExpanded: () => access.getToolOutputExpanded(),
 			getHideThinkingBlock: () => access.getHideThinkingBlock(),
 			getWorkingMessage: () => access.getWorkingMessage(),
