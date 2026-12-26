@@ -1972,13 +1972,16 @@ export class TspDockProjector {
 				const isRetrying = activity === "retry";
 				const indicator: TspNode = isRetrying
 					? { id: "mpi.dock.working.spin", k: "icon", p: { name: "clock", aria: "Retrying" } }
-					: { id: "mpi.dock.working.spin", k: "spinner", p: { style: "orbit", tone: "accent", aria: label } };
+					: { id: "mpi.dock.working.spin", k: "spinner", p: { style: "starburst", tone: "accent", aria: label } };
+				const useShimmer = !isRetrying && context.capabilities.kinds.has("shimmer");
 				const workingChildren: TspNode[] = [
 					indicator,
 					{
 						id: "mpi.dock.working.text",
-						k: "text",
-						p: { role: "omp.working.label", text: label, title: label, wrap: "none" },
+						k: useShimmer ? "shimmer" : "text",
+						p: useShimmer
+							? { role: "omp.working.label", text: label, title: label }
+							: { role: "omp.working.label", text: label, title: label, wrap: "none" },
 					},
 				];
 				if (context.capabilities.kinds.has("elapsed")) {

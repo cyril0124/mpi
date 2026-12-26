@@ -1121,8 +1121,8 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 		expect(activityNode?.p?.role).toBe("omp.hud.activity");
 		const workingRow = activityNode?.c?.find((n) => n.id === "mpi.dock.working");
 		expect(workingRow?.p?.role).toBe("omp.working");
-		expect(workingRow?.c?.[0]).toMatchObject({ k: "spinner", p: { style: "orbit", tone: "accent" } });
-		expect(workingRow?.c?.find((n) => n.id === "mpi.dock.working.text")?.k).toBe("text");
+		expect(workingRow?.c?.[0]).toMatchObject({ k: "spinner", p: { style: "starburst", tone: "accent" } });
+		expect(workingRow?.c?.find((n) => n.id === "mpi.dock.working.text")?.k).toBe("shimmer");
 		expect(workingRow?.c?.find((n) => n.id === "mpi.dock.working.text")?.p?.text).toBe("Thinking...");
 		expect(workingRow?.c?.find((n) => n.id === "mpi.dock.working.sep")?.p?.role).toBe("omp.working.sep");
 		const elapsedNode = workingRow?.c?.find((n) => n.k === "elapsed");
@@ -1169,6 +1169,7 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 		const retryRow = retryActivity?.c?.find((n) => n.id === "mpi.dock.working");
 		expect(retryRow?.p?.role).toBe("omp.hint.retry");
 		expect(retryRow?.c?.[0]).toMatchObject({ k: "icon", p: { name: "clock" } });
+		expect(retryRow?.c?.find((n) => n.id === "mpi.dock.working.text")?.k).toBe("text");
 		expect(retryActivity?.c?.[1]?.p?.actions).toEqual({ click: "stop-turn" });
 
 		// Clicking `omp.queue.edit` invokes `onEditQueue`.
