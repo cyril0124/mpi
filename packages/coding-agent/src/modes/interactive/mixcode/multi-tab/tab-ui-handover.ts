@@ -529,6 +529,9 @@ export class TabUiHandover {
 
 	/** Return cached chat components for a parked tab only while they still match the current idle branch. */
 	cachedTranscriptComponents(tabId: string, session: AgentSession): readonly Component[] | undefined {
+		// TSP skips `transcript.rebuild()` on cold tab switches, so parked `chatContainer`
+		// children only carry post-switch notices and cannot represent the full transcript.
+		if (isTspRenderer(this.ports.view.ui)) return undefined;
 		const cached = this.transcripts.get(tabId);
 		if (
 			session.isStreaming ||

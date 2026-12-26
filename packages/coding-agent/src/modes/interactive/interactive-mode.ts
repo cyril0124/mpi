@@ -235,6 +235,7 @@ import {
 	DockWidgetBudget,
 	defaultTabLayoutsDir,
 	discardFollowUps,
+	dumpTspLiveSurface,
 	type ExtensionTerminalInputSubscription,
 	ExtensionUiController,
 	editorCardChrome,
@@ -11495,22 +11496,41 @@ export class InteractiveMode {
 		const extUi = InteractiveMode.extensionUiFor(this);
 		const handover = InteractiveMode.handoverFor(this);
 		const extensionLoader = InteractiveMode.extensionLoaderFor(this);
+		const getActiveSurfaceId = (): string => {
+			if (this.homeSelection.active) return HOME_TAB_ID;
+			const active = this.tabManager?.get(this.activeTabIdForUi ?? "") ?? this.tabManager?.activeTab();
+			return active ? tabSessionId(active) : this.session.sessionId;
+		};
+		const findTabBySessionId = (sessionId: string): AgentTab | undefined =>
+			this.tabManager?.list().find((candidate) => tabSessionId(candidate) === sessionId);
+		const renderHome = (width: number): string[] =>
+			isHomeLauncherActive(this.homeSelection) && this.homeLauncherView
+				? [...this.homeLauncherView.render(width)]
+				: this.homeView
+					? [...this.homeView.render(width)]
+					: [];
+		const renderTabWidgets = (tabId: string, width: number): string[] =>
+			renderOffscreenTabWidgets(
+				{
+					...extUi.tabWidgets(tabId),
+					inlineState: this.inlineWidgetTabStates.get(tabId),
+					defaultInlineWidgets: this.mixcodeSettings.ui.inlineWidgets,
+					panelState: this.widgetPanelTabStates.get(tabId),
+					viewportRows: this.transcriptScrollView?.viewportHeight || this.renderer.terminal.rows,
+				},
+				width,
+			);
 		this.ctlHost = new InteractiveCtlHost({
 			workdir: this.tabsWorkdir,
-			getActiveSurfaceId: () => {
-				if (this.homeSelection.active) return HOME_TAB_ID;
-				const active = this.tabManager?.get(this.activeTabIdForUi ?? "") ?? this.tabManager?.activeTab();
-				return active ? tabSessionId(active) : this.session.sessionId;
-			},
+			getActiveSurfaceId,
 			listTabs: () => this.tabManager?.list() ?? [],
-			findTabBySessionId: (sessionId) =>
-				this.tabManager?.list().find((candidate) => tabSessionId(candidate) === sessionId),
+			findTabBySessionId,
 			focusSurface: async (sessionId) => {
 				if (sessionId === HOME_TAB_ID) {
 					await this.activateHome();
 					return;
 				}
-				const tab = this.tabManager?.list().find((candidate) => tabSessionId(candidate) === sessionId);
+				const tab = findTabBySessionId(sessionId);
 				if (!tab) throw new Error(`Unknown session: ${sessionId}`);
 				await this.activateTab(tab);
 			},
@@ -11529,24 +11549,41 @@ export class InteractiveMode {
 				if (!this.homeSelection.active && this.activeTabIdForUi === tab.id) this.syncToast();
 			},
 			waitingInteractionCount: (tabId) => extUi.waitingInteractionCount(tabId),
-			hasLiveCapturingOverlay: () => this.ui.hasCapturingOverlay(),
+			hasLiveCapturingOverlay: () =>
+				this.ui.hasCapturingOverlay() || Boolean(this.tspHost?.bridge.hasActiveNativeOverlay),
 			dispatchTabOverlayKeys: (tabId, data) => extUi.dispatchTabInteractionKey(tabId, data),
 			screenWidth: () => this.ui.terminal.columns,
-			renderLiveTui: (width) => this.ui.renderLiveSurface(width),
-			renderLiveOverlays: (width) => this.ui.renderVisibleOverlays(width),
-			renderHome: (width) => (this.homeView ? [...this.homeView.render(width)] : []),
-			cachedTranscriptComponents: (tabId, session) => handover.cachedTranscriptComponents(tabId, session),
-			renderTabWidgets: (tabId, width) =>
-				renderOffscreenTabWidgets(
+			renderLiveTui: (width) => {
+				if (!this.tspHost?.bridge.isActive) return this.ui.renderLiveSurface(width);
+				return dumpTspLiveSurface(
 					{
-						...extUi.tabWidgets(tabId),
-						inlineState: this.inlineWidgetTabStates.get(tabId),
-						defaultInlineWidgets: this.mixcodeSettings.ui.inlineWidgets,
-						panelState: this.widgetPanelTabStates.get(tabId),
-						viewportRows: this.transcriptScrollView?.viewportHeight || this.renderer.terminal.rows,
+						activeSurfaceId: getActiveSurfaceId(),
+						findTabBySessionId,
+						fallbackSession: this.session,
+						streamingMessage: this.streamingMessage,
+						pendingTools: this.pendingTools.values(),
+						pendingBashComponents: this.pendingBashComponents.get(this.pendingBashKey()),
+						tabBar: this.tabBarContainer,
+						pendingMessages: this.pendingMessagesContainer,
+						status: this.statusContainer,
+						editor: this.chatEditorSlot,
+						footer: this.footerContainer,
+						renderHome,
+						renderWidgets: (w) => {
+							const tabId = this.activeTabIdForUi ?? this.tabManager?.activeTab()?.id;
+							return tabId ? renderTabWidgets(tabId, w) : [];
+						},
 					},
 					width,
-				),
+				);
+			},
+			renderLiveOverlays: (width) => [
+				...this.ui.renderVisibleOverlays(width),
+				...(this.tspHost?.bridge.renderActiveNativeOverlayText() ?? []),
+			],
+			renderHome,
+			cachedTranscriptComponents: (tabId, session) => handover.cachedTranscriptComponents(tabId, session),
+			renderTabWidgets,
 			renderTabOverlays: (tabId, width) => extUi.renderTabInteractions(tabId, width),
 			requestRender: () => this.ui.requestRender(),
 			showWarning: (message) => this.showWarning(message),

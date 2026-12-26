@@ -88,6 +88,7 @@ import {
 	MPI_TSP_STYLESHEET_NAME,
 	MPI_VIM_PIN_STYLESHEET_NAME,
 } from "./style.ts";
+import { formatTspNodeText } from "./text-dump.ts";
 
 export interface TspBridgeHost {
 	readonly getUi: () => TUI;
@@ -722,6 +723,12 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 
 	get hasActiveNativeOverlay(): boolean {
 		return this.activeOverlay !== undefined;
+	}
+
+	/** Render the active native TSP overlay (picker, prefs, sheet) as plain text for `mpi ctl dump-screen`. */
+	renderActiveNativeOverlayText(): string[] {
+		if (!this.activeOverlay) return [];
+		return formatTspNodeText(this.activeOverlay.buildNode());
 	}
 
 	getStylesheets(): readonly { readonly name: string; readonly css: string }[] {

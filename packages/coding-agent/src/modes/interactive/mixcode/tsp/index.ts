@@ -10,5 +10,6 @@ export * from "./overlay-projector.ts";
 export * from "./provider-icons.ts";
 export * from "./setup.ts";
 export * from "./style.ts";
+export * from "./text-dump.ts";
 export * from "./ui-icons.ts";
 export * from "./widget-projector.ts";

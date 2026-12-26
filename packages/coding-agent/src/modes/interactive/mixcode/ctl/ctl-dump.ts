@@ -1,4 +1,5 @@
 import * as fsSync from "node:fs";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { Component } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import { HOME_TAB_ID } from "../../../../core/mixcode/home/home-state.ts";
@@ -36,6 +37,22 @@ export interface CtlDumpAdapter {
 	findTabBySessionId(sessionId: string): AgentTab | undefined;
 	cachedTranscriptComponents(tabId: string, session: AgentSession): readonly Component[] | undefined;
 	renderTabWidgets?(tabId: string, width: number): string[];
+}
+
+export interface TspLiveDumpSource {
+	readonly activeSurfaceId: string;
+	readonly findTabBySessionId: (sessionId: string) => AgentTab | undefined;
+	readonly fallbackSession?: AgentSession;
+	readonly streamingMessage?: AssistantMessage;
+	readonly pendingTools?: Iterable<Component>;
+	readonly pendingBashComponents?: readonly Component[];
+	readonly tabBar?: Component;
+	readonly pendingMessages?: Component;
+	readonly status?: Component;
+	readonly editor?: Component;
+	readonly footer?: Component;
+	readonly renderHome: (width: number) => string[];
+	readonly renderWidgets?: (width: number) => string[];
 }
 
 /**
@@ -100,8 +117,14 @@ function extractEntryContentText(content: string | ReadonlyArray<{ type: string;
 	return parts.join("\n");
 }
 
-function formatOffscreenEntries(tab: AgentTab, entries: readonly SessionEntry[]): string[] {
-	const lines: string[] = [`[tab: ${tab.title} | status: ${tab.loading ? "Not Ready" : tab.status}]`];
+function formatSessionTranscript(
+	header: string | undefined,
+	entries: readonly SessionEntry[],
+	streaming?: AssistantMessage,
+	includeToolCallPlaceholders = true,
+): string[] {
+	const lines: string[] = header ? [header] : [];
+	const settledToolCallIds = new Set<string>();
 	for (const entry of entries) {
 		if (entry.type !== "message") continue;
 		const msg = entry.message;
@@ -117,6 +140,7 @@ function formatOffscreenEntries(tab: AgentTab, entries: readonly SessionEntry[])
 				break;
 			}
 			case "toolResult": {
+				settledToolCallIds.add(msg.toolCallId);
 				const text = extractEntryContentText(msg.content);
 				lines.push(`[tool:${msg.toolName} ${msg.isError ? "error" : "done"}]${text ? `\n${text}` : ""}`);
 				break;
@@ -132,7 +156,38 @@ function formatOffscreenEntries(tab: AgentTab, entries: readonly SessionEntry[])
 			}
 		}
 	}
+	if (streaming && !entries.some((entry) => entry.type === "message" && entry.message === streaming)) {
+		const text = extractEntryContentText(streaming.content);
+		if (text.trim()) lines.push(text);
+		if (includeToolCallPlaceholders) {
+			for (const block of streaming.content) {
+				if (block.type === "toolCall" && !settledToolCallIds.has(block.id)) {
+					lines.push(`[tool:${block.name} running]`);
+				}
+			}
+		}
+	}
 	return lines;
+}
+
+function readDeferredTabEntries(tab: AgentTab): SessionEntry[] {
+	const sessionPath = tab.deferred?.sessionPath;
+	if (!sessionPath || !fsSync.existsSync(sessionPath)) return [];
+	try {
+		const sm = SessionManager.open(sessionPath, undefined, tab.deferred?.workdir);
+		return chronologicalTranscriptEntries(sm.buildContextEntries(), sm.getBranch());
+	} catch {
+		return [];
+	}
+}
+
+function streamingAssistantOf(session: AgentSession | undefined): AssistantMessage | undefined {
+	const msg = session?.agent?.state?.streamingMessage;
+	return msg?.role === "assistant" ? msg : undefined;
+}
+
+function tabDumpHeader(tab: AgentTab): string {
+	return `[tab: ${tab.title} | status: ${tab.loading ? "Not Ready" : tab.status}]`;
 }
 
 /** Render a tab or Home surface offscreen without switching UI focus or touching the mounted chatContainer. */
@@ -144,17 +199,7 @@ export function dumpTabSurface(adapter: CtlDumpAdapter, sessionId: string, width
 	if (!tab) throw new Error(`Unknown session: ${sessionId}`);
 	let lines: string[];
 	if (!tab.runtime) {
-		const sessionPath = tab.deferred?.sessionPath;
-		let entries: SessionEntry[] = [];
-		if (sessionPath && fsSync.existsSync(sessionPath)) {
-			try {
-				const sm = SessionManager.open(sessionPath, undefined, tab.deferred?.workdir);
-				entries = chronologicalTranscriptEntries(sm.buildContextEntries(), sm.getBranch());
-			} catch {
-				entries = [];
-			}
-		}
-		lines = formatOffscreenEntries(tab, entries);
+		lines = formatSessionTranscript(tabDumpHeader(tab), readDeferredTabEntries(tab));
 	} else {
 		const session = tab.runtime.session;
 		const cached = adapter.cachedTranscriptComponents(tab.id, session);
@@ -168,7 +213,7 @@ export function dumpTabSurface(adapter: CtlDumpAdapter, sessionId: string, width
 				session.sessionManager.buildContextEntries(),
 				session.sessionManager.getBranch(),
 			);
-			lines = formatOffscreenEntries(tab, entries);
+			lines = formatSessionTranscript(tabDumpHeader(tab), entries, streamingAssistantOf(session));
 		}
 	}
 	const widgets = adapter.renderTabWidgets?.(tab.id, width) ?? [];
@@ -178,5 +223,60 @@ export function dumpTabSurface(adapter: CtlDumpAdapter, sessionId: string, width
 	if (tab.draftInput) {
 		lines.push(`draft: ${tab.draftInput}`);
 	}
+	return lines;
+}
+
+/**
+ * Render the live focused TSP surface for `mpi ctl dump-screen`.
+ *
+ * TSP skips populating the legacy `chatContainer` on cold tab switches and skips
+ * per-chunk `streamingComponent` updates, so live dumps assemble the full
+ * `SessionManager` transcript + in-flight streaming message alongside live dock chrome.
+ */
+export function dumpTspLiveSurface(source: TspLiveDumpSource, width: number): string[] {
+	const safeWidth = Math.max(1, Math.floor(width));
+	const lines: string[] = [];
+	const appendComponent = (component: Component | undefined): void => {
+		if (!component) return;
+		const rendered = component.render(safeWidth);
+		if (rendered.length > 0) lines.push(...rendered);
+	};
+
+	appendComponent(source.tabBar);
+	if (source.activeSurfaceId === HOME_TAB_ID) {
+		lines.push(...source.renderHome(safeWidth));
+		return lines;
+	}
+
+	const tab = source.findTabBySessionId(source.activeSurfaceId);
+	const session = tab?.runtime?.session ?? source.fallbackSession;
+	const pendingTools = source.pendingTools ? [...source.pendingTools] : [];
+	const streaming = source.streamingMessage ?? streamingAssistantOf(session);
+
+	if (tab && !tab.runtime) {
+		lines.push(...formatSessionTranscript(tabDumpHeader(tab), readDeferredTabEntries(tab)));
+	} else if (session) {
+		const entries = chronologicalTranscriptEntries(
+			session.sessionManager.buildContextEntries(),
+			session.sessionManager.getBranch(),
+		);
+		lines.push(
+			...formatSessionTranscript(
+				tab ? tabDumpHeader(tab) : undefined,
+				entries,
+				streaming,
+				pendingTools.length === 0,
+			),
+		);
+	}
+
+	for (const tool of pendingTools) appendComponent(tool);
+	for (const bash of source.pendingBashComponents ?? []) appendComponent(bash);
+	appendComponent(source.pendingMessages);
+	appendComponent(source.status);
+	const widgets = source.renderWidgets?.(safeWidth) ?? [];
+	if (widgets.length > 0) lines.push(...widgets);
+	appendComponent(source.editor);
+	appendComponent(source.footer);
 	return lines;
 }

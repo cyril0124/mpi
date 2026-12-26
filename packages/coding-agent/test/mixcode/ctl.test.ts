@@ -3,13 +3,17 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
+import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
 import {
 	type Component,
 	Container,
+	normalizeTspCapabilities,
 	stripTerminalSequences,
 	type Terminal,
 	Text,
+	TspTerminalAdapter,
 	TuiAltScreen,
+	TuiTspRenderer,
 	VStack,
 } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -54,7 +58,11 @@ import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { createChatViewport } from "../../src/modes/interactive/chat-viewport.ts";
 import { createInlineWidgetTabState } from "../../src/modes/interactive/components/mixcode/inline-widgets/inline-widgets.ts";
 import { createWidgetPanelTabState } from "../../src/modes/interactive/components/mixcode/widget-panel/widget-panel.ts";
-import { dumpTabSurface, renderOffscreenTabWidgets } from "../../src/modes/interactive/mixcode/ctl/ctl-dump.ts";
+import {
+	dumpTabSurface,
+	dumpTspLiveSurface,
+	renderOffscreenTabWidgets,
+} from "../../src/modes/interactive/mixcode/ctl/ctl-dump.ts";
 import {
 	parseLoadExtensionArgs,
 	resolveLocalExtensionPaths,
@@ -64,6 +72,8 @@ import { submitCtlPrompt } from "../../src/modes/interactive/mixcode/ctl/ctl-sub
 import { InteractiveCtlHost } from "../../src/modes/interactive/mixcode/ctl/interactive-ctl-host.ts";
 import { ExtensionUiController } from "../../src/modes/interactive/mixcode/extensions/extension-ui-controller.ts";
 import { TabUiHandover } from "../../src/modes/interactive/mixcode/multi-tab/tab-ui-handover.ts";
+import { TspInteractiveBridge } from "../../src/modes/interactive/mixcode/tsp/bridge.ts";
+import { formatTspNodeText } from "../../src/modes/interactive/mixcode/tsp/text-dump.ts";
 import { initTheme } from "../../src/modes/interactive/theme/theme.ts";
 
 interface FakeTab {
@@ -1961,6 +1971,532 @@ describe("offscreen per-tab widget rendering in dumpTabSurface", () => {
 			expect(plain.indexOf("draft: bg draft")).toBeLessThan(plain.indexOf("TAB-OVERLAY"));
 		} finally {
 			host.dispose();
+		}
+	});
+});
+
+describe("mpi ctl in TSP mode (cache bypass, live dump, native overlay wait & text dump)", () => {
+	let tmpDir: string;
+
+	beforeEach(async () => {
+		tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-ctl-tsp-"));
+	});
+
+	afterEach(async () => {
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	});
+
+	function createHeadlessTspRenderer(): TuiTspRenderer {
+		const terminal: Terminal = {
+			columns: 120,
+			rows: 36,
+			kittyProtocolActive: false,
+			start() {},
+			stop() {},
+			async drainInput() {},
+			write() {},
+			moveBy() {},
+			hideCursor() {},
+			showCursor() {},
+			clearLine() {},
+			clearFromCursor() {},
+			clearScreen() {},
+			setTitle() {},
+			setProgress() {},
+			setProgramStatus() {},
+		};
+		const adapter = new TspTerminalAdapter(terminal, {
+			capabilities: normalizeTspCapabilities({ r: "hello", v: 1, cols: 120 }),
+		});
+		return new TuiTspRenderer(adapter);
+	}
+
+	it("skips partial TSP chatContainer cache in cachedTranscriptComponents while keeping tab-switch notice restore", () => {
+		const tspUi = createHeadlessTspRenderer();
+		const settledEntries = [
+			{
+				type: "message" as const,
+				id: "m1",
+				parentId: null,
+				timestamp: "2026-01-01T00:00:00.000Z",
+				message: { role: "user" as const, content: "Inspect TSP ctl", timestamp: 1 },
+			},
+			{
+				type: "message" as const,
+				id: "m2",
+				parentId: "m1",
+				timestamp: "2026-01-01T00:00:01.000Z",
+				message: {
+					role: "assistant" as const,
+					content: [{ type: "text" as const, text: "Full assistant reply from SessionManager" }],
+					timestamp: 2,
+				},
+			},
+		];
+		const session = {
+			sessionId: "sess-tsp-1",
+			isStreaming: false,
+			sessionManager: {
+				getBranch: () => settledEntries,
+				buildContextEntries: () => settledEntries,
+			},
+		};
+		const chat = new Container();
+		// Simulate TSP mode where cold tab switch skipped transcript.rebuild() and only a notice was pushed.
+		chat.addChild(new Text("Tab marked done.", 0, 0));
+		const handover = new TabUiHandover({
+			tabs: { manager: undefined },
+			runtime: {
+				current: { session } as never,
+				unsubscribe: undefined,
+				applySettings: () => {},
+				subscribe: () => {},
+			},
+			transcript: {
+				chat,
+				loaded: new Container(),
+				pending: new Container(),
+				pendingTools: new Map(),
+				streamingComponent: undefined,
+				streamingMessage: undefined,
+				beforeCapture: () => {},
+				rebuild: () => {},
+				showCompactionHistory: () => {},
+				renderEntries: () => {},
+				resyncQueues: () => {},
+				updatePending: () => {},
+				scrollAnchor: () => undefined,
+				restoreScrollAnchor: () => {},
+			},
+			turn: { endInterruptArm: () => {}, resetRunMarkers: () => {} },
+			extensions: {
+				controller: {
+					activeTabIdForUi: undefined,
+					tabUi: new Map(),
+					detachTabUi: () => {},
+					attachTabUi: () => {},
+					focusTabInteractions: () => {},
+				},
+				bind: async () => {},
+				setupShortcuts: () => {},
+				showResources: () => {},
+			},
+			view: {
+				ui: tspUi,
+				homeActive: false,
+				hiddenThinkingLabel: undefined,
+				toolOutputExpanded: false,
+				leaveHome: () => {},
+				showWorking: () => {},
+				showCompaction: () => {},
+				clearWorking: () => {},
+				setDraft: () => {},
+				updateProviderCount: () => {},
+				updateBorder: () => {},
+				updateTitle: () => {},
+				syncToast: () => {},
+				hidePreview: () => {},
+				showError: () => {},
+			},
+		});
+
+		handover.captureTranscript("t1");
+		// ctl dump-screen must NOT receive the 1-line partial notice shell.
+		expect(handover.cachedTranscriptComponents("t1", session as never)).toBeUndefined();
+		// Switching back to the tab in TSP still restores ephemeral notices.
+		expect(handover.restoreTranscript("t1")).toBe(true);
+		expect(chat.children).toHaveLength(1);
+
+		const parkedTab = {
+			id: "t1",
+			title: "tern-tsp-1",
+			status: "done" as const,
+			loading: false,
+			unread: false,
+			draftInput: "",
+			runtime: { cwd: "/repo", session },
+		} as unknown as AgentTab;
+
+		const lines = dumpTabSurface(
+			{
+				renderHome: () => [],
+				findTabBySessionId: (sid) => (sid === "sess-tsp-1" ? parkedTab : undefined),
+				cachedTranscriptComponents: (tabId, s) => handover.cachedTranscriptComponents(tabId, s),
+			},
+			"sess-tsp-1",
+			100,
+		);
+		const dumped = lines.join("\n");
+		expect(dumped).toContain("> Inspect TSP ctl");
+		expect(dumped).toContain("Full assistant reply from SessionManager");
+		expect(dumped).not.toBe("Tab marked done.");
+	});
+
+	it("includes in-flight streaming output in dumpTabSurface and assembles full live surface in dumpTspLiveSurface", () => {
+		const streamingMsg = {
+			role: "assistant",
+			content: [
+				{ type: "text", text: "Streaming partial answer..." },
+				{ type: "toolCall", id: "call-run-1", name: "bash", arguments: { command: "ls -la" } },
+			],
+			api: "openai-responses",
+			provider: "demo",
+			model: "demo-1",
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "toolUse",
+			timestamp: 3,
+		} as AssistantMessage;
+
+		const entries = [
+			{
+				type: "message" as const,
+				id: "m1",
+				parentId: null,
+				timestamp: "2026-01-01T00:00:00.000Z",
+				message: { role: "user" as const, content: "Run diagnostics", timestamp: 1 },
+			},
+			{
+				type: "message" as const,
+				id: "m2",
+				parentId: "m1",
+				timestamp: "2026-01-01T00:00:01.000Z",
+				message: {
+					role: "toolResult" as const,
+					toolCallId: "call-done-0",
+					toolName: "read",
+					content: [{ type: "text" as const, text: "config loaded" }],
+					isError: false,
+					timestamp: 2,
+				},
+			},
+		];
+		const activeTab = {
+			id: "t-live",
+			title: "tern-tsp-live",
+			status: "running" as const,
+			loading: false,
+			unread: false,
+			draftInput: "stale draft",
+			runtime: {
+				cwd: "/repo",
+				session: {
+					sessionId: "sess-live",
+					agent: { state: { streamingMessage: streamingMsg } },
+					sessionManager: {
+						getBranch: () => entries,
+						buildContextEntries: () => entries,
+					},
+				},
+			},
+		} as unknown as AgentTab;
+
+		// Background dump includes settled history + streaming text + running tool placeholder + draft.
+		const bgDump = dumpTabSurface(
+			{
+				renderHome: () => [],
+				findTabBySessionId: (sid) => (sid === "sess-live" ? activeTab : undefined),
+				cachedTranscriptComponents: () => undefined,
+			},
+			"sess-live",
+			100,
+		).join("\n");
+		expect(bgDump).toContain("> Run diagnostics");
+		expect(bgDump).toContain("[tool:read done]\nconfig loaded");
+		expect(bgDump).toContain("Streaming partial answer...");
+		expect(bgDump).toContain("[tool:bash running]");
+		expect(bgDump).toContain("draft: stale draft");
+
+		// Live TSP dump renders full history + streaming text + live tool component (without duplicate placeholder)
+		// + widgets + live editor + footer.
+		const liveDump = dumpTspLiveSurface(
+			{
+				activeSurfaceId: "sess-live",
+				findTabBySessionId: (sid) => (sid === "sess-live" ? activeTab : undefined),
+				streamingMessage: streamingMsg,
+				pendingTools: [new Text("LIVE-TOOL: bash ls -la", 0, 0)],
+				tabBar: new Text("TAB-BAR: tern-tsp-live", 0, 0),
+				pendingMessages: new Text("QUEUED: follow-up", 0, 0),
+				status: new Text("STATUS: Working", 0, 0),
+				editor: new Text("LIVE-EDITOR: typed now", 0, 0),
+				footer: new Text("FOOTER: model/branch", 0, 0),
+				renderHome: () => ["HOME-LAUNCHER"],
+				renderWidgets: () => ["WIDGET: tasks (1)"],
+			},
+			100,
+		).join("\n");
+		expect(liveDump).toContain("TAB-BAR: tern-tsp-live");
+		expect(liveDump).toContain("> Run diagnostics");
+		expect(liveDump).toContain("Streaming partial answer...");
+		expect(liveDump).toContain("LIVE-TOOL: bash ls -la");
+		expect(liveDump).not.toContain("[tool:bash running]");
+		expect(liveDump).toContain("QUEUED: follow-up");
+		expect(liveDump).toContain("STATUS: Working");
+		expect(liveDump).toContain("WIDGET: tasks (1)");
+		expect(liveDump).toContain("LIVE-EDITOR: typed now");
+		expect(liveDump).toContain("FOOTER: model/branch");
+		expect(liveDump).not.toContain("draft: stale draft");
+
+		// Deduplication: if streamingMessage is already in entries by identity, it is emitted once.
+		const settledEntries = [
+			...entries,
+			{
+				type: "message" as const,
+				id: "m3",
+				parentId: "m2",
+				timestamp: "2026-01-01T00:00:02.000Z",
+				message: streamingMsg,
+			},
+		];
+		(
+			activeTab.runtime!.session.sessionManager as { getBranch: () => unknown; buildContextEntries: () => unknown }
+		).getBranch = () => settledEntries;
+		(
+			activeTab.runtime!.session.sessionManager as { getBranch: () => unknown; buildContextEntries: () => unknown }
+		).buildContextEntries = () => settledEntries;
+		const dedupDump = dumpTspLiveSurface(
+			{
+				activeSurfaceId: "sess-live",
+				findTabBySessionId: (sid) => (sid === "sess-live" ? activeTab : undefined),
+				streamingMessage: streamingMsg,
+				renderHome: () => [],
+			},
+			100,
+		).join("\n");
+		expect(dedupDump.split("Streaming partial answer...").length - 1).toBe(1);
+
+		// Home surface in live TSP dump renders tab bar + Home view.
+		const homeDump = dumpTspLiveSurface(
+			{
+				activeSurfaceId: HOME_TAB_ID,
+				findTabBySessionId: () => undefined,
+				tabBar: new Text("TAB-BAR: Home", 0, 0),
+				renderHome: () => ["HOME-LAUNCHER"],
+			},
+			100,
+		).join("\n");
+		expect(homeDump).toContain("TAB-BAR: Home");
+		expect(homeDump).toContain("HOME-LAUNCHER");
+	});
+
+	it("reports wait-for-input and dumps native TSP overlays (picker, prefs, status sheet) end-to-end over ctl socket", async () => {
+		const tspUi = createHeadlessTspRenderer();
+		const models: Model<Api>[] = Array.from({ length: 50 }, (_, idx) => ({
+			id: `model-${String(idx + 1).padStart(2, "0")}`,
+			name: `Model ${idx + 1}`,
+			api: "openai-responses",
+			provider: idx % 2 === 0 ? "openai" : "anthropic",
+			baseUrl: "https://example.invalid",
+			reasoning: idx === 25,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 128_000,
+			maxTokens: 16_000,
+		}));
+		const entries = [
+			{
+				type: "message" as const,
+				id: "m1",
+				parentId: null,
+				timestamp: "2026-01-01T00:00:00.000Z",
+				message: { role: "user" as const, content: "Pick a better model", timestamp: 1 },
+			},
+		];
+		const session = {
+			sessionId: "sess-ov",
+			model: models[25],
+			sessionManager: {
+				getCwd: () => "/repo",
+				getBranch: () => entries,
+				buildContextEntries: () => entries,
+			},
+		};
+		const tab = {
+			id: "t-ov",
+			title: "TSP-Tab",
+			status: "idle" as const,
+			loading: false,
+			unread: false,
+			draftInput: "",
+			runtime: { cwd: "/repo", session },
+		} as unknown as AgentTab;
+
+		const bridge = new TspInteractiveBridge({
+			getUi: () => tspUi,
+			getSession: () => session as never,
+			getFooterData: () =>
+				({
+					getGitBranch: () => "main",
+					getExtensionStatuses: () => new Map([["mode", "ADHD ON"]]),
+					getAvailableProviderCount: () => 2,
+				}) as never,
+			getActiveTabId: () => "t-ov",
+			getTabBarModel: () => undefined,
+			getEditor: () => ({ getText: () => "", setText: () => {} }) as never,
+			getStreamingMessage: () => undefined,
+			getToolOutputExpanded: () => false,
+			getHideThinkingBlock: () => false,
+			getWorkingMessage: () => undefined,
+			getPendingMessages: () => [],
+			getTabWidgets: () => [],
+			isWidgetDrawerOpen: () => false,
+			closeWidgetDrawer: () => {},
+			getHomeState: () => ({ active: false, mode: "agents", version: "1.0.0", workdir: "/repo" }),
+			onSelectTab: () => {},
+			onSendPrompt: () => {},
+			onHomeSelectAgent: () => {},
+			onHomeAttachAgent: () => {},
+			onHomeAction: () => {},
+		});
+		expect(bridge.attachIfActive()).toBe(true);
+
+		const ctlHost = new InteractiveCtlHost(
+			{
+				workdir: "/repo",
+				getActiveSurfaceId: () => "sess-ov",
+				listTabs: () => [tab],
+				findTabBySessionId: (sid) => (sid === "sess-ov" ? tab : undefined),
+				focusSurface: async () => {},
+				injectInput: (data) => tspUi.injectInput(data),
+				ensureSessionBound: async () => {},
+				submitFocused: () => {},
+				newBackgroundTab: async () => {},
+				queueCompactionSteer: () => {},
+				recordPromptHistory: () => {},
+				showTabToast: () => {},
+				waitingInteractionCount: () => 0,
+				hasLiveCapturingOverlay: () => tspUi.hasCapturingOverlay() || bridge.hasActiveNativeOverlay,
+				dispatchTabOverlayKeys: () => false,
+				screenWidth: () => 120,
+				renderLiveTui: (width) =>
+					dumpTspLiveSurface(
+						{
+							activeSurfaceId: "sess-ov",
+							findTabBySessionId: (sid) => (sid === "sess-ov" ? tab : undefined),
+							renderHome: () => [],
+						},
+						width,
+					),
+				renderLiveOverlays: (width) => [
+					...tspUi.renderVisibleOverlays(width),
+					...bridge.renderActiveNativeOverlayText(),
+				],
+				renderHome: () => [],
+				cachedTranscriptComponents: () => undefined,
+				renderTabOverlays: () => [],
+				requestRender: () => tspUi.requestRender(),
+				showWarning: () => {},
+			},
+			tmpDir,
+		);
+
+		ctlHost.start();
+		const sock = instanceCtlSocketFile(tmpDir, process.pid);
+		try {
+			// 1. Model picker (50 items -> windowed around current selection model-26)
+			expect(bridge.openModelPicker(models, models[25], undefined, () => {})).toBe(true);
+			const waitWhileOpen = await requestCtl(sock, { op: "wait", timeout: 0 });
+			expect(waitWhileOpen.ok).toBe(true);
+			expect(waitWhileOpen.data?.kind === "wait" && waitWhileOpen.data.status).toBe("wait-for-input");
+
+			const pickerDump = await requestCtl(sock, { op: "dump-screen" });
+			expect(pickerDump.ok).toBe(true);
+			const pickerText = stripTerminalSequences(pickerDump.text ?? "");
+			expect(pickerText).toContain("> Pick a better model");
+			expect(pickerText).toContain("[Select Model]");
+			expect(pickerText).toContain("> model-26 (current)");
+			expect(pickerText).toContain("--- Preview ---");
+			expect(pickerText).toContain("Model ID: model-26");
+			expect(pickerText).toContain("... (10 more)");
+
+			// 1b. Moving selection down past the window center via send-keys shifts the window and updates Preview
+			const moveDownRes = await requestCtl(sock, {
+				op: "send-keys",
+				keys: Array.from({ length: 15 }, () => "\x1b[B"),
+			});
+			expect(moveDownRes.ok).toBe(true);
+			const movedDump = await requestCtl(sock, { op: "dump-screen" });
+			const movedText = stripTerminalSequences(movedDump.text ?? "");
+			expect(movedText).toContain("earlier");
+			expect(movedText).toContain("Model ID: model-32");
+
+			// 2. Escape via mpi ctl send-keys dismisses the native picker and clears wait-for-input
+			const escRes = await requestCtl(sock, { op: "send-keys", keys: ["\x1b"] });
+			expect(escRes.ok).toBe(true);
+			expect(bridge.hasActiveNativeOverlay).toBe(false);
+			const waitAfterEsc = await requestCtl(sock, { op: "wait", timeout: 0 });
+			expect(waitAfterEsc.data?.kind === "wait" && waitAfterEsc.data.status).toBe("finished");
+
+			// 3. Settings prefs sheet dumps pages, sections, focused row, and controls
+			expect(
+				bridge.openSettingsPrefs(
+					[
+						{ id: "theme", label: "Theme", currentValue: "dark", values: ["dark", "light"] },
+						{ id: "autocompact", label: "Auto-compact", currentValue: "true", values: ["true", "false"] },
+					],
+					() => {},
+				),
+			).toBe(true);
+			const prefsDump = await requestCtl(sock, { op: "dump-screen" });
+			const prefsText = stripTerminalSequences(prefsDump.text ?? "");
+			expect(prefsText).toContain("[Settings]");
+			expect(prefsText).toContain("Pages: [Display & Input] | Sessions");
+			expect(prefsText).toContain("> Theme: dark");
+			// Switch to the Sessions page via send-keys to see the boolean switch row
+			const nextPageRes = await requestCtl(sock, { op: "send-keys", keys: ["\t"] });
+			expect(nextPageRes.ok).toBe(true);
+			const sessionsPageDump = await requestCtl(sock, { op: "dump-screen" });
+			const sessionsPageText = stripTerminalSequences(sessionsPageDump.text ?? "");
+			expect(sessionsPageText).toContain("Pages: Display & Input | [Sessions]");
+			expect(sessionsPageText).toContain("Auto-compact: on");
+
+			// 4. Status sheet overlay dumps workspace directory & git branch cleanly
+			expect(bridge.openStatusSheet()).toBe(true);
+			const statusDump = await requestCtl(sock, { op: "dump-screen" });
+			const statusText = stripTerminalSequences(statusDump.text ?? "");
+			expect(statusText).toContain("Directory");
+			expect(statusText).toContain("/repo");
+			expect(statusText).toContain("Git branch");
+			expect(statusText).toContain("main");
+
+			// 5. Generic list & table formatting coverage
+			const customOverlay = formatTspNodeText({
+				id: "ov",
+				k: "overlay",
+				p: { head: "Inspect", meta: "2 items", end: "ov.close", foot: "ov.foot" },
+				c: [
+					{ id: "ov.close", k: "button", p: { text: "x" } },
+					{
+						id: "ov.list",
+						k: "list",
+						p: {
+							selected: "b",
+							items: [
+								{ id: "a", label: "Alpha", desc: "first" },
+								{ id: "b", label: "Beta", desc: "second" },
+							],
+						},
+					},
+					{
+						id: "ov.foot",
+						k: "row",
+						c: [{ id: "ov.ok", k: "button", p: { text: "Confirm", keys: ["enter"] } }],
+					},
+				],
+			}).join("\n");
+			expect(customOverlay).toContain("[Inspect] 2 items");
+			expect(customOverlay).toContain("> Beta - second");
+			expect(customOverlay).toContain("[Confirm (enter)]");
+			expect(customOverlay).not.toContain("[x]");
+		} finally {
+			bridge.closeNativeOverlay();
+			ctlHost.dispose();
 		}
 	});
 });
