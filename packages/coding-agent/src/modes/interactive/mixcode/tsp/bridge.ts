@@ -1716,7 +1716,9 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 
 		let mainNodes = chat.nodes;
 		let settleIds = chat.settleIds;
-		const isWelcomeOnly = mainNodes.length === 1 && mainNodes[0]!.p?.role === "omp.welcome";
+		const isWelcomeOnly =
+			mainNodes.some((node) => node.p?.role === "omp.welcome") &&
+			mainNodes.every((node) => node.p?.role === "omp.welcome" || node.p?.role === "mpi.tabbar.clearance");
 
 		// Mount the single transient scroll pin inside the active Vim target when scrolled inside a block or work-fold gap.
 		const activeVimCursor = inVimMode ? this.vimCursorByTab.get(tabId) : undefined;

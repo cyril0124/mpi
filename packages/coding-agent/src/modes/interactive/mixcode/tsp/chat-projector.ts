@@ -28,7 +28,9 @@ import { CompactionSummaryMessageComponent } from "../../components/compaction-s
 import { CustomEntryComponent } from "../../components/custom-entry.ts";
 import { CustomMessageComponent } from "../../components/custom-message.ts";
 import { DynamicBorder } from "../../components/dynamic-border.ts";
+import { formatCwdForFooter } from "../../components/footer.ts";
 import { keyHint, keyText } from "../../components/keybinding-hints.ts";
+import { compactWorkdir } from "../../components/mixcode/layout-text.ts";
 import { SkillInvocationMessageComponent } from "../../components/skill-invocation-message.ts";
 import { ToolExecutionComponent } from "../../components/tool-execution.ts";
 import { UserMessageComponent } from "../../components/user-message.ts";
@@ -3780,6 +3782,8 @@ export class TspChatProjector {
 		const isEmptyWelcome = nodes.length === 0;
 		// Empty transcript: render Tern's `omp.welcome` card so the floating composer seats naturally.
 		if (isEmptyWelcome) {
+			const displayCwd = formatCwdForFooter(cwd, os.homedir());
+			const welcomeCwd = compactWorkdir(displayCwd, Math.max(16, Math.min(64, customEntryCols - 8)));
 			nodes.push({
 				id: `${prefix}.welcome`,
 				k: "card",
@@ -3803,7 +3807,7 @@ export class TspChatProjector {
 						p: {
 							role: "omp.welcome.tip-text",
 							icon: "folder",
-							text: cwd,
+							text: welcomeCwd,
 							size: "sm",
 							variant: "quiet",
 							title: `Change working directory: ${cwd}`,
@@ -3834,19 +3838,21 @@ export class TspChatProjector {
 			if (trailingNotices.length > 0) {
 				nodes.push(...trailingNotices);
 			}
-			// Reserve top clearance below the floating Multi-Tab bar so scrolled-to-top messages
-			// are never hidden behind it. Left unsettled so retention never evicts the spacer.
-			if (clearanceRows > 0) {
-				topClearanceNodeId = `${prefix}.tabbar.clearance`;
-				nodes.unshift({
-					id: topClearanceNodeId,
-					k: "spacer",
-					p: {
-						role: "mpi.tabbar.clearance",
-						...(clearanceRows > 1 ? { mark: `rows-${Math.min(clearanceRows, 5)}` } : {}),
-					},
-				});
-			}
+		}
+
+		// Reserve top clearance below the floating Multi-Tab bar so scrolled-to-top messages
+		// and non-fresh welcome cards (phone, Spine/Console, or empty tabs with notices) are
+		// never hidden behind it. Left unsettled so retention never evicts the spacer.
+		if (clearanceRows > 0) {
+			topClearanceNodeId = `${prefix}.tabbar.clearance`;
+			nodes.unshift({
+				id: topClearanceNodeId,
+				k: "spacer",
+				p: {
+					role: "mpi.tabbar.clearance",
+					...(clearanceRows > 1 ? { mark: `rows-${Math.min(clearanceRows, 5)}` } : {}),
+				},
+			});
 		}
 
 		const workFold = classifyWorkFoldNodes(nodes, scrollMetrics);

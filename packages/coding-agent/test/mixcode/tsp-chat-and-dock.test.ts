@@ -2064,7 +2064,7 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 		expect(itemIds).toContain("ac.15");
 	});
 
-	it("prepends an unsettled top clearance spacer when hasTabBar is true on non-empty chat, and omits it on empty welcome", () => {
+	it("prepends an unsettled top clearance spacer when hasTabBar is true on both empty welcome and non-empty chat", () => {
 		const projector = new TspChatProjector();
 		const emptySm = SessionManager.inMemory("/tmp/demo-clearance-empty");
 		const emptyRes = projector.project({
@@ -2073,10 +2073,28 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 			toolOutputExpanded: false,
 			hideThinkingBlock: false,
 			hasTabBar: true,
+			tabBarRows: 2,
 			context: makeContext(),
 		});
-		expect(emptyRes.topClearanceNodeId).toBeUndefined();
-		expect(emptyRes.nodes[0]?.p?.role).toBe("omp.welcome");
+		expect(emptyRes.topClearanceNodeId).toBe("t.t-empty.tabbar.clearance");
+		expect(emptyRes.nodes[0]).toEqual({
+			id: "t.t-empty.tabbar.clearance",
+			k: "spacer",
+			p: { role: "mpi.tabbar.clearance", mark: "rows-2" },
+		});
+		expect(emptyRes.nodes[1]?.p?.role).toBe("omp.welcome");
+		expect(emptyRes.settleIds).not.toContain("t.t-empty.tabbar.clearance");
+
+		const noTabBarRes = projector.project({
+			tabId: "t-empty-notab",
+			session: makeFakeSession(emptySm),
+			toolOutputExpanded: false,
+			hideThinkingBlock: false,
+			hasTabBar: false,
+			context: makeContext(),
+		});
+		expect(noTabBarRes.topClearanceNodeId).toBeUndefined();
+		expect(noTabBarRes.nodes[0]?.p?.role).toBe("omp.welcome");
 
 		const nonEmptySm = SessionManager.inMemory("/tmp/demo-clearance-chat");
 		nonEmptySm.appendMessage({ role: "user", content: "Top message", timestamp: 100 });
@@ -2095,6 +2113,27 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 			p: { role: "mpi.tabbar.clearance" },
 		});
 		expect(chatRes.settleIds).not.toContain("t.t-chat.tabbar.clearance");
+	});
+
+	it("compacts long working directories on the empty welcome button for narrow mobile viewports while preserving full title", () => {
+		const projector = new TspChatProjector();
+		const longDir = "/tmp/mpi-long-path/workspace/project/mixcode-pi-phone-test";
+		const emptySm = SessionManager.inMemory(longDir);
+		const mobileRes = projector.project({
+			tabId: "t-mobile-cwd",
+			session: makeFakeSession(emptySm),
+			toolOutputExpanded: false,
+			hideThinkingBlock: false,
+			hasTabBar: true,
+			context: { ...makeContext(), cols: 47, rows: 24 },
+		});
+		const welcomeCard = mobileRes.nodes.find((n) => n.p?.role === "omp.welcome");
+		const tipBtn = welcomeCard?.c?.find((n) => n.id.endsWith(".welcome.tip"));
+		expect(tipBtn?.k).toBe("button");
+		expect(typeof tipBtn?.p?.text).toBe("string");
+		expect((tipBtn?.p?.text as string).length).toBeLessThanOrEqual(35);
+		expect(tipBtn?.p?.text).toContain("mixcode-pi-phone-test");
+		expect(tipBtn?.p?.title).toBe(`Change working directory: ${longDir}`);
 	});
 
 	it("projects custom session entries (e.g. agy-poll-run) and notices in chronological order instead of pinning them to the bottom", () => {

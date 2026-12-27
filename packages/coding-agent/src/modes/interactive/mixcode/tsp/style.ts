@@ -2269,7 +2269,27 @@ export const MPI_MOBILE_STYLESHEET = compactTspCss(`
 [data-role="mpi.agents.detail-meta"] {
 	opacity: 0.85;
 }
+.sf-button.sm[data-role="omp.welcome.tip-text"] {
+	align-self: auto !important;
+	margin-top: 6px;
+	max-width: 100%;
+	min-width: 0;
+}
+.sf-button.sm[data-role="omp.welcome.tip-text"] > .sf-btn-label {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
 @media (max-width: 600px) {
+	.sf-card[data-role="omp.welcome"]:last-child > .sf-card-body {
+		justify-content: center;
+		min-height: max(0px, calc(var(--tv-h, 100vh) - var(--tv-dock-h, 160px) - 260px));
+	}
+	.sf-card[data-role="omp.welcome"]:has(.sf-slot.open) > .sf-card-body {
+		justify-content: flex-start;
+		min-height: 0;
+	}
 	.sf-button.sm[data-role="mpi.bash.cancel"] {
 		min-height: 28px;
 		height: 28px;
