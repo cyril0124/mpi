@@ -1,5 +1,6 @@
 import * as fsSync from "node:fs";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { CtlTabMutationResult } from "../../../../cli/mixcode/ctl.ts";
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import {
 	type CtlServerHost,
@@ -35,6 +36,22 @@ export interface InteractiveCtlAdapter extends CtlDumpAdapter, CtlSubmitAdapter 
 	renderLiveTui(width: number): string[];
 	renderLiveOverlays(width: number): string[];
 	renderTabOverlays(tabId: string, width: number): string[];
+	createTab?(options: {
+		title?: string;
+		workdir?: string;
+		focus?: boolean;
+		afterSessionId?: string;
+	}): Promise<CtlTabMutationResult>;
+	closeTab?(tab: AgentTab): Promise<CtlTabMutationResult>;
+	cloneTab?(
+		source: AgentTab,
+		options: {
+			title?: string;
+			workdir?: string;
+			focus?: boolean;
+			afterSessionId?: string;
+		},
+	): Promise<CtlTabMutationResult>;
 	showWarning(message: string): void;
 }
 
@@ -188,6 +205,27 @@ export class InteractiveCtlHost {
 						} finally {
 							this.scheduleSnapshotWrite();
 						}
+					}
+				: undefined,
+			createTab: adapter.createTab
+				? async (options) => {
+						const result = await adapter.createTab!(options);
+						await this.flushSnapshot();
+						return result;
+					}
+				: undefined,
+			closeTab: adapter.closeTab
+				? async (handle) => {
+						const result = await adapter.closeTab!(resolveTab(handle));
+						await this.flushSnapshot();
+						return result;
+					}
+				: undefined,
+			cloneTab: adapter.cloneTab
+				? async (handle, options) => {
+						const result = await adapter.cloneTab!(resolveTab(handle), options);
+						await this.flushSnapshot();
+						return result;
 					}
 				: undefined,
 			requestRender: () => adapter.requestRender(),

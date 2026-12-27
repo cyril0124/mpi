@@ -544,7 +544,15 @@ export class TabManager {
 	 * `forkTab` rewinds to a user message instead. A branch that holds no assistant
 	 * message yet gets its file on the clone's first assistant response.
 	 */
-	async cloneTab(sourceId: string): Promise<{ cancelled: boolean; tab?: MaterializedAgentTab }> {
+	async cloneTab(
+		sourceId: string,
+		options?: {
+			title?: string;
+			workdir?: string;
+			focus?: boolean;
+			afterTabId?: string;
+		},
+	): Promise<{ cancelled: boolean; tab?: MaterializedAgentTab }> {
 		const sourceTab = this.get(sourceId);
 		if (!sourceTab) throw new Error(`Unknown tab: ${sourceId}`);
 		if (!sourceTab.runtime) throw new Error(`Tab is not loaded yet: ${sourceTab.title}`);
@@ -555,7 +563,7 @@ export class TabManager {
 		if (await this.branchVetoed(sourceSession, leafId, "at")) return { cancelled: true };
 
 		const sourceFile = sourceManager.getSessionFile();
-		const cwd = sourceManager.getCwd();
+		const cwd = options?.workdir ?? sourceManager.getCwd();
 		let sessionManager: SessionManager;
 		if (sourceManager.isPersisted()) {
 			if (!sourceFile || !existsSync(sourceFile)) {
@@ -574,9 +582,19 @@ export class TabManager {
 		sessionManager.createBranchedSession(leafId);
 
 		const runtime = await this.createBranchedRuntime(sessionManager, cwd, sourceFile);
-		const title = this.resolveTabTitle(`${sourceTab.title}-cloned`);
+		const title = this.resolveTabTitle(options?.title ?? `${sourceTab.title}-cloned`);
 		runtime.session.setSessionName(title);
-		return { cancelled: false, tab: this.addRuntime(runtime, title, sourceTab.id) };
+		const previous = this.getActive();
+		const tab = this.attachTab(title, runtime);
+		const anchorId = options?.afterTabId ?? sourceTab.id;
+		if (anchorId) this.placeTabAfter(tab, anchorId);
+		if (options?.focus !== false) {
+			this.setActive(tab);
+			this.transferZenMode(previous, tab);
+		}
+		this.notifyLayoutChanged();
+		this.onTabsChanged();
+		return { cancelled: false, tab };
 	}
 
 	/**

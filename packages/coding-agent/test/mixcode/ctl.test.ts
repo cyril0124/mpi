@@ -2500,3 +2500,145 @@ describe("mpi ctl in TSP mode (cache bypass, live dump, native overlay wait & te
 		}
 	});
 });
+
+describe("ctl tab lifecycle commands (create-tab, close-tab, clone-tab)", () => {
+	let tmpDir: string;
+
+	beforeEach(async () => {
+		tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "mpi-ctl-tabs-"));
+	});
+
+	afterEach(async () => {
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	});
+
+	it("parses create-tab, close-tab, and clone-tab flags and validates invalid combinations", () => {
+		const created = parseCtlArgs(
+			["create-tab", "--title", "S:w-1", "--cwd", "./wt-1", "--after-session", "sess-main"],
+			"/repo",
+		);
+		expect(created.op).toBe("create-tab");
+		expect(created.newTitle).toBe("S:w-1");
+		expect(created.newWorkdir).toBe("/repo/wt-1");
+		expect(created.afterSessionId).toBe("sess-main");
+		expect(created.focus).toBeUndefined();
+
+		const createdPositional = parseCtlArgs(["--focus", "create-tab", "Worker", "One"], "/repo");
+		expect(createdPositional.newTitle).toBe("Worker One");
+		expect(createdPositional.focus).toBe(true);
+
+		const cloned = parseCtlArgs(
+			["--session", "sess-main", "clone-tab", "--title", "S:w-2", "--cwd", "/tmp/wt"],
+			"/repo",
+		);
+		expect(cloned.op).toBe("clone-tab");
+		expect(cloned.sessionId).toBe("sess-main");
+		expect(cloned.newTitle).toBe("S:w-2");
+		expect(cloned.newWorkdir).toBe("/tmp/wt");
+
+		const closed = parseCtlArgs(["--tab", "S:w-1", "close-tab"], "/repo");
+		expect(closed.op).toBe("close-tab");
+		expect(closed.tabTitle).toBe("S:w-1");
+
+		expect(() => parseCtlArgs(["--tab", "main", "create-tab"], "/repo")).toThrow(/does not accept --tab/);
+		expect(() => parseCtlArgs(["close-tab"], "/repo")).toThrow(/requires --tab or --session/);
+		expect(() => parseCtlArgs(["--title", "x", "wait"], "/repo")).toThrow(/only applies to create-tab/);
+	});
+
+	it("round-trips create-tab, clone-tab, and close-tab over the ctl socket", async () => {
+		const tabs: FakeTab[] = [
+			{
+				id: "t-main",
+				sessionId: "sess-main",
+				title: "main",
+				status: "idle",
+				draftInput: "",
+				messages: [],
+				waitingCount: 0,
+				overlays: [],
+			},
+		];
+		const fake = createFakeHost(tabs, "sess-main");
+		let nextSeq = 1;
+		fake.host.createTab = async (opts) => {
+			const idx = nextSeq++;
+			const created: FakeTab = {
+				id: `t-w-${idx}`,
+				sessionId: `sess-w-${idx}`,
+				title: opts.title ?? `Agent-${idx}`,
+				status: "idle",
+				draftInput: "",
+				messages: [],
+				waitingCount: 0,
+				overlays: [],
+			};
+			tabs.push(created);
+			return { tab: created.title, session: created.sessionId, workdir: opts.workdir ?? "/repo" };
+		};
+		fake.host.cloneTab = async (source, opts) => {
+			const idx = nextSeq++;
+			const cloned: FakeTab = {
+				id: `t-c-${idx}`,
+				sessionId: `sess-c-${idx}`,
+				title: opts.title ?? `${source.title}-cloned`,
+				status: "idle",
+				draftInput: "",
+				messages: [...source.getMessages()],
+				waitingCount: 0,
+				overlays: [],
+			};
+			tabs.push(cloned);
+			return { tab: cloned.title, session: cloned.sessionId, workdir: opts.workdir ?? "/repo" };
+		};
+		fake.host.closeTab = async (target) => {
+			const pos = tabs.findIndex((item) => item.id === target.id);
+			if (pos >= 0) tabs.splice(pos, 1);
+			return { tab: target.title, session: target.sessionId, workdir: "/repo", closed: true };
+		};
+
+		const server = startInstanceCtlServer({ rootStateDir: tmpDir, pid: 4242, host: fake.host });
+		try {
+			const created = await requestCtl(server.socketPath, {
+				op: "create-tab",
+				newTitle: "S:worker-1",
+				newWorkdir: "/repo/.worktrees/worker-1",
+				afterSessionId: "sess-main",
+			});
+			expect(created.ok).toBe(true);
+			expect(created.tab).toBe("S:worker-1");
+			expect(created.session).toBe("sess-w-1");
+			expect(created.data).toEqual({
+				kind: "tab",
+				tab: "S:worker-1",
+				session: "sess-w-1",
+				workdir: "/repo/.worktrees/worker-1",
+			});
+
+			const cloned = await requestCtl(server.socketPath, {
+				op: "clone-tab",
+				sessionId: "sess-main",
+				newTitle: "S:worker-2",
+				newWorkdir: "/repo",
+			});
+			expect(cloned.ok).toBe(true);
+			expect(cloned.tab).toBe("S:worker-2");
+			expect(tabs.map((t) => t.title)).toEqual(["main", "S:worker-1", "S:worker-2"]);
+
+			const closed = await requestCtl(server.socketPath, {
+				op: "close-tab",
+				sessionId: "sess-w-1",
+			});
+			expect(closed.ok).toBe(true);
+			expect(closed.data).toEqual({
+				kind: "tab",
+				tab: "S:worker-1",
+				session: "sess-w-1",
+				workdir: "/repo",
+				closed: true,
+			});
+			expect(tabs.map((t) => t.title)).toEqual(["main", "S:worker-2"]);
+		} finally {
+			server.dispose();
+		}
+	});
+});

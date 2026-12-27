@@ -7,6 +7,7 @@ import type {
 	CtlRequest,
 	CtlResponse,
 	CtlResponseData,
+	CtlTabMutationResult,
 	CtlToolItem,
 } from "../../../cli/mixcode/ctl.ts";
 import { HOME_TAB_ID } from "../home/home-state.ts";
@@ -61,6 +62,25 @@ export interface CtlServerHost {
 		paths: readonly string[],
 		options?: { continuePrompt?: string },
 	): Promise<CtlLoadExtensionResult>;
+	/** Create a new tab (background by default). */
+	createTab?(options: {
+		title?: string;
+		workdir?: string;
+		focus?: boolean;
+		afterSessionId?: string;
+	}): Promise<CtlTabMutationResult>;
+	/** Close a specific tab without stealing focus. */
+	closeTab?(tab: CtlTabHandle): Promise<CtlTabMutationResult>;
+	/** Clone an existing tab's conversation into a new tab (background by default). */
+	cloneTab?(
+		source: CtlTabHandle,
+		options: {
+			title?: string;
+			workdir?: string;
+			focus?: boolean;
+			afterSessionId?: string;
+		},
+	): Promise<CtlTabMutationResult>;
 	/** Trigger UI repaint after mutating tab state (e.g. draftInput). */
 	requestRender(): void;
 }
@@ -413,9 +433,32 @@ function lastSessionTools(
 export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost): Promise<CtlResponse> {
 	let resolvedMeta: { tab: string; session: string; reason?: string } | undefined;
 	try {
+		if (request.op === "create-tab") {
+			if (request.sessionId || request.tabTitle) {
+				throw new Error("create-tab does not accept --tab or --session; use --after-session to position it");
+			}
+			if (!host.createTab) throw new Error("create-tab is not supported by this host");
+			const created = await host.createTab({
+				title: request.newTitle,
+				workdir: request.newWorkdir,
+				focus: Boolean(request.focus),
+				afterSessionId: request.afterSessionId,
+			});
+			resolvedMeta = { tab: created.tab, session: created.session };
+			return {
+				ok: true,
+				...resolvedMeta,
+				text: formatCtlPreamble(created.tab, created.session),
+				data: { kind: "tab", ...created },
+			};
+		}
+
 		const hasExplicitTarget = Boolean(request.sessionId || request.tabTitle);
-		if (request.focus && !hasExplicitTarget) {
+		if (request.focus && !hasExplicitTarget && request.op !== "clone-tab") {
 			throw new Error("--focus requires --tab or --session");
+		}
+		if (request.op === "close-tab" && !hasExplicitTarget) {
+			throw new Error("close-tab requires --tab or --session");
 		}
 		const sessionId = resolveTargetSessionId(host, request);
 		const stealFocus = Boolean(request.focus);
@@ -425,6 +468,44 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 			session: sessionId,
 			...(hasExplicitTarget ? {} : { reason: IMPLIED_FOCUS_REASON }),
 		};
+
+		if (request.op === "close-tab") {
+			if (sessionId === HOME_TAB_ID) throw new Error("Home cannot be closed");
+			const tab = findTabBySessionId(host.listTabs(), sessionId);
+			if (!tab) throw new Error(`Unknown session: ${sessionId}`);
+			if (!host.closeTab) throw new Error("close-tab is not supported by this host");
+			const closed = await host.closeTab(tab);
+			return {
+				ok: true,
+				tab: closed.tab,
+				session: closed.session,
+				text: formatCtlPreamble(closed.tab, closed.session),
+				data: { kind: "tab", ...closed, closed: true },
+			};
+		}
+
+		if (request.op === "clone-tab") {
+			if (sessionId === HOME_TAB_ID) throw new Error("Home has no agent session to clone");
+			const tab = findTabBySessionId(host.listTabs(), sessionId);
+			if (!tab) throw new Error(`Unknown session: ${sessionId}`);
+			if (tab.status === "Not Ready") {
+				throw new Error("Tab is still loading extensions. Please wait a moment.");
+			}
+			if (!host.cloneTab) throw new Error("clone-tab is not supported by this host");
+			const cloned = await host.cloneTab(tab, {
+				title: request.newTitle,
+				workdir: request.newWorkdir,
+				focus: stealFocus,
+				afterSessionId: request.afterSessionId,
+			});
+			return {
+				ok: true,
+				tab: cloned.tab,
+				session: cloned.session,
+				text: formatCtlPreamble(cloned.tab, cloned.session),
+				data: { kind: "tab", ...cloned },
+			};
+		}
 
 		if (stealFocus && sessionId !== host.getActiveSurfaceId()) {
 			await host.focusSurface(sessionId);

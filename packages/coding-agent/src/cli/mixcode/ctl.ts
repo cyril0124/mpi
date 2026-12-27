@@ -23,6 +23,9 @@ const CTL_OPS = [
 	"send-keys",
 	"send-prompt",
 	"load-extension",
+	"create-tab",
+	"close-tab",
+	"clone-tab",
 ] as const;
 const REMOTE_EXTENSION_SOURCE_PATTERN = /^(?:npm:|git:|https?:\/\/|ssh:\/\/)/i;
 
@@ -72,6 +75,12 @@ export interface CtlRequest {
 	extensionPaths?: string[];
 	/** load-extension: optional prompt submitted automatically after the reload completes. */
 	continuePrompt?: string;
+	/** create-tab / clone-tab: title for the new tab. */
+	newTitle?: string;
+	/** create-tab / clone-tab: working directory for the new tab. */
+	newWorkdir?: string;
+	/** create-tab / clone-tab: place the new tab immediately after this session id. */
+	afterSessionId?: string;
 }
 
 export interface CtlMessageItem {
@@ -97,12 +106,20 @@ export interface CtlLoadExtensionResult {
 	continued: boolean;
 }
 
+export interface CtlTabMutationResult {
+	tab: string;
+	session: string;
+	workdir: string;
+	closed?: boolean;
+}
+
 export type CtlResponseData =
 	| { kind: "messages"; role: CtlMessageRole; from: number; to: number; messages: CtlMessageItem[] }
 	| { kind: "tools"; from: number; to: number; tools: CtlToolItem[] }
 	| { kind: "wait"; status: string; timeout: number; timedOut: boolean }
 	| { kind: "screen"; width: number; text: string }
 	| ({ kind: "load-extension" } & CtlLoadExtensionResult)
+	| ({ kind: "tab" } & CtlTabMutationResult)
 	| { kind: "ack" };
 
 export interface CtlResponse {
@@ -135,6 +152,9 @@ export interface CtlArgs {
 	expectResponse?: boolean;
 	extensionPaths?: string[];
 	continuePrompt?: string;
+	newTitle?: string;
+	newWorkdir?: string;
+	afterSessionId?: string;
 	help?: boolean;
 }
 
@@ -148,6 +168,9 @@ Commands:
   send-keys [-l] [key...]   Inject tmux-style keys into the TUI or target tab
   send-prompt [text...]     Submit text to the target tab; no text reads stdin (heredoc/pipe)
   load-extension <path...>  Load local extension path(s) into the target tab (queues if busy)
+  create-tab [title]        Create a new background tab (supports --title, --cwd, --after-session, --focus)
+  close-tab                 Close the targeted --tab / --session without stealing focus
+  clone-tab [title]         Clone the targeted tab's conversation into a new tab (supports --title, --cwd, --after-session, --focus)
 
 Target:
   --pid <n>               Control this live instance (mutually exclusive with --workdir)
@@ -166,6 +189,9 @@ Target:
   --width <n>             dump-screen: render width (default: live TUI columns; overlay floor 100)
   --expect-response       send-prompt: ask the target to reply via mpi ctl (requires MIXCODE_TAB_TITLE)
   --continue <prompt>     load-extension: submit prompt automatically after the tab reloads
+  --title <title>         create-tab / clone-tab: title for the created tab
+  --cwd <path>            create-tab / clone-tab: working directory for the created tab
+  --after-session <id>    create-tab / clone-tab: place the new tab after this session id
   --literal, -l           send-keys: join tokens as literal text (no Enter/C-p mapping)
 
 Output larger than 8192 bytes for last-message, last-tool, and dump-screen is truncated to 4096 bytes (tail)
@@ -201,6 +227,9 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 	let width: number | undefined;
 	let expectResponse = false;
 	let continuePrompt: string | undefined;
+	let newTitle: string | undefined;
+	let newWorkdir: string | undefined;
+	let afterSessionId: string | undefined;
 	const rest: string[] = [];
 	for (let index = 0; index < args.length; index++) {
 		const arg = args[index];
@@ -282,6 +311,24 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 			continuePrompt = value;
 			continue;
 		}
+		if (arg === "--title" || arg?.startsWith("--title=")) {
+			const value = arg === "--title" ? args[++index] : arg.slice("--title=".length);
+			if (!value || !value.trim()) throw new Error("--title requires a non-empty title");
+			newTitle = value.trim();
+			continue;
+		}
+		if (arg === "--cwd" || arg?.startsWith("--cwd=")) {
+			const value = arg === "--cwd" ? args[++index] : arg.slice("--cwd=".length);
+			if (!value || !value.trim()) throw new Error("--cwd requires a directory path");
+			newWorkdir = path.resolve(baseWorkdir, expandTilde(value.trim()));
+			continue;
+		}
+		if (arg === "--after-session" || arg?.startsWith("--after-session=")) {
+			const value = arg === "--after-session" ? args[++index] : arg.slice("--after-session=".length);
+			if (!value || !value.trim()) throw new Error("--after-session requires a session id");
+			afterSessionId = value.trim();
+			continue;
+		}
 		if (arg === "--width" || arg?.startsWith("--width=")) {
 			const value = arg === "--width" ? args[++index] : arg.slice("--width=".length);
 			if (!value) throw new Error("--width requires a positive integer");
@@ -323,16 +370,41 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 		throw new Error("--tab and --session are mutually exclusive");
 	}
 	if (focus && sessionId === undefined && tabTitle === undefined) {
-		throw new Error("--focus requires --tab or --session");
+		const opCandidate = rest[0];
+		if (opCandidate !== "create-tab" && opCandidate !== "clone-tab") {
+			throw new Error("--focus requires --tab or --session");
+		}
 	}
 	const op = rest[0];
 	if (!op || !CTL_OPS.includes(op as CtlOp)) {
 		throw new Error(
-			`Unknown ctl command: ${op ?? "(missing)"}. Use last-message, last-tool, wait, dump-screen, send-keys, send-prompt, or load-extension.`,
+			`Unknown ctl command: ${op ?? "(missing)"}. Use last-message, last-tool, wait, dump-screen, send-keys, send-prompt, load-extension, create-tab, close-tab, or clone-tab.`,
 		);
 	}
-	if (op !== "send-keys" && op !== "send-prompt" && op !== "load-extension" && rest.length > 1) {
+	if (
+		op !== "send-keys" &&
+		op !== "send-prompt" &&
+		op !== "load-extension" &&
+		op !== "create-tab" &&
+		op !== "clone-tab" &&
+		rest.length > 1
+	) {
 		throw new Error(`Unexpected argument: ${rest[1]}`);
+	}
+	if (op === "create-tab" && (sessionId !== undefined || tabTitle !== undefined)) {
+		throw new Error("create-tab does not accept --tab or --session; use --after-session to position it");
+	}
+	if (op === "close-tab" && sessionId === undefined && tabTitle === undefined) {
+		throw new Error("close-tab requires --tab or --session");
+	}
+	if (newTitle !== undefined && op !== "create-tab" && op !== "clone-tab") {
+		throw new Error("--title only applies to create-tab and clone-tab");
+	}
+	if (newWorkdir !== undefined && op !== "create-tab" && op !== "clone-tab") {
+		throw new Error("--cwd only applies to create-tab and clone-tab");
+	}
+	if (afterSessionId !== undefined && op !== "create-tab" && op !== "clone-tab") {
+		throw new Error("--after-session only applies to create-tab and clone-tab");
 	}
 	if (role !== undefined && op !== "last-message") {
 		throw new Error("--role only applies to last-message");
@@ -382,6 +454,15 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 		}
 		extensionPaths = rawPaths.map((raw) => normalizeLocalExtensionPath(raw, baseWorkdir));
 	}
+	if ((op === "create-tab" || op === "clone-tab") && rest.length > 1) {
+		const positionalTitle = rest.slice(1).join(" ").trim();
+		if (positionalTitle) {
+			if (newTitle !== undefined) {
+				throw new Error("Pass either --title or a positional title, not both");
+			}
+			newTitle = positionalTitle;
+		}
+	}
 	return {
 		pid,
 		workdir,
@@ -402,6 +483,9 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 		expectResponse: expectResponse || undefined,
 		extensionPaths,
 		continuePrompt,
+		newTitle,
+		newWorkdir,
+		afterSessionId,
 	};
 }
 
@@ -464,7 +548,7 @@ export function ctlClientTimeoutMs(request: Pick<CtlRequest, "op" | "timeout">):
 	if (request.op === "wait") {
 		return ((request.timeout ?? 60) + CTL_CLIENT_WAIT_SLACK_SEC) * 1000;
 	}
-	if (request.op === "load-extension") {
+	if (request.op === "load-extension" || request.op === "create-tab" || request.op === "clone-tab") {
 		return CTL_CLIENT_RELOAD_TIMEOUT_MS;
 	}
 	return CTL_CLIENT_IDLE_TIMEOUT_MS;
@@ -502,7 +586,15 @@ const CTL_STDOUT_LIMIT_BYTES = 8192;
 const CTL_STDOUT_PREVIEW_BYTES = 4096;
 
 export function shouldTruncateCtlOutput(op: CtlOp): boolean {
-	return op !== "send-keys" && op !== "send-prompt" && op !== "wait" && op !== "load-extension";
+	return (
+		op !== "send-keys" &&
+		op !== "send-prompt" &&
+		op !== "wait" &&
+		op !== "load-extension" &&
+		op !== "create-tab" &&
+		op !== "close-tab" &&
+		op !== "clone-tab"
+	);
 }
 
 export function normalizeCtlStdout(text: string, ansi = false): string {
@@ -621,6 +713,12 @@ export function formatCtlJsonResponse(
 				payload.paths = response.data.paths;
 				payload.queued = response.data.queued;
 				payload.continued = response.data.continued;
+				break;
+			case "tab":
+				payload.tab = response.data.tab;
+				payload.session = response.data.session;
+				payload.workdir = response.data.workdir;
+				if (response.data.closed !== undefined) payload.closed = response.data.closed;
 				break;
 			case "ack":
 				break;
@@ -767,6 +865,11 @@ export function formatCtlPrettyText(
 			const suffix = data.continued ? (c ? ` ${c.dim("· continue")}` : " · continue") : "";
 			return `${badge} load-extension (${detail}: ${names}) ${arrow} ${formatTargetHeader(response, { c })}${suffix}`;
 		}
+		case "tab": {
+			const badge = c ? c.green.bold("OK") : "OK";
+			const arrow = c ? c.dim("->") : "->";
+			return `${badge} ${context.op} ${arrow} ${formatTargetHeader(response, { detail: data.workdir, c })}`;
+		}
 		case "ack": {
 			const badge = c ? c.green.bold("OK") : "OK";
 			const arrow = c ? c.dim("->") : "->";
@@ -842,6 +945,9 @@ export async function runCtlCommand(rawArgs: string[], options: RunCtlCommandOpt
 			width: parsed.width,
 			extensionPaths: parsed.extensionPaths,
 			continuePrompt: parsed.continuePrompt,
+			newTitle: parsed.newTitle,
+			newWorkdir: parsed.newWorkdir,
+			afterSessionId: parsed.afterSessionId,
 		});
 		if (parsed.json) {
 			writeStdout(`${formatCtlJsonResponse(response, { op: parsed.op, pid: instance.pid, ansi: parsed.ansi })}\n`);

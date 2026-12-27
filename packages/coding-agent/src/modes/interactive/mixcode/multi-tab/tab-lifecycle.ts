@@ -80,14 +80,14 @@ export async function handleNewTab(
 		host.showWarning("Multi-tab is unavailable in this session.");
 		return undefined;
 	}
-	const previousId = tabManager.getActive().id;
-	host.saveComposerDraft();
+	if (focus) host.saveComposerDraft();
 
 	let createdTab: AgentTab | undefined;
 	const create = async () => {
-		const createOptions: { title?: string; afterTabId?: string } = {};
+		const createOptions: { title?: string; afterTabId?: string; focus?: boolean } = {};
 		if (title) createOptions.title = title;
 		if (options.afterTabId) createOptions.afterTabId = options.afterTabId;
+		if (!focus) createOptions.focus = false;
 		const tab = await tabManager.createTab(createOptions);
 		if (title && tab.runtime && tab.runtime.session.sessionManager.getSessionName() !== title) {
 			tab.runtime.session.setSessionName(title);
@@ -105,12 +105,7 @@ export async function handleNewTab(
 	const tab = createdTab;
 	if (!tab) return undefined;
 
-	if (!focus) {
-		// Keep the current tab rendered; the new tab only joins the bar. Focus comes
-		// back the way it was, so the tab that never left the screen keeps its badge.
-		tabManager.restoreFocus(previousId);
-		return tab;
-	}
+	if (!focus) return tab;
 	await host.enqueueTabSwitch(() => host.switchActiveTab(tab));
 	return tab;
 }

@@ -243,6 +243,7 @@ export {
 } from "./console/console-notice-controller.ts";
 export { dumpTspLiveSurface, renderOffscreenTabWidgets } from "./ctl/ctl-dump.ts";
 export { TabExtensionLoader } from "./ctl/ctl-load-extension.ts";
+export { type CtlTabActionsHost, cloneCtlTab, closeCtlTab, createCtlTab } from "./ctl/ctl-tabs.ts";
 export { InteractiveCtlHost } from "./ctl/interactive-ctl-host.ts";
 export {
 	type ExtensionTerminalInputSubscription,
