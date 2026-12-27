@@ -3824,6 +3824,7 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 			true,
 		);
 		expect(initialDoc.focusId).toBe(TSP_EDITOR_NODE_ID);
+		expect(findById(initialDoc.dock, TSP_EDITOR_NODE_ID)?.p?.disabled).toBeUndefined();
 
 		// Click expand button -> fullscreen Draft Sheet opens and claims focus.
 		bridge.handleTspEvent({
@@ -3835,6 +3836,7 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 		const openDoc = renderDoc();
 		expect(bridge.hasActiveNativeOverlay).toBe(true);
 		expect(openDoc.focusId).toBe(TSP_DRAFT_EDITOR_ID);
+		expect(findById(openDoc.dock, TSP_EDITOR_NODE_ID)?.p?.disabled).toBe(true);
 		const sheet = findById(openDoc.layer, TSP_DRAFT_SHEET_ID);
 		expect(sheet?.k).toBe("overlay");
 		expect(sheet?.p?.size).toBe("full");
@@ -3872,7 +3874,9 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 		await new Promise((resolve) => setTimeout(resolve, 25));
 		expect(bridge.hasActiveNativeOverlay).toBe(false);
 		expect(editor.getText()).toBe("First line\nSecond line");
-		expect(renderDoc().focusId).toBe(TSP_EDITOR_NODE_ID);
+		const closedDoc = renderDoc();
+		expect(closedDoc.focusId).toBe(TSP_EDITOR_NODE_ID);
+		expect(findById(closedDoc.dock, TSP_EDITOR_NODE_ID)?.p?.disabled).toBeUndefined();
 
 		// Re-open and click Send -> closes sheet and submits the full multi-line prompt.
 		bridge.handleTspEvent({
@@ -3906,6 +3910,27 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 		expect(bridge.hasActiveNativeOverlay).toBe(true);
 		bridge.onTabSwitched("t1", "t2");
 		expect(bridge.hasActiveNativeOverlay).toBe(false);
+
+		// Any capturing tracked overlay (e.g. extension `/prompt-history`) also disables the dock editor
+		// so Tern passes Ctrl+G through instead of hijacking it for `edit_draft`; non-capturing overlays do not.
+		const dummyOverlay: Component = { render: () => ["overlay"], invalidate: () => {} };
+		const overlayCtx = {
+			cols: 120,
+			rows: 30,
+			dark: true,
+			reduceMotion: false,
+			hour12: false,
+			capabilities: adapter.capabilities,
+			registerBlob: () => "b0",
+		};
+		const capturingDoc = bridge.buildInlineDocument(overlayCtx, [
+			{ component: dummyOverlay, hidden: false, options: {} },
+		]);
+		expect(findById(capturingDoc.dock, TSP_EDITOR_NODE_ID)?.p?.disabled).toBe(true);
+		const nonCapturingDoc = bridge.buildInlineDocument(overlayCtx, [
+			{ component: dummyOverlay, hidden: false, options: { nonCapturing: true } },
+		]);
+		expect(findById(nonCapturingDoc.dock, TSP_EDITOR_NODE_ID)?.p?.disabled).toBeUndefined();
 
 		renderer.renderNow();
 		expect(peer.violations).toEqual([]);

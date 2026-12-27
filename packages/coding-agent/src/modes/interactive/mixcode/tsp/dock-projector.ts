@@ -1237,6 +1237,9 @@ export function buildComposerSection(input: ComposerSectionInput): ComposerSecti
 			sendable,
 			markdown: !snap.shellMode,
 			maxLines: 8,
+			// Tern intercepts Ctrl+G (`edit_draft`) whenever an enabled `omp.editor` exists, even under a modal overlay.
+			// Disabling the unfocused editor lets overlays such as `/prompt-history` and Draft Sheet receive Ctrl+G.
+			...(!composerFocused ? { disabled: true } : {}),
 			...(snap.shellMode ? { lang: "bash" } : {}),
 		},
 	});
