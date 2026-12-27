@@ -13,6 +13,8 @@ point `## [Unreleased]` at the new tag.
 
 ### Changed
 
+- Upstream sync previews use Git’s native merge check or a disposable clone on older Git. The preview now lists the MixCode behaviors to verify on the merged candidate, even for files Git merged cleanly.
+
 ### Fixed
 
 ### Removed

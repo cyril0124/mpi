@@ -12,16 +12,29 @@ Preview every sync. The report determines when to merge. With confirmation, merg
 
 Read [MIXCODE.md](../../../MIXCODE.md#upstream-sync) for the rules on which changes the fork keeps.
 
-1. Read `UPSTREAM.json` for the current base tag and SHA. Take the target tag from the invocation; when omitted, fetch upstream tags (`git fetch upstream --tags`) and target the latest release tag newer than `UPSTREAM.json`.
-2. Run `git fetch upstream <tag>` (or use the tag fetched in step 1). If the remote is missing, check `git remote -v` and add it with `git remote add upstream https://github.com/earendil-works/pi.git`.
-3. Read upstream `CHANGELOG.md` and compare the incoming diff with the entire fork diff from `<base-commit>` (the `commit` SHA in `UPSTREAM.json`) to the current `master`. Start with overlapping files and core package changes (`packages/{ai,agent,coding-agent,tui}`), then inspect each overlapping file's diff. Check whether incoming hunks in shared files touch logic MixCode extracted into `mixcode/` (for example, helpers moved out of `interactive-mode.ts` into `mixcode/command-list.ts`), and plan matching adaptations there. Review older non-MixCode changes even when the incoming diff leaves their files untouched.
+1. Read `git show master:UPSTREAM.json`. Record the base tag and commit, and the current `master` SHA. If `upstream` is missing, check `git remote -v` and add it with `git remote add upstream https://github.com/earendil-works/pi.git`.
+2. Fetch the requested release (`git fetch upstream tag <tag>`). When no tag was given, run `git fetch upstream --tags` and choose the latest newer stable release. Stop if already current. Resolve the target with `git rev-parse --verify refs/tags/<tag>^{commit}`. Verify the recorded base matches its tag and is the sole result of `git merge-base --all <fork-sha> <target-sha>`. Stop on a mismatch or fetch failure. Use these exact commits throughout the preview.
+3. Check mergeability without changing the original branch, index or working tree:
 
-   ```sh
-   git rev-list --count <base-commit>..<tag>
-   comm -12 <(git diff --name-only <base-commit>..<tag> | sort) <(git diff --name-only <base-commit>..master | sort)
-   git diff --name-only <base-commit>..<tag> -- packages/ai packages/agent packages/coding-agent packages/tui scripts nix
-   git diff --name-only <base-commit>..master
-   git diff <base-commit>..<tag> -- <file>
+   - If `git merge-tree -h` lists `--write-tree` (Git 2.38+), run `git merge-tree --write-tree --name-only <fork-sha> <target-sha>`. Exit 0 means clean, 1 means conflicts. Read the messages as well as the paths: some conflicts have no unmerged file. The first output line is a tree ID, not a path. Stop on other errors.
+   - On older Git, use a new temporary clone outside the repo, not the legacy three-tree comparison. From the repo root run `git clone --shared --no-checkout . <probe>`, then in that clone only:
+
+     ```sh
+     git checkout --detach <fork-sha>
+     git -c rerere.enabled=false merge --no-ff --no-commit <target-sha>
+     ```
+
+     Capture the merge status and output. On exit 1, verify `MERGE_HEAD` matches the target and list unresolved paths with `git diff --name-only --diff-filter=U`. Treat a failed probe without a confirmed conflict as an error. Discard only this probe, even on failure. Never resolve, build or commit during preview.
+
+4. Read upstream package changelogs. Compare both diffs for each shared path, even when Git reports a clean merge. Check renamed and removed APIs against their fork callers. Follow the [high-risk relationships](../../../docs/upstream-drift.md#upstream-sync-checks) into extracted code and include the affected scenarios in the regression plan. Review the entire fork diff for unrelated older edits.
+
+   ```bash
+   git rev-list --count <base-commit>..<target-sha>
+   comm -12 <(git diff --no-renames --name-only <base-commit>..<target-sha> | sort) <(git diff --no-renames --name-only <base-commit>..<fork-sha> | sort)
+   git diff --name-status -M <base-commit>..<target-sha> -- packages/ai packages/agent packages/coding-agent packages/tui scripts nix
+   git diff --name-status -M <base-commit>..<fork-sha>
+   git diff <base-commit>..<target-sha> -- <file>
+   git diff <base-commit>..<fork-sha> -- <file>
    ```
 
 | Area | Paths | Review and conflict handling |
@@ -35,12 +48,12 @@ Read [MIXCODE.md](../../../MIXCODE.md#upstream-sync) for the rules on which chan
 
 Print a full Markdown report in this order. Use tables where useful.
 
-1. **Versions** — base tag and SHA, target tag, commit count.
+1. **Versions** — base and target tags and SHAs, fork SHA, commit count.
 2. **Changelog** — table of summarized feat, fix, and other entries.
 3. **Fork Impact** — changes to fork-owned code or wiring and the adaptations they may need. Mark informational changes `FYI only` and say explicitly if there is no overlap.
-4. **Break Risks** — cover every fork touch point. **Hard** means checks or tests fail until adapted. **Soft** means it compiles but behavior or wiring needs verification. **Free** means untouched upstream.
+4. **Break Risks** — distinguish Git conflicts from compatibility risks. **Hard** means a concrete check or test would fail until adapted. **Soft** means behavior or wiring needs verification. **Free** means untouched upstream. Label predictions separately from observed failures.
 5. **Optimization Opportunities** (optional) — pair fork files with upstream replacements, such as workarounds superseded by upstream work, newly exported APIs, or new hooks. Advisory until approved after the merge.
-6. **Merge Work Preview** — hard break count, files needing manual review, rough effort.
+6. **Merge Work Preview** — native preview method and conflicts, hard break count, files needing manual review, regression scenarios and rough effort.
 
 End with `Confirm: proceed? (revise / run / run-verify)` and stop.
 
@@ -60,7 +73,7 @@ A request for release news alone authorizes only the preview.
 
 ## 2. Merge
 
-1. Record the current `master` as `<pre-merge-head>`. Check `git status` and flag overlap with local edits. Prepare the merge in a disposable checkout outside the repository. Verify its `HEAD` is `<pre-merge-head>` and its `<tag>` resolves to the fetched target SHA.
+1. Record the current `master` as `<pre-merge-head>`. If it or the target SHA differs from the approved preview, repeat the preview and confirmation. Check `git status` and flag overlap with local edits. Prepare the merge in a disposable checkout outside the repository. Verify its `HEAD` is `<pre-merge-head>` and its `<tag>` resolves to the fetched target SHA.
 2. In the candidate checkout, run `git merge <tag> --no-ff --no-commit`. Resolve conflicts by the table above. After each resolved TS or JS file that Node can parse directly, run `node --check <file>` before resolving the next one.
 3. In `UPSTREAM.json`, update `tag`, `commit` (full target SHA), and `syncedAt` (today in ISO format). Keep `url` and the existing schema. In `MIXCODE_CHANGELOG.md`, rename the current `## Unreleased — base pi <old tag>` heading to `## base pi <old tag> — <date>`, then prepend this stub above it:
 
@@ -77,7 +90,7 @@ A request for release news alone authorizes only the preview.
    ```
 
 4. In the candidate checkout, refresh lockfiles when dependencies changed (`npm install --package-lock-only --ignore-scripts` and `npm run install-lock:coding-agent`), then run `npm install --ignore-scripts`. Hydrate model data with the target tag's `nix/model-catalog.json` revision. Use the typed catalog URL from `nix/package.nix`, verify its SHA-256, and pass the JSON to `node packages/ai/scripts/hydrate-model-catalog.ts <catalog.json>`. Run `npm run build:offline`, then `npm run check` and `./test-all.sh`. Use the tag's generated TypeScript wrappers. If the pin is unavailable or fails verification, report the failure before choosing another input.
-5. Run the regression scenarios identified during preview. Run targeted upstream Vitest files with an isolated temporary `HOME` and clean env (matching `test.sh`, e.g. `env -i PATH="$PATH" HOME="$iso_home" TMPDIR=/tmp TERM=xterm-256color COLORTERM=truecolor`) so host credentials do not leak into provider or model-selector tests. For session lifecycle changes, cover a run that finishes behind another tab and verify its recorded output on return. Fix failures caused by the merge. If a failure also reproduces on the target tag, report it before changing upstream code. Save the check and test logs and record the candidate commit and catalog revision.
+5. Verify the scenarios identified during preview on the merged candidate, including those with clean Git merges. Add a regression for a newly exposed fork-specific failure before fixing it. Run targeted upstream Vitest files with an isolated temporary `HOME` and clean env (matching `test.sh`, e.g. `env -i PATH="$PATH" HOME="$iso_home" TMPDIR=/tmp TERM=xterm-256color COLORTERM=truecolor`) so host credentials do not leak into provider or model-selector tests. For session lifecycle changes, cover a run that finishes behind another tab and verify its recorded output on return. Fix failures caused by the merge. If a failure also reproduces on the target tag, report it before changing upstream code. Save the check and test logs and record the candidate commit and catalog revision.
 6. Stage only sync changes and commit with `git commit -m "feat: merge upstream pi <tag>"`. Set `PI_ALLOW_LOCKFILE_CHANGE=1` when lockfiles changed so the pre-commit hook accepts them. Review `git diff <tag> HEAD` against `MIXCODE.md`, including changes outside the incoming range. Verify both parents and exactly one line from `git log --first-parent --oneline <pre-merge-head>..HEAD`.
 7. For `run-verify`, complete **Independent verification** first. In the original checkout, fetch the candidate SHA locally if it is in a separate clone. Confirm `master` still points to `<pre-merge-head>` and fast-forward it with `git merge --ff-only --no-overwrite-ignore <candidate>`. Stop and report if Git refuses. If `package-lock.json` changed in `<pre-merge-head>..HEAD`, smoke-test `env -u PI_PACKAGE_DIR bash run.sh --version` in the original checkout so local `node_modules` syncs and the launcher reports `<tag>`. Report the merge and verification results, then continue to **Optimizations**.
 

@@ -122,6 +122,18 @@ Those pages also never list the tab keybindings and tab slash commands — `/jum
 chord included; [Agent Tabs](tabs.md) is the source of truth for those. Every binding the fork rebinds
 or adds, on every surface, is collected in [Keybindings](keybindings.md).
 
+## Upstream sync checks
+
+Use these checks when the corresponding upstream code changes, even if Git merges it cleanly. Check the behavior in the candidate, not just the file that changed.
+
+| Upstream change | MixCode behavior to verify |
+| --- | --- |
+| Session replacement or model disposal | In `shared-model-runtime.ts`, two tabs can share one runtime. Switch one from directory A to B and back. The other must still answer. Retire the runtime only after the last user leaves, and finish pending credential writes on exit. |
+| Turn events, shell commands or compaction | Check `tab-ui-handover.ts` and `tsp/chat-projector.ts`. Finish a turn behind another tab. On return, the recorded answer and shell output appear once, with any summary after the retained messages. |
+| Extension loading, dialogs or external editing | Check the Bun loader with Unicode spaces in a path. Reopen a covered dialog after a theme change in `extension-ui-controller.ts`. Verify that both classic TUI and TSP restore focus and the edited draft. |
+| Commands, completion or settings | Check `command-list.ts`, the Home launcher and native TSP pickers. Continue an `@` search inside a selected directory. Change a setting and check a previously hidden tab. |
+| Layout, scrolling or frame scheduling | Check `child-at-row.ts` and `windowed-transcript.ts`. Resize during streaming and drag selection, then click a nested row. Check that TSP keeps accepting input and sending updates. |
+
 ## Upstream files modified by this fork
 
 Each one is a potential conflict point, so edits are kept down to the wiring that calls into `mixcode/` code:
@@ -276,7 +288,7 @@ picker answers, the `app.queueEdit.*` ones the queued-message editor answers, an
 
 ## Paths that exist only in this fork
 
-Nothing upstream references them, so they can never conflict:
+These paths belong to MixCode. An upstream addition at the same path still needs review.
 
 - `MIXCODE.md` — fork rules
 - `MIXCODE_CHANGELOG.md` — fork change log
