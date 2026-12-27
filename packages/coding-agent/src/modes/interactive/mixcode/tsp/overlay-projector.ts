@@ -4,10 +4,7 @@
  * - WidgetPanel right-side non-modal drawer (`side: "right"`, `modal: false`)
  * - Native `toast` notifications
  * - Active native `picker` / `prefs` overlay
- * - Active `editorContainer` selector/dialog components (e.g. `/login`, `/logout`,
- *   `/scoped-models`, `/fork`, `ctx.ui.select/confirm/input/editor`) rendered in
- *   Tern's exact-column `rows` cell grid so borders, selection highlights, and
- *   double-width CJK glyphs align identically to TUI mode
+ * - Active selectors and custom overlays, with exact-column `rows` for unsupported components
  * - Caret-anchored autocomplete overlay
  * - Universal fallback for any `ui.showOverlay()` / `ctx.ui.custom()` extension component
  */
@@ -21,9 +18,17 @@ import type {
 	TspRenderable,
 	TspRenderContext,
 } from "@earendil-works/pi-tui";
-import { isTspRenderable } from "@earendil-works/pi-tui";
+import {
+	Container,
+	dispatchScopedTspEvent,
+	isKeyRelease,
+	isTspRenderable,
+	projectTspComponent,
+	sanitizeTuiRows,
+} from "@earendil-works/pi-tui";
 import { stripAnsi } from "../../../../utils/ansi.ts";
 import { ToastCardComponent } from "../../components/mixcode/toast/toast-card.ts";
+import { namespaceTspNode } from "./chat-projector.ts";
 import {
 	type ProjectedNativeDialog,
 	projectNativeSelectorDialog,
@@ -38,6 +43,8 @@ import {
 	TSP_WIDGET_ROW_CLICK_ACTION,
 	type TspWidgetRowHit,
 } from "./widget-projector.ts";
+
+export { sanitizeTuiRows };
 
 export const TSP_WIDGET_DRAWER_ID = "mpi.widget.drawer";
 export const TSP_WIDGET_DRAWER_SPLIT_ID = "mpi.widget.drawer.split";
@@ -172,15 +179,6 @@ function resolveTuiOverlayGeometry(
 	return { cols, size, fullSheet };
 }
 
-/**
- * Strip APC sequences (`\x1b_...\x07`, `\x1b_...\x1b\\`, `\x1b_...\x9c`) such as Pi cursor
- * markers before handing rendered TUI lines to Tern's `rows` cell grid so unknown APCs
- * never disturb cell rendering.
- */
-export function sanitizeTuiRows(lines: readonly string[]): string[] {
-	return lines.map((line) => line.replace(/\x1b_[\s\S]*?(?:\x07|\x1b\\|\x9c)/g, ""));
-}
-
 type ToastToneInput = "info" | "success" | "warning" | "error";
 
 function isToastType(value: unknown): value is ToastToneInput {
@@ -220,18 +218,6 @@ function extractFallbackToast(
 	if (stripped.startsWith("✓")) return { type: "success", text: stripped.slice(1).trim() };
 	if (stripped.startsWith("•")) return { type: "info", text: stripped.slice(1).trim() };
 	return { type: "info", text: stripped };
-}
-
-function namespaceTspNode(node: TspNode, prefix: string): TspNode {
-	const id = node.id.startsWith(`${prefix}.`) ? node.id : `${prefix}.${node.id}`;
-	if (!node.c || node.c.length === 0) {
-		return id === node.id ? node : { ...node, id };
-	}
-	return {
-		...node,
-		id,
-		c: node.c.map((child) => namespaceTspNode(child, prefix)),
-	};
 }
 
 /**
@@ -376,32 +362,69 @@ function handleMobileRowsTouchAction(
 	}
 }
 
-function stripNodeIdPrefix(event: TspEvent, prefix: string): TspEvent {
-	const dotted = `${prefix}.`;
-	if (typeof event.id === "string" && event.id.startsWith(dotted)) {
-		return { ...event, id: event.id.slice(dotted.length) };
-	}
-	return event;
+function projectLayerRoot(component: TspRenderable, rendered: TspNode | readonly TspNode[], prefix: string) {
+	if (Array.isArray(rendered)) return undefined;
+	const root = rendered as TspNode;
+	if (root.k === "overlay") return { node: root, adapter: createRenderableDialogAdapter(component, root) };
+	if (root.k !== "prefs") return undefined;
+	const node = namespaceTspNode(root, prefix);
+	return { node, adapter: createRenderableDialogAdapter(component, node, prefix) };
 }
 
 function createRenderableDialogAdapter(
-	comp: Component & {
-		handleTspEvent?(event: TspEvent): boolean;
-		getTspFocusId?(): string | null;
-	},
+	component: TspRenderable,
 	node: TspNode,
-	idPrefix?: string,
+	prefix?: string,
 ): ProjectedNativeDialog {
-	const rawFocus = comp.getTspFocusId?.() ?? undefined;
-	const focusId = rawFocus ? (idPrefix ? `${idPrefix}.${rawFocus}` : rawFocus) : undefined;
+	const focus = component.getTspFocusId?.() ?? undefined;
 	return {
 		node,
-		...(focusId ? { focusId } : {}),
+		focusId: focus && prefix && !focus.startsWith(prefix) ? `${prefix}${focus}` : focus,
 		handleEvent(event) {
-			if (!comp.handleTspEvent) return false;
-			return comp.handleTspEvent(idPrefix ? stripNodeIdPrefix(event, idPrefix) : event);
+			return prefix
+				? dispatchScopedTspEvent(component, event, prefix)
+				: (component.handleTspEvent?.(event) ?? false);
 		},
 	};
+}
+
+interface FieldRequest {
+	readonly scope: Component | "selector";
+	readonly owner: Component;
+	readonly field: Component;
+}
+
+interface FieldRoute {
+	readonly receiver: Component;
+	readonly mounted: () => boolean;
+}
+
+interface FieldFocus extends FieldRoute {
+	readonly owner: Component;
+	readonly id: string;
+}
+
+// Child ids are positional. A replacement can reuse the id before the next frame.
+function findFieldRoute(owner: Component, field: Component): FieldRoute | undefined {
+	if (owner === field) return { receiver: field, mounted: () => true };
+	const receiver = owner.handleInput ? owner : undefined;
+	if (!(owner instanceof Container)) return undefined;
+	for (const [index, child] of owner.children.entries()) {
+		const route = findFieldRoute(child, field);
+		if (route) {
+			return {
+				receiver: receiver ?? route.receiver,
+				mounted: () => owner.children[index] === child && route.mounted(),
+			};
+		}
+	}
+	return undefined;
+}
+
+function hasFieldNode(nodes: readonly TspNode[], id: string): boolean {
+	return nodes.some((node) =>
+		node.id === id ? node.k === "input" || node.k === "editor" : node.c && hasFieldNode(node.c, id),
+	);
 }
 
 interface ProjectedOverlayLayerEntry {
@@ -415,6 +438,8 @@ export class TspOverlayProjector {
 	private nextOverlayId = 1;
 	private readonly overlayStack: ProjectedOverlayLayerEntry[] = [];
 	private activeFocusId: string | null = null;
+	private readonly fieldFocus = new Map<Component | "selector", FieldFocus>();
+	private fieldRequest?: FieldRequest;
 	private readonly drawerCollapsedKeys = new Set<string>();
 	private readonly drawerCardKeyByNodeId = new Map<string, string>();
 	private readonly drawerRowHitByNodeId = new Map<string, TspWidgetRowHit>();
@@ -427,6 +452,19 @@ export class TspOverlayProjector {
 	/** Focus target requested by the topmost projected native input/editor dialog, if any. */
 	getActiveFocusId(): string | null {
 		return this.activeFocusId;
+	}
+
+	/** Forward keys without moving TUI focus off the overlay that owns dismissal and focus restoration. */
+	handleFieldInput(owner: Component | null, data: string): boolean {
+		if (!owner || owner.handleInput || !this.activeFocusId) return false;
+		const focus = this.fieldFocus.get(owner) ?? this.fieldFocus.get("selector");
+		if (!focus || focus.owner !== owner || focus.id !== this.activeFocusId) return false;
+		const { receiver } = focus;
+		if (!receiver.handleInput || !focus.mounted() || (isKeyRelease(data) && !receiver.wantsKeyRelease)) {
+			return false;
+		}
+		receiver.handleInput(data);
+		return true;
 	}
 
 	/** Whether the currently projected layer contains any modal overlay blocking background interaction. */
@@ -463,11 +501,20 @@ export class TspOverlayProjector {
 		this.overlayStack.length = 0;
 		this.activeFocusId = null;
 		const layer: TspNode[] = [];
+		const previousFocus = this.fieldFocus.size ? new Map(this.fieldFocus) : undefined;
+		this.fieldFocus.clear();
+		const retainFocus = (scope: Component | "selector", owner: Component, nodes: readonly TspNode[]) => {
+			const focus = previousFocus?.get(scope);
+			if (focus?.owner === owner && focus.mounted() && hasFieldNode(nodes, focus.id)) {
+				this.fieldFocus.set(scope, focus);
+			}
+		};
 
 		// Build active selector children early so we know whether a modal selector is actually rendered.
 		const nativeSelectorOverlays: TspNode[] = [];
 		const selectorStackEntries: ProjectedOverlayLayerEntry[] = [];
 		const selectorChildren: TspNode[] = [];
+		let usesStandardSelector = false;
 		const selectorChildDialogs: ProjectedNativeDialog[] = [];
 		if (activeSelectors && activeSelectors.length > 0) {
 			const selectorWidth = Math.max(20, Math.min(context.cols - 6, 92));
@@ -483,12 +530,21 @@ export class TspOverlayProjector {
 					});
 					continue;
 				}
-				if (isTspRenderable(comp)) {
-					const rendered = comp.renderTsp(context);
+				const renderable = projectTspComponent(
+					comp,
+					context,
+					selectorWidth,
+					activeSelectors.length === 1 ? "layer" : "interactive",
+					(field) => {
+						this.fieldRequest = { scope: "selector", owner: comp, field };
+					},
+				);
+				if (renderable) {
+					const rendered = renderable.renderTsp(context);
 					if (rendered) {
-						if (!Array.isArray(rendered) && (rendered as TspNode).k === "overlay") {
-							const rootOverlay = rendered as TspNode;
-							const adapter = createRenderableDialogAdapter(comp, rootOverlay);
+						const sheet = projectLayerRoot(renderable, rendered, `${TSP_SELECTOR_OVERLAY_ID}.s.${i}.`);
+						if (sheet) {
+							const { node: rootOverlay, adapter } = sheet;
 							nativeSelectorOverlays.push(rootOverlay);
 							selectorStackEntries.push({
 								modal: rootOverlay.p?.modal !== false,
@@ -497,14 +553,16 @@ export class TspOverlayProjector {
 							});
 							continue;
 						}
-						const prefix = `${TSP_SELECTOR_OVERLAY_ID}.s.${i}`;
+						const prefix = `${TSP_SELECTOR_OVERLAY_ID}.s.${i}.`;
 						const nodes = Array.isArray(rendered)
 							? (rendered as readonly TspNode[]).map((n) => namespaceTspNode(n, prefix))
 							: [namespaceTspNode(rendered as TspNode, prefix)];
 						if (nodes.length === 0) continue;
 						selectorChildren.push(...nodes);
-						if (comp.handleTspEvent || comp.getTspFocusId) {
-							selectorChildDialogs.push(createRenderableDialogAdapter(comp, nodes[0]!, prefix));
+						retainFocus("selector", comp, nodes);
+						if (!isTspRenderable(comp)) usesStandardSelector = true;
+						if (renderable.handleTspEvent || renderable.getTspFocusId) {
+							selectorChildDialogs.push(createRenderableDialogAdapter(renderable, nodes[0]!, prefix));
 						}
 						continue;
 					}
@@ -802,7 +860,8 @@ export class TspOverlayProjector {
 		}
 		if (selectorChildren.length > 0) {
 			const hasRawRowsFallback = selectorChildren.some((node) => node.k === "rows");
-			const mobileFallback = hasRawRowsFallback && estimateTspViewportPx(context) <= TSP_MOBILE_MAX_PX;
+			const mobileFallback =
+				(usesStandardSelector || hasRawRowsFallback) && estimateTspViewportPx(context) <= TSP_MOBILE_MAX_PX;
 			const touchChrome = mobileFallback ? buildMobileRowsTouchBar(TSP_SELECTOR_OVERLAY_ID) : undefined;
 			layer.push({
 				id: TSP_SELECTOR_OVERLAY_ID,
@@ -826,7 +885,7 @@ export class TspOverlayProjector {
 			}
 			this.overlayStack.push({
 				modal: true,
-				focusId: selectorFocusId,
+				focusId: this.fieldFocus.get("selector")?.id ?? selectorFocusId,
 				handleEvent: (event, handlers) => {
 					for (let i = selectorChildDialogs.length - 1; i >= 0; i--) {
 						if (selectorChildDialogs[i]!.handleEvent(event)) return true;
@@ -886,53 +945,40 @@ export class TspOverlayProjector {
 				continue;
 			}
 			const isModal = !entry.options?.nonCapturing;
-			if (isTspRenderable(entry.component)) {
-				const rendered = entry.component.renderTsp(context);
-				if (rendered) {
-					if (!Array.isArray(rendered) && (rendered as TspNode).k === "overlay") {
-						const rootOverlay = rendered as TspNode;
-						const adapter = createRenderableDialogAdapter(entry.component, rootOverlay);
-						layer.push(rootOverlay);
-						this.overlayStack.push({
-							modal: rootOverlay.p?.modal !== false,
-							focusId: adapter.focusId,
-							handleEvent: (event, handlers) => {
-								if (adapter.handleEvent(event)) return true;
-								if (event.ev === "action" && event.act === "close" && event.id === rootOverlay.id) {
-									handlers.onDismissOverlay?.(entry.component);
-									return true;
-								}
-								return false;
-							},
-						});
-						continue;
-					}
-					const rawChildren = Array.isArray(rendered) ? (rendered as readonly TspNode[]) : [rendered as TspNode];
-					if (rawChildren.length === 0) continue;
-					const children = rawChildren.map((child) => namespaceTspNode(child, ovId));
-					const overlayNode: TspNode = {
-						id: ovId,
-						k: "overlay",
-						p: {
-							anchor: "center",
-							size: "lg",
-							modal: isModal,
-							role: "mpi.tui.overlay",
-							...(isModal ? { actions: { outside: "close" } } : {}),
-						},
-						c: children,
-					};
-					const adapter =
-						entry.component.handleTspEvent || entry.component.getTspFocusId
-							? createRenderableDialogAdapter(entry.component, overlayNode, ovId)
-							: undefined;
-					layer.push(overlayNode);
+			const {
+				cols: overlayWidth,
+				size: overlaySize,
+				fullSheet,
+			} = resolveTuiOverlayGeometry(entry.options, context.cols);
+			const renderable = projectTspComponent(
+				entry.component,
+				context,
+				overlayWidth,
+				isModal ? "layer" : "interactive",
+				isModal
+					? (field) => {
+							this.fieldRequest = { scope: entry.component, owner: entry.component, field };
+						}
+					: undefined,
+			);
+			const insetRows = fullSheet ? 2 : 3;
+			const rendered =
+				renderable && withOverlayRowInset
+					? withOverlayRowInset(insetRows, () => renderable.renderTsp(context))
+					: renderable?.renderTsp(context);
+			const prefix = `${ovId}.`;
+			let children: TspNode[];
+			if (renderable && rendered) {
+				const sheet = projectLayerRoot(renderable, rendered, prefix);
+				if (sheet) {
+					const { node: rootOverlay, adapter } = sheet;
+					layer.push(rootOverlay);
 					this.overlayStack.push({
-						modal: isModal,
-						focusId: adapter?.focusId,
+						modal: rootOverlay.p?.modal !== false,
+						focusId: adapter.focusId,
 						handleEvent: (event, handlers) => {
-							if (adapter?.handleEvent(event)) return true;
-							if (event.ev === "action" && event.act === "close" && event.id === ovId) {
+							if (adapter.handleEvent(event)) return true;
+							if (event.ev === "action" && event.act === "close" && event.id === rootOverlay.id) {
 								handlers.onDismissOverlay?.(entry.component);
 								return true;
 							}
@@ -941,62 +987,66 @@ export class TspOverlayProjector {
 					});
 					continue;
 				}
-			}
+				const rawChildren = Array.isArray(rendered) ? (rendered as readonly TspNode[]) : [rendered as TspNode];
+				if (rawChildren.length === 0) continue;
 
-			const {
-				cols: overlayWidth,
-				size: overlaySize,
-				fullSheet,
-			} = resolveTuiOverlayGeometry(entry.options, context.cols);
-			const insetRows = fullSheet ? 2 : 3;
-			const maxHeight = resolveOverlaySizeValue(entry.options?.maxHeight, context.rows);
-			const rawLines = withOverlayRowInset
-				? withOverlayRowInset(insetRows, () => entry.component.render(overlayWidth))
-				: entry.component.render(overlayWidth);
-			const lines = maxHeight !== undefined && maxHeight > 0 ? rawLines.slice(0, maxHeight) : rawLines;
-			const rowsBlock = buildTuiRowsNode(`${ovId}.rows`, lines, overlayWidth, !fullSheet);
-			if (rowsBlock) {
-				const anchorOpt = entry.options?.anchor;
-				const tspAnchor: "center" | "top" | "bottom" =
-					anchorOpt === "top-left" || anchorOpt === "top-center" || anchorOpt === "top-right"
-						? "top"
-						: anchorOpt === "bottom-left" || anchorOpt === "bottom-center" || anchorOpt === "bottom-right"
-							? "bottom"
-							: "center";
-				const role = fullSheet ? "mpi.tui.overlay.full" : "mpi.tui.overlay";
-				const mobileFallback = isModal && estimateTspViewportPx(context) <= TSP_MOBILE_MAX_PX;
-				const touchChrome = mobileFallback ? buildMobileRowsTouchBar(ovId) : undefined;
-				layer.push({
-					id: ovId,
-					k: "overlay",
-					p: {
-						anchor: tspAnchor,
-						size: overlaySize,
-						modal: isModal,
-						...(touchChrome ? { head: "Panel", end: touchChrome.closeId, foot: touchChrome.footId } : {}),
-						role,
-						...(isModal ? { actions: { outside: "close" } } : {}),
-					},
-					c: touchChrome ? [touchChrome.closeBtn, rowsBlock, touchChrome.footNode] : [rowsBlock],
-				});
-				this.overlayStack.push({
-					modal: isModal,
-					handleEvent: (event, handlers) => {
-						if (
-							handleMobileRowsTouchAction(event, ovId, handlers, () =>
-								handlers.onDismissOverlay?.(entry.component),
-							)
-						) {
-							return true;
-						}
-						if (event.ev === "action" && event.act === "close" && event.id === ovId) {
-							handlers.onDismissOverlay?.(entry.component);
-							return true;
-						}
-						return false;
-					},
-				});
+				children = rawChildren.map((child) => namespaceTspNode(child, prefix));
+				if (isModal) retainFocus(entry.component, entry.component, children);
+			} else {
+				const maxHeight = resolveOverlaySizeValue(entry.options?.maxHeight, context.rows);
+				const rawLines = withOverlayRowInset
+					? withOverlayRowInset(insetRows, () => entry.component.render(overlayWidth))
+					: entry.component.render(overlayWidth);
+				const lines = maxHeight !== undefined && maxHeight > 0 ? rawLines.slice(0, maxHeight) : rawLines;
+				const rowsBlock = buildTuiRowsNode(`${ovId}.rows`, lines, overlayWidth, !fullSheet);
+				if (!rowsBlock) continue;
+				children = [rowsBlock];
 			}
+			const anchorOpt = entry.options?.anchor;
+			const tspAnchor: "center" | "top" | "bottom" =
+				anchorOpt === "top-left" || anchorOpt === "top-center" || anchorOpt === "top-right"
+					? "top"
+					: anchorOpt === "bottom-left" || anchorOpt === "bottom-center" || anchorOpt === "bottom-right"
+						? "bottom"
+						: "center";
+			const role = fullSheet ? "mpi.tui.overlay.full" : "mpi.tui.overlay";
+			const mobileFallback =
+				(!rendered || !isTspRenderable(entry.component)) &&
+				isModal &&
+				estimateTspViewportPx(context) <= TSP_MOBILE_MAX_PX;
+			const touchChrome = mobileFallback ? buildMobileRowsTouchBar(ovId) : undefined;
+			const panel: TspNode = {
+				id: ovId,
+				k: "overlay",
+				p: {
+					anchor: tspAnchor,
+					size: overlaySize,
+					modal: isModal,
+					...(touchChrome ? { head: "Panel", end: touchChrome.closeId, foot: touchChrome.footId } : {}),
+					role,
+					...(isModal ? { actions: { outside: "close" } } : {}),
+				},
+				c: touchChrome ? [touchChrome.closeBtn, ...children, touchChrome.footNode] : children,
+			};
+			const adapter = rendered && renderable ? createRenderableDialogAdapter(renderable, panel, prefix) : undefined;
+			layer.push(panel);
+			this.overlayStack.push({
+				modal: isModal,
+				focusId: isModal ? (this.fieldFocus.get(entry.component)?.id ?? adapter?.focusId) : undefined,
+				handleEvent: (event, handlers) => {
+					if (adapter?.handleEvent(event)) return true;
+					if (
+						handleMobileRowsTouchAction(event, ovId, handlers, () => handlers.onDismissOverlay?.(entry.component))
+					) {
+						return true;
+					}
+					if (event.ev === "action" && event.act === "close" && event.id === ovId) {
+						handlers.onDismissOverlay?.(entry.component);
+						return true;
+					}
+					return false;
+				},
+			});
 		}
 
 		// Native pickers / prefs stack above extension overlays so Ctrl+T / Ctrl+P remain usable.
@@ -1036,7 +1086,19 @@ export class TspOverlayProjector {
 		}
 		for (let i = this.overlayStack.length - 1; i >= 0; i--) {
 			const entry = this.overlayStack[i]!;
-			if (entry.handleEvent(event, handlers)) return true;
+			if (entry.handleEvent(event, handlers)) {
+				// Only the host event still has the full id after nested adapters strip their prefixes.
+				const request = this.fieldRequest;
+				this.fieldRequest = undefined;
+				if (request && event.id) {
+					const route = findFieldRoute(request.owner, request.field);
+					if (route) {
+						this.fieldFocus.set(request.scope, { ...route, owner: request.owner, id: event.id });
+						this.activeFocusId = event.id;
+					}
+				}
+				return true;
+			}
 			if (entry.modal) return false;
 		}
 		if (this.hasModalBlockingDrawer) return false;

@@ -283,10 +283,12 @@ export class SelectList implements Component {
 	getTspListSnapshot(): {
 		readonly items: readonly SelectItem[];
 		readonly selectedIndex: number;
+		readonly maxVisible: number;
 	} {
 		return {
 			items: this.filteredItems,
 			selectedIndex: this.selectedIndex,
+			maxVisible: this.maxVisible,
 		};
 	}
 

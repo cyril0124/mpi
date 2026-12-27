@@ -13,8 +13,16 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AssistantMessage, ImageContent, TextContent, ThinkingContent, ToolCall } from "@earendil-works/pi-ai";
-import type { Component, TspNode, TspRenderContext } from "@earendil-works/pi-tui";
-import { isTspRenderable, Marked } from "@earendil-works/pi-tui";
+import type { Component, TspEvent, TspNode, TspRenderable, TspRenderContext } from "@earendil-works/pi-tui";
+import {
+	Box,
+	Container,
+	dispatchScopedTspEvent,
+	isTspRenderable,
+	Marked,
+	namespaceTspNode,
+	projectTspComponent,
+} from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import { bashTruncationNote, createCustomMessage } from "../../../../core/messages.ts";
 import type { SessionEntry } from "../../../../core/session-manager.ts";
@@ -246,6 +254,7 @@ interface SettledProjectionCache {
 	readonly tabId: string;
 	readonly version: string | undefined;
 	readonly hasNestedToolEditsResolver: boolean;
+	readonly resolveCustomToolComponent: ChatProjectorInput["resolveCustomToolComponent"];
 	readonly cwd: string;
 	readonly showLinkUrls: boolean;
 	readonly toolOutputExpanded: boolean;
@@ -328,6 +337,7 @@ function allocateToolId(
 }
 
 interface AssistantProjection {
+	readonly routes: readonly ChatComponentRoute[];
 	readonly nodes: readonly TspNode[];
 	readonly scrollTargets: readonly ChatScrollTarget[];
 }
@@ -346,6 +356,7 @@ interface CachedEntryProjection {
 	readonly renderCols?: number;
 	readonly outputPad?: 0 | 1;
 	readonly entryRenderer?: unknown;
+	readonly route?: ChatComponentRoute;
 	readonly customToolComponents?: readonly (Component | undefined)[];
 	readonly settledToolResults?: readonly (SettledToolResult | undefined)[];
 	readonly nestedToolEdits?: readonly (readonly NestedToolEditSnapshot[] | undefined)[];
@@ -397,33 +408,46 @@ function sameOptionalValues<T>(
 	return true;
 }
 
-/** Recursively prefix node IDs so custom `renderTsp()` trees never collide across hosts or calls. */
-export function namespaceTspNode(node: TspNode, prefix: string): TspNode {
-	const id = node.id.startsWith(prefix) ? node.id : `${prefix}${node.id}`;
-	const childIds = node.c ? new Set(node.c.map((child) => child.id)) : undefined;
-	const children = node.c ? node.c.map((child) => namespaceTspNode(child, prefix)) : undefined;
-	let props = node.p;
-	if (props && childIds && childIds.size > 0) {
-		let nextProps: Record<string, unknown> | undefined;
-		for (const refKey of ["head", "end", "foot", "selected"] as const) {
-			const val = props[refKey];
-			if (typeof val === "string" && !val.startsWith(prefix) && childIds.has(val)) {
-				nextProps ??= { ...props };
-				nextProps[refKey] = `${prefix}${val}`;
-			}
+export { namespaceTspNode };
+
+interface ChatComponentRoute {
+	readonly component: Component;
+	readonly adapter: TspRenderable;
+	readonly prefix: string;
+	readonly nodes: readonly TspNode[];
+	dirty?: boolean;
+}
+
+class ChatComponentRoutes {
+	readonly byId = new Map<string, ChatComponentRoute>();
+
+	add(route: ChatComponentRoute, nodes = route.nodes): void {
+		for (const node of nodes) {
+			this.byId.set(node.id, route);
+			if (node.c) this.add(route, node.c);
 		}
-		if (nextProps) props = nextProps;
 	}
-	if (id === node.id && !children && props === node.p) return node;
-	return {
-		...node,
-		id,
-		...(props !== undefined ? { p: props } : {}),
-		...(children ? { c: children } : {}),
-	};
+}
+
+function projectChatComponent(
+	component: Component,
+	id: string,
+	cols: number,
+	context: TspRenderContext,
+): { nodes: TspNode[]; route?: ChatComponentRoute } {
+	const adapter = projectTspComponent(component, context, cols, "pointer");
+	const rendered = adapter?.renderTsp(context);
+	if (!rendered) return { nodes: [] };
+	const prefix = `${id}.`;
+	const nodes = Array.isArray(rendered)
+		? rendered.map((child) => namespaceTspNode(child, prefix))
+		: [namespaceTspNode(rendered as TspNode, prefix)];
+	const route = adapter?.handleTspEvent && nodes.length ? { component, adapter, prefix, nodes } : undefined;
+	return { nodes, route };
 }
 
 interface ProjectedExtensionComponent {
+	readonly route?: ChatComponentRoute;
 	readonly node: TspNode | undefined;
 	readonly approxLines: number;
 }
@@ -438,25 +462,18 @@ function projectExtensionComponent(
 ): ProjectedExtensionComponent {
 	if (!renderedComp) return { node: undefined, approxLines: 1 };
 
-	if (isTspRenderable(renderedComp)) {
-		const rendered = renderedComp.renderTsp(context);
-		if (rendered) {
-			const nodePrefix = `${baseId}.`;
-			const children = Array.isArray(rendered)
-				? rendered.map((child) => namespaceTspNode(child, nodePrefix))
-				: [namespaceTspNode(rendered as TspNode, nodePrefix)];
-			if (children.length > 0) {
-				return {
-					node: {
-						id: baseId,
-						k: "col",
-						p: { role, chatPart: "note" },
-						c: children,
-					},
-					approxLines: children.reduce((sum, child) => sum + estimateNodeRows(child, scrollMetrics), 0),
-				};
-			}
-		}
+	const { nodes: children, route } = projectChatComponent(renderedComp, baseId, cols, context);
+	if (children.length > 0) {
+		return {
+			route,
+			node: {
+				id: baseId,
+				k: "col",
+				p: { role, chatPart: "note" },
+				c: children,
+			},
+			approxLines: children.reduce((sum, child) => sum + estimateNodeRows(child, scrollMetrics), 0),
+		};
 	}
 
 	const lines = trimOuterBlankRows(sanitizeTuiRows(renderedComp.render(cols)));
@@ -469,6 +486,40 @@ function projectExtensionComponent(
 		},
 		approxLines: lines.length,
 	};
+}
+
+function customToolBody(comp: Component, resultText: string | undefined): Component | undefined {
+	if (comp instanceof ToolExecutionComponent) {
+		const internals = comp as unknown as {
+			argsPending?: boolean;
+			rebuildPending?: boolean;
+			updateDisplay?: () => void;
+		};
+		if (internals.argsPending || internals.rebuildPending) {
+			internals.updateDisplay?.();
+		}
+	}
+	if (isTspRenderable(comp)) return comp;
+	const { callRendererComponent: call, resultRendererComponent: result } = comp as Component & {
+		callRendererComponent?: Component;
+		resultRendererComponent?: Component;
+	};
+	if (isTspRenderable(result)) return result;
+	if (!resultText && isTspRenderable(call)) return call;
+
+	// The shell includes the call and fallback labels, but not the card gap or separately projected images.
+	if (comp instanceof ToolExecutionComponent) {
+		if (!result) return resultText ? undefined : call;
+		const shell = comp.children.find((child) => child instanceof Box || child instanceof Container);
+		if (shell instanceof Container) return shell;
+		if (shell instanceof Box) {
+			const body = new Container();
+			for (const child of shell.children) body.addChild(child);
+			return body;
+		}
+		return result;
+	}
+	return result ?? comp;
 }
 
 /** Generous preview cap for running custom tools whose renderers already produce collapsed live progress and key hints. */
@@ -2284,6 +2335,12 @@ function resolveTailRevealNodeId(nodes: readonly TspNode[], workFold: WorkFoldSt
 	return tail.id;
 }
 
+class TabComponentState {
+	readonly entries = new WeakMap<SessionEntry, CachedEntryProjection>();
+	readonly settled = new ChatComponentRoutes();
+	readonly live = new ChatComponentRoutes();
+}
+
 export class TspChatProjector {
 	/** User-toggled fold overrides per node id (`true` = collapsed). */
 	private readonly foldOverrides = new Map<string, boolean>();
@@ -2298,8 +2355,7 @@ export class TspChatProjector {
 	private readonly entryFoldVersions = new Map<string, number>();
 	/** Monotonic counter bumped on any fold change to invalidate the whole-projection cache. */
 	private foldRevision = 0;
-	/** Cached settled entry projections keyed by entry object identity. */
-	private readonly entryCache = new WeakMap<SessionEntry, CachedEntryProjection>();
+	private readonly componentsByTab = new Map<string, TabComponentState>();
 	/** Cached parsed tool-result and bash-record projections per immutable session entry. */
 	private readonly settledToolResultCache = new WeakMap<SessionEntry, SettledToolResult>();
 	private readonly settledBashRecordCache = new WeakMap<SessionEntry, SettledBashRecord>();
@@ -2343,6 +2399,19 @@ export class TspChatProjector {
 		{ readonly startedAtMs: number; tookMs?: number }
 	>();
 
+	handleComponentEvent(tabId: string, event: TspEvent): boolean {
+		const state = this.componentsByTab.get(tabId);
+		if (!state || !event.id) return false;
+		const live = state.live.byId.get(event.id);
+		const route = live ?? state.settled.byId.get(event.id);
+		if (!route || !dispatchScopedTspEvent(route.adapter, event, route.prefix)) return false;
+		if (!live) {
+			route.dirty = true;
+			this.settledProjectionCache.delete(tabId);
+		}
+		return true;
+	}
+
 	handleToggle(nodeId: string, collapsed: boolean): void {
 		if (this.foldOverrides.get(nodeId) === collapsed) return;
 		this.foldOverrides.set(nodeId, collapsed);
@@ -2377,6 +2446,7 @@ export class TspChatProjector {
 	}
 
 	clearTab(tabId: string): void {
+		this.componentsByTab.delete(tabId);
 		this.tabAnchors.delete(tabId);
 		this.lastToolOutputExpandedByTab.delete(tabId);
 		this.lastHideThinkingBlockByTab.delete(tabId);
@@ -2768,6 +2838,15 @@ export class TspChatProjector {
 				? branchIndex.customMessageTypes.map((t) => session.extensionRunner?.getMessageRenderer?.(t))
 				: [];
 
+		// Only the prefix can survive a frame. Stream controls must disappear with their last rendered token.
+		let components = this.componentsByTab.get(tabId);
+		if (!components) {
+			components = new TabComponentState();
+			this.componentsByTab.set(tabId, components);
+		}
+		const { entries: entryCache, settled, live } = components;
+		live.byId.clear();
+
 		// Whole-chat / settled-prefix fast path: when settled history has no live notices,
 		// pending tools, or active bash components, return the cached result on keystrokes
 		// and tab revisits, and reuse the settled prefix directly on every streaming token delta.
@@ -2783,6 +2862,7 @@ export class TspChatProjector {
 			cachedProj.entryCount === branchIndex.entryCount &&
 			cachedProj.tabId === tabId &&
 			cachedProj.version === version &&
+			cachedProj.resolveCustomToolComponent === resolveCustomToolComponent &&
 			cachedProj.hasNestedToolEditsResolver === Boolean(resolveNestedToolEdits) &&
 			cachedProj.cwd === cwd &&
 			cachedProj.showLinkUrls === showLinkUrls &&
@@ -2834,6 +2914,7 @@ export class TspChatProjector {
 					createToolIdAllocator(cachedProj.toolCallCounts),
 					streamCallIds,
 				);
+				for (const route of stream.routes) live.add(route);
 				const base = cachedProj.result;
 				const nodes = stream.nodes.length > 0 ? [...base.nodes, ...stream.nodes] : base.nodes;
 				const streamWorkFold =
@@ -2867,6 +2948,8 @@ export class TspChatProjector {
 			}
 		}
 
+		this.settledProjectionCache.delete(tabId);
+		settled.byId.clear();
 		const nodes: TspNode[] = [];
 		const settleIds: string[] = [];
 		const scrollTargets: ChatScrollTarget[] = [];
@@ -3090,7 +3173,7 @@ export class TspChatProjector {
 				settledToolResults?: readonly (SettledToolResult | undefined)[],
 				nestedToolEdits?: readonly (readonly NestedToolEditSnapshot[] | undefined)[],
 			): CachedEntryProjection | undefined => {
-				const cached = this.entryCache.get(entry);
+				const cached = entryCache.get(entry);
 				if (
 					cached &&
 					cached.tabId === tabId &&
@@ -3146,7 +3229,7 @@ export class TspChatProjector {
 							...(collapsed ? {} : { pinParentId: baseId, pinPlacement: "start" as const }),
 						},
 					];
-					this.entryCache.set(entry, {
+					entryCache.set(entry, {
 						tabId,
 						cwd,
 						showLinkUrls,
@@ -3195,7 +3278,7 @@ export class TspChatProjector {
 							...(collapsed ? {} : { pinParentId: baseId, pinPlacement: "start" as const }),
 						},
 					];
-					this.entryCache.set(entry, {
+					entryCache.set(entry, {
 						tabId,
 						cwd,
 						showLinkUrls,
@@ -3219,7 +3302,8 @@ export class TspChatProjector {
 					const renderer = session.extensionRunner?.getEntryRenderer?.(entry.customType);
 					if (!renderer) return;
 					const cached = getCached(customEntryCols, renderer);
-					if (cached) {
+					if (cached && !cached.route?.dirty) {
+						if (cached.route) settled.add(cached.route);
 						if (cached.node) {
 							nodes.push(cached.node);
 							settleIds.push(baseId);
@@ -3228,9 +3312,12 @@ export class TspChatProjector {
 						return;
 					}
 					let node: TspNode | undefined;
+					let route: ChatComponentRoute | undefined;
 					let approxLines = 1;
 					try {
-						const renderedComp = renderer(entry, { expanded: toolOutputExpanded, keyText, keyHint }, theme);
+						const renderedComp =
+							cached?.route?.component ??
+							renderer(entry, { expanded: toolOutputExpanded, keyText, keyHint }, theme);
 						const projected = projectExtensionComponent(
 							renderedComp,
 							baseId,
@@ -3241,6 +3328,8 @@ export class TspChatProjector {
 						);
 						node = projected.node;
 						approxLines = projected.approxLines;
+						route = projected.route;
+						if (route) settled.add(route);
 					} catch (error) {
 						const message = error instanceof Error ? error.message : String(error);
 						node = {
@@ -3267,7 +3356,7 @@ export class TspChatProjector {
 								},
 							]
 						: [];
-					this.entryCache.set(entry, {
+					entryCache.set(entry, {
 						tabId,
 						cwd,
 						showLinkUrls,
@@ -3280,6 +3369,7 @@ export class TspChatProjector {
 						scrollWrapCols: scrollMetrics.wrapCols,
 						renderCols: customEntryCols,
 						entryRenderer: renderer,
+						route,
 						node,
 						scrollTargets: entryTargets,
 					});
@@ -3295,7 +3385,8 @@ export class TspChatProjector {
 					if (!entry.display) return;
 					const messageRenderer = session.extensionRunner?.getMessageRenderer?.(entry.customType);
 					const cached = getCached(customEntryCols, messageRenderer, outputPad);
-					if (cached?.node) {
+					if (cached?.node && !cached.route?.dirty) {
+						if (cached.route) settled.add(cached.route);
 						nodes.push(cached.node);
 						settleIds.push(baseId);
 						scrollTargets.push(...cached.scrollTargets);
@@ -3304,6 +3395,7 @@ export class TspChatProjector {
 
 					if (messageRenderer) {
 						let node: TspNode | undefined;
+						let route: ChatComponentRoute | undefined;
 						let approxLines = 1;
 						try {
 							const message = createCustomMessage(
@@ -3313,16 +3405,18 @@ export class TspChatProjector {
 								entry.details,
 								entry.timestamp,
 							);
-							const renderedComp = messageRenderer(
-								message,
-								{
-									expanded: toolOutputExpanded,
-									outputPad: session.settingsManager?.getOutputPad?.() ?? 1,
-									keyText,
-									keyHint,
-								},
-								theme,
-							);
+							const renderedComp =
+								cached?.route?.component ??
+								messageRenderer(
+									message,
+									{
+										expanded: toolOutputExpanded,
+										outputPad: session.settingsManager?.getOutputPad?.() ?? 1,
+										keyText,
+										keyHint,
+									},
+									theme,
+								);
 							const projected = projectExtensionComponent(
 								renderedComp,
 								baseId,
@@ -3333,6 +3427,8 @@ export class TspChatProjector {
 							);
 							node = projected.node;
 							approxLines = projected.approxLines;
+							route = projected.route;
+							if (route) settled.add(route);
 						} catch {
 							node = undefined;
 						}
@@ -3345,7 +3441,7 @@ export class TspChatProjector {
 									...(node.k === "col" ? { pinParentId: baseId, pinPlacement: "start" as const } : {}),
 								},
 							];
-							this.entryCache.set(entry, {
+							entryCache.set(entry, {
 								tabId,
 								cwd,
 								showLinkUrls,
@@ -3359,6 +3455,7 @@ export class TspChatProjector {
 								renderCols: customEntryCols,
 								outputPad,
 								entryRenderer: messageRenderer,
+								route,
 								node,
 								scrollTargets: entryTargets,
 							});
@@ -3414,7 +3511,7 @@ export class TspChatProjector {
 							pinPlacement: "start",
 						},
 					];
-					this.entryCache.set(entry, {
+					entryCache.set(entry, {
 						tabId,
 						cwd,
 						showLinkUrls,
@@ -3486,7 +3583,7 @@ export class TspChatProjector {
 						},
 					];
 					const userMessage = { id: baseId, label: text.replace(/\s+/g, " ").trim() };
-					this.entryCache.set(entry, {
+					entryCache.set(entry, {
 						tabId,
 						cwd,
 						showLinkUrls,
@@ -3553,7 +3650,7 @@ export class TspChatProjector {
 							pinPlacement: "start",
 						},
 					];
-					this.entryCache.set(entry, {
+					entryCache.set(entry, {
 						tabId,
 						cwd,
 						showLinkUrls,
@@ -3602,7 +3699,7 @@ export class TspChatProjector {
 					if (hasPendingTool) anyEntryPendingTool = true;
 
 					const cacheable = !hasPendingTool && !hasActiveTool;
-					const cached = cacheable
+					const previous = cacheable
 						? getCached(
 								hasCustomToolComp ? customEntryCols : undefined,
 								undefined,
@@ -3612,6 +3709,7 @@ export class TspChatProjector {
 								nestedToolEdits,
 							)?.assistant
 						: undefined;
+					const cached = previous?.routes.some((route) => route.dirty) ? undefined : previous;
 					let projection: AssistantProjection;
 					if (cached) {
 						// Reserve canonical tool IDs even when reusing a cached assistant entry so later
@@ -3642,7 +3740,7 @@ export class TspChatProjector {
 						);
 					}
 					if (cacheable && !cached) {
-						this.entryCache.set(entry, {
+						entryCache.set(entry, {
 							tabId,
 							cwd,
 							showLinkUrls,
@@ -3661,6 +3759,7 @@ export class TspChatProjector {
 							scrollTargets: projection.scrollTargets,
 						});
 					}
+					for (const route of projection.routes) settled.add(route);
 					for (const node of projection.nodes) {
 						nodes.push(node);
 						if (!hasPendingTool) settleIds.push(node.id);
@@ -3746,6 +3845,7 @@ export class TspChatProjector {
 				toolIdAllocator,
 				streamCallIds,
 			);
+			for (const route of stream.routes) live.add(route);
 			nodes.push(...stream.nodes);
 			scrollTargets.push(...stream.scrollTargets);
 		}
@@ -3758,14 +3858,17 @@ export class TspChatProjector {
 				const toolId = allocateToolId(toolIdAllocator, prefix, prefix, callId, unattachedIdx++);
 				const stableStart = this.resolveStableToolStartedAt(toolId, active.startedAtMs);
 				const snapshot = stableStart !== active.startedAtMs ? { ...active, startedAtMs: stableStart } : active;
+				const routes: ChatComponentRoute[] = [];
 				const toolNode = this.projectToolNode(
 					toolId,
+					routes,
 					snapshot,
 					toolOutputExpanded,
 					context,
 					undefined,
 					resolveNestedToolEdits?.(callId),
 				);
+				for (const route of routes) live.add(route);
 				nodes.push(toolNode);
 				scrollTargets.push({
 					id: toolId,
@@ -3877,7 +3980,6 @@ export class TspChatProjector {
 		};
 
 		if (canCacheSettledPrefix && (!streamingMessage || cachedSettledResult)) {
-			this.settledProjectionCache.delete(tabId);
 			this.settledProjectionCache.set(tabId, {
 				sessionManager: branchIndex.sessionManager,
 				sessionId: branchIndex.sessionId,
@@ -3885,6 +3987,7 @@ export class TspChatProjector {
 				entryCount: branchIndex.entryCount,
 				tabId,
 				version,
+				resolveCustomToolComponent,
 				hasNestedToolEditsResolver: Boolean(resolveNestedToolEdits),
 				cwd,
 				showLinkUrls,
@@ -4047,6 +4150,7 @@ export class TspChatProjector {
 		toolIdAllocator: ToolIdAllocator,
 		renderedCallIds?: Set<string>,
 	): AssistantProjection {
+		const routes: ChatComponentRoute[] = [];
 		const nodes: TspNode[] = [];
 		const scrollTargets: ChatScrollTarget[] = [];
 		let children: TspNode[] = [];
@@ -4229,7 +4333,15 @@ export class TspChatProjector {
 				if (children.length > 0) flushReply();
 				const summary = summarizeToolTarget(snapshot.args);
 				const nestedEdits = call.id ? resolveNestedToolEdits?.(call.id) : undefined;
-				const tool = this.projectToolNode(toolId, snapshot, toolOutputExpanded, context, summary, nestedEdits);
+				const tool = this.projectToolNode(
+					toolId,
+					routes,
+					snapshot,
+					toolOutputExpanded,
+					context,
+					summary,
+					nestedEdits,
+				);
 				if (
 					snapshot.toolName === "read" &&
 					!snapshot.customComponent &&
@@ -4265,7 +4377,7 @@ export class TspChatProjector {
 		}
 
 		if (children.length > 0 || message.stopReason === "aborted") flushReply();
-		return { nodes, scrollTargets };
+		return { nodes, scrollTargets, routes };
 	}
 
 	private projectReadGroup(reads: readonly ReadStep[], expanded: boolean, timestamp: number): TspNode {
@@ -4343,6 +4455,7 @@ export class TspChatProjector {
 
 	private projectToolNode(
 		toolId: string,
+		routes: ChatComponentRoute[],
 		tool: ActiveToolSnapshot,
 		toolOutputExpanded: boolean,
 		context: TspRenderContext,
@@ -4361,35 +4474,18 @@ export class TspChatProjector {
 
 		if (tool.customComponent) {
 			const comp = tool.customComponent;
-			const innerSlots = comp as unknown as {
-				callRendererComponent?: Component;
-				resultRendererComponent?: Component;
-			};
-			const tspCandidate = isTspRenderable(comp)
-				? comp
-				: isTspRenderable(innerSlots.resultRendererComponent)
-					? innerSlots.resultRendererComponent
-					: !tool.resultText && isTspRenderable(innerSlots.callRendererComponent)
-						? innerSlots.callRendererComponent
-						: undefined;
-			let projectedNative = false;
-			if (tspCandidate) {
-				try {
-					const rendered = tspCandidate.renderTsp(context);
-					if (rendered) {
-						const nodePrefix = `${toolId}.`;
-						const list = Array.isArray(rendered) ? (rendered as readonly TspNode[]) : [rendered as TspNode];
-						for (const child of list) {
-							bodyChildren.push(namespaceTspNode(child, nodePrefix));
-						}
-						projectedNative = list.length > 0;
-					}
-				} catch {
-					projectedNative = false;
+			const cols = Math.max(20, Math.min(context.cols - 8, 92));
+			try {
+				const body = customToolBody(comp, tool.resultText);
+				if (body) {
+					const projected = projectChatComponent(body, toolId, cols, context);
+					for (const child of projected.nodes) bodyChildren.push(child);
+					if (projected.route) routes.push(projected.route);
 				}
+			} catch {
+				bodyChildren.length = 0;
 			}
-			if (!projectedNative) {
-				const cols = Math.max(20, Math.min(context.cols - 8, 92));
+			if (bodyChildren.length === 0) {
 				const lines = trimOuterBlankRows(sanitizeTuiRows(comp.render(cols)));
 				if (lines.length > 0) {
 					bodyChildren.push({ id: `${toolId}.rows`, k: "rows", p: { lines, cols } });
@@ -4491,7 +4587,7 @@ export class TspChatProjector {
 					durationMs: nested.durationMs,
 					details: nested.details,
 				};
-				const nestedNode = this.projectToolNode(nestedId, nestedSnapshot, toolOutputExpanded, context);
+				const nestedNode = this.projectToolNode(nestedId, routes, nestedSnapshot, toolOutputExpanded, context);
 				if (nestedNode.c?.some((child) => child.k === "diff")) {
 					bodyChildren.push(nestedNode);
 				}

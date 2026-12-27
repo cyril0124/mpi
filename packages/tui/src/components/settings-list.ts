@@ -362,4 +362,12 @@ export class SettingsList implements Component {
 			),
 		);
 	}
+
+	getTspListSnapshot() {
+		if (this.submenuComponent) return undefined;
+		const { selectedIndex, maxVisible, onCancel, onChange } = this;
+		const items = this.getDisplayItems();
+		const search = this.searchInput?.getTspInputSnapshot();
+		return { items, selectedIndex, maxVisible, search, onCancel, onChange, activate: () => this.activateItem() };
+	}
 }

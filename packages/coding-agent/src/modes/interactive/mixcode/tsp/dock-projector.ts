@@ -11,7 +11,7 @@
 
 import * as os from "node:os";
 import type { EditorComponent, TspEvent, TspNode, TspRenderContext } from "@earendil-works/pi-tui";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { projectTspComponent, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import type { ReadonlyFooterDataProvider } from "../../../../core/footer-data-provider.ts";
 import { isWorkingStatus } from "../../../../core/mixcode/multi-tab/types.ts";
@@ -36,6 +36,7 @@ import { TAB_STATUS_GLYPHS, tabStatusGlyph } from "../../components/mixcode/mult
 import { formatActivityAge } from "../../components/mixcode/multi-tab/tab-jump.ts";
 import type { ZenStatusMarker } from "../../components/mixcode/multi-tab/zen-status.ts";
 import { TAB_BAR_MAX_ROWS_SHARE } from "../interactive-helpers.ts";
+import { namespaceTspNode } from "./chat-projector.ts";
 import { estimateTspViewportPx, sanitizeTuiRows, TSP_MOBILE_MAX_PX } from "./overlay-projector.ts";
 import { resolveComposerModelIcon } from "./provider-icons.ts";
 import { resolveAutocompleteItemIcon } from "./ui-icons.ts";
@@ -1187,10 +1188,27 @@ export function buildComposerSection(input: ComposerSectionInput): ComposerSecti
 
 	if (!snap) {
 		const cols = Math.max(20, Math.min(dockCols - 4, 88));
+		const id = "mpi.composer.custom";
+		const rendered = projectTspComponent(editor, context, cols, "display")?.renderTsp(context);
+		if (rendered) {
+			const nodes = Array.isArray(rendered) ? (rendered as readonly TspNode[]) : [rendered as TspNode];
+			if (nodes.length > 0) {
+				return {
+					node: {
+						id,
+						k: "col",
+						p: { composerPart: "composer" },
+						c: nodes.map((child) => namespaceTspNode(child, `${id}.`)),
+					},
+					barNode,
+					focusId: null,
+				};
+			}
+		}
 		const lines = sanitizeTuiRows(editor.render(cols));
 		return {
 			node: {
-				id: "mpi.composer.custom",
+				id,
 				k: "rows",
 				p: { lines, cols, composerPart: "composer" },
 			},

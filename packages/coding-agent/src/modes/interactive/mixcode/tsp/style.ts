@@ -9,6 +9,19 @@ export const MPI_DRAWER_STYLESHEET_NAME = "mpi-drawer";
 export const MPI_DRAFT_STYLESHEET_NAME = "mpi-draft";
 export const MPI_MOBILE_STYLESHEET_NAME = "mpi-mobile";
 export const MPI_VIM_PIN_STYLESHEET_NAME = "mpi-vim-pin";
+export const MPI_CLICK_STYLESHEET_NAME = "mpi-click";
+
+export const MPI_CLICK_STYLESHEET = compactTspCss(`
+:is([data-role="mpi.component.click"], [data-role="mpi.widget.line"], [data-role="mpi.widget.rows.line"], [data-role="mpi.widget.ansi.line"]).sf-act { cursor: pointer; }
+[data-role="mpi.component.rows"] > .sf-rows { width: 100%; min-width: 0; }
+[data-role="mpi.component.click"].sf-act { border-radius: var(--r-chip); }
+[data-role="mpi.component.click"][data-mark="single"].sf-act { background: var(--fill-1); padding: 4px 0; margin: 3px 0; }
+@media (max-width: 600px) {
+ [data-role="mpi.component.click"][data-mark="single"].sf-act { padding: 10px 0; }
+}
+[data-role="mpi.component.click"].sf-act:hover { background: var(--fill-2); }
+[data-role="mpi.component.click"].sf-act:active { background: var(--fill-3); }
+`);
 
 /**
  * Minimal dynamic `s` stylesheet installed while Vim scrolls inside a tall work-fold gap

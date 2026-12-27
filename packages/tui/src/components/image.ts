@@ -164,4 +164,8 @@ export class Image implements Component {
 
 		return lines;
 	}
+
+	getTspImageSnapshot() {
+		return { base64Data: this.base64Data, mimeType: this.mimeType, options: this.options } as const;
+	}
 }

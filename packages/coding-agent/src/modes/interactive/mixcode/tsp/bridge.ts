@@ -14,6 +14,7 @@ import {
 	decodePrintableKey,
 	type EditorComponent,
 	getKeybindings,
+	handleTspSettingsKey,
 	isKeyRelease,
 	isTspRenderer,
 	isTspTerminalAdapter,
@@ -80,6 +81,8 @@ import { resolveWidgetDrawerLayout, TspOverlayProjector } from "./overlay-projec
 import {
 	buildDrawerInsetStylesheet,
 	buildVimGapPinStylesheet,
+	MPI_CLICK_STYLESHEET,
+	MPI_CLICK_STYLESHEET_NAME,
 	MPI_DRAFT_STYLESHEET,
 	MPI_DRAFT_STYLESHEET_NAME,
 	MPI_DRAWER_STYLESHEET_NAME,
@@ -636,6 +639,11 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 					return { consume: true };
 				}
 				if (isKeyRelease(data)) return undefined;
+				const focused = ui.getFocusedComponent();
+				if (handleTspSettingsKey(focused, data) || this.overlayProjector.handleFieldInput(focused, data)) {
+					ui.requestRender(true);
+					return { consume: true };
+				}
 				// Support vim `j`/`k`/`g`/`G` navigation on the Agents screen when no modal/selector is open.
 				const home = this.host.getHomeState();
 				if (
@@ -739,6 +747,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			{ name: MPI_TSP_STYLESHEET_NAME, css: MPI_TSP_STYLESHEET },
 			{ name: MPI_DRAFT_STYLESHEET_NAME, css: MPI_DRAFT_STYLESHEET },
 			{ name: MPI_MOBILE_STYLESHEET_NAME, css: MPI_MOBILE_STYLESHEET },
+			{ name: MPI_CLICK_STYLESHEET_NAME, css: MPI_CLICK_STYLESHEET },
 		];
 	}
 
@@ -2023,6 +2032,11 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			if (handledHome) {
 				ui?.requestRender(true);
 			}
+			return;
+		}
+
+		if (event.id && this.chatProjector.handleComponentEvent(this.host.getActiveTabId(), event)) {
+			ui?.requestRender(true);
 			return;
 		}
 

@@ -15,16 +15,18 @@
  */
 
 import {
-	Box,
 	type Component,
-	Container,
-	dispatchMouseEvent,
+	dispatchScopedTspEvent,
+	dispatchTspRowClick as dispatchTspWidgetRowClick,
+	hasTspMouseTarget,
+	isTspMouseRow,
 	isTspRenderable,
+	projectTspComponent,
 	type TspEvent,
 	type TspNode,
 	type TspRenderable,
 	type TspRenderContext,
-	type TuiMouseEvent,
+	type TspRowHit as TspWidgetRowHit,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
 import { stripAnsi } from "../../../../utils/ansi.ts";
@@ -52,8 +54,6 @@ const TSP_WIDGET_EXPANDED_MAX_LINES = 14;
 const PROSE_WIDGET_MIN_RENDER_COLS = 160;
 /** Max ANSI line span cache entries (invalidated whenever the active Pi theme changes). */
 const MAX_LINE_SPAN_CACHE = 512;
-/** Pure decorative horizontal rule lines (e.g. DynamicBorder) are not click targets. */
-const DECORATIVE_RULE_LINE_RE = /^[─━═┄┈╌╍\-_]+$/;
 /** Self-identifying leading label prefix on a single-line widget (e.g. `ps: `, `ci — `). */
 const LEADING_SELF_LABEL_RE = /^[a-z0-9._-]{1,12}\s*[:—–-]\s+\S/i;
 /** Priority ranking for Tern `status` strip segments so critical states stay visible when narrow. */
@@ -86,15 +86,7 @@ export interface TspWidgetItem {
 	readonly component: Component;
 }
 
-export interface TspWidgetRowHit {
-	readonly component: Component;
-	/** Zero-based row index inside the widget component's own `render(width)` output. */
-	readonly row: number;
-	/** Render width used for the component's last render, forwarded as `event.width`. */
-	readonly width: number;
-	/** Total row count of the component's last render, forwarded as `event.height`. */
-	readonly height: number;
-}
+export { dispatchTspWidgetRowClick, type TspWidgetRowHit };
 
 export interface TspWidgetSpan {
 	readonly t: string;
@@ -873,101 +865,8 @@ interface MeasuredWidget {
 	readonly bodyRowOffset: number;
 }
 
-interface DelegatingContainer extends Component {
-	readonly children: readonly Component[];
-	componentAtRow(row: number): { component: Component; offset: number } | undefined;
-}
-
-function asDelegatingContainer(component: Component): DelegatingContainer | undefined {
-	if (component instanceof Container && component.handleMouse === Container.prototype.handleMouse) {
-		return component;
-	}
-	if (component instanceof Box && component.handleMouse === Box.prototype.handleMouse) {
-		return component;
-	}
-	// Feature-detect Container/Box instances loaded from another module realm (e.g. jiti extensions).
-	const proto = Object.getPrototypeOf(component) as { constructor?: { name?: string } } | null;
-	const ctorName = proto?.constructor?.name;
-	const candidate = component as Partial<DelegatingContainer>;
-	if (
-		(ctorName === "Container" || ctorName === "Box") &&
-		!Object.hasOwn(component, "handleMouse") &&
-		Array.isArray(candidate.children) &&
-		typeof candidate.componentAtRow === "function"
-	) {
-		return candidate as DelegatingContainer;
-	}
-	return undefined;
-}
-
-function isInteractiveWidgetComponent(component: Component): boolean {
-	if (typeof component.handleMouse !== "function") return false;
-	const container = asDelegatingContainer(component);
-	if (container) {
-		return container.children.some((child) => isInteractiveWidgetComponent(child));
-	}
-	return true;
-}
-
 function isInteractiveWidgetRow(component: Component, rawRow: number, parsedLine: ParsedAnsiLine | undefined): boolean {
-	if (!isInteractiveWidgetComponent(component)) return false;
-	const container = asDelegatingContainer(component);
-	if (container) {
-		const hit = container.componentAtRow(rawRow);
-		return hit ? isInteractiveWidgetRow(hit.component, hit.offset, parsedLine) : false;
-	}
-	const plain = parsedLine?.plain.trim() ?? "";
-	if (plain.length === 0) return false;
-	if (DECORATIVE_RULE_LINE_RE.test(plain)) return false;
-	return true;
-}
-
-type MousePressTarget = NonNullable<ReturnType<typeof dispatchMouseEvent>>["target"];
-
-function dispatchToTarget(
-	fallbackComponent: Component,
-	target: MousePressTarget | undefined,
-	event: TuiMouseEvent,
-): ReturnType<typeof dispatchMouseEvent> {
-	if (!target) return dispatchMouseEvent(fallbackComponent, event);
-	return dispatchMouseEvent(target.component, {
-		...event,
-		x: event.screenX - target.originX,
-		y: event.screenY - target.originY,
-		width: target.width,
-		height: target.height,
-	});
-}
-
-/**
- * Forward a TSP row click to a TUI widget component using the same `press` -> `release` -> `click`
- * primary-button sequence that `TuiAltScreen` emits on a mouse click.
- */
-export function dispatchTspWidgetRowClick(hit: TspWidgetRowHit, event: TspEvent): boolean {
-	const width = Math.max(1, hit.width);
-	const height = Math.max(1, hit.height);
-	// Mid-row X stays inside any horizontal padding (e.g. `Box(paddingX=1)` or indented `Text`).
-	const x = Math.min(width - 1, Math.floor(width / 2));
-	const y = Math.max(0, Math.min(height - 1, hit.row));
-	const mods = Array.isArray(event.mods) ? event.mods : [];
-	const base: Omit<TuiMouseEvent, "type" | "clickCount"> = {
-		button: "left",
-		x,
-		y,
-		screenX: x,
-		screenY: y,
-		width,
-		height,
-		shift: mods.includes("shift"),
-		alt: mods.includes("alt"),
-		ctrl: mods.includes("ctrl"),
-	};
-
-	const pressResult = dispatchMouseEvent(hit.component, { ...base, type: "press" });
-	const target = pressResult?.target;
-	const releaseResult = dispatchToTarget(hit.component, target, { ...base, type: "release" });
-	const clickResult = dispatchToTarget(hit.component, target, { ...base, type: "click", clickCount: 1 });
-	return Boolean(pressResult || releaseResult || clickResult);
+	return isTspMouseRow(component, rawRow, parsedLine?.plain.trim() ?? "");
 }
 
 function measureStandardWidget(options: {
@@ -1030,7 +929,7 @@ function measureStandardWidget(options: {
 		bodyLines,
 		bodyRawLines,
 		effectiveBodyRows,
-		interactive: isInteractiveWidgetComponent(item.component),
+		interactive: hasTspMouseTarget(item.component),
 		renderCols,
 		totalRawRows: rawAll.length,
 		bodyRowOffset: trimmed.leadingTrimmed + analysis.bodyStartIndex,
@@ -1189,25 +1088,51 @@ function extractCustomWidgetEnvelope(rendered: TspNode | readonly TspNode[], key
 	};
 }
 
+function needsNativeWidgetBody(node: TspNode): boolean {
+	if (node.k === "col" || node.k === "row") return node.c?.some(needsNativeWidgetBody) ?? false;
+	return node.k !== "text" && node.k !== "ansi" && node.k !== "spacer";
+}
+
+function projectWidgetComponent(
+	component: Component,
+	context: TspRenderContext,
+	cols: number,
+	host: "dock" | "drawer",
+) {
+	if (isTspRenderable(component)) {
+		const rendered = component.renderTsp(context);
+		return rendered ? { adapter: component, rendered } : null;
+	}
+	if (host === "dock" && !context.capabilities.kinds.has("scroll")) return undefined;
+	const adapter = projectTspComponent(component, context, cols, "widget");
+	if (!adapter) return undefined;
+	const rendered = adapter.renderTsp(context);
+	if (!rendered) return undefined;
+	// Plain prose and terminal geometry already have a compact strip, line clamp and mouse dispatch.
+	const nodes = Array.isArray(rendered) ? rendered : [rendered as TspNode];
+	if (!nodes.some(needsNativeWidgetBody)) return undefined;
+	if (host === "drawer") return { adapter, rendered };
+	const viewport: TspNode = {
+		id: "viewport",
+		k: "scroll",
+		p: { variant: "fade", max: { h: `${TSP_WIDGET_CARD_PREVIEW_LINES}lines` }, gap: "none" },
+		c: nodes,
+	};
+	return { adapter, rendered: viewport };
+}
+
 /** Dispatch a namespaced TSP event to a custom `TspRenderable` widget if its prefix matches. */
 export function dispatchCustomWidgetTspEvent(
 	event: TspEvent,
 	handlersByPrefix: ReadonlyMap<string, TspRenderable>,
 ): boolean {
 	if (typeof event.id !== "string") return false;
-	for (const [prefix, component] of handlersByPrefix) {
-		if (!event.id.startsWith(prefix)) continue;
-		if (!component.handleTspEvent) return false;
-		const stripped: TspEvent = {
-			...event,
-			id: event.id.slice(prefix.length),
-			...(typeof event.item === "string" && event.item.startsWith(prefix)
-				? { item: event.item.slice(prefix.length) }
-				: {}),
-		};
-		return component.handleTspEvent(stripped);
+	let match = "";
+	for (const prefix of handlersByPrefix.keys()) {
+		if (prefix.length > match.length && event.id.startsWith(prefix)) match = prefix;
 	}
-	return false;
+	const target = handlersByPrefix.get(match);
+	return target ? dispatchScopedTspEvent(target, event, match) : false;
 }
 
 export class TspWidgetProjector {
@@ -1297,15 +1222,16 @@ export class TspWidgetProjector {
 			const key = extractWidgetKey(item.id);
 			const safeId = safeWidgetIdSegment(item.id);
 
-			if (isTspRenderable(item.component)) {
-				const rendered = item.component.renderTsp(context);
-				if (!rendered) continue;
+			const projection = projectWidgetComponent(item.component, context, boxCols, "dock");
+			if (projection === null) continue;
+			if (projection) {
+				const { adapter, rendered } = projection;
 				const envelope = extractCustomWidgetEnvelope(rendered, key);
 				if (envelope.bodyNodes.length === 0) continue;
 				const widgetPrefix = `mpi.w.${safeId}.`;
 				const namespaced = envelope.bodyNodes.map((n) => namespaceTspNode(n, widgetPrefix));
-				if (item.component.handleTspEvent) {
-					this.customWidgetByPrefix.set(widgetPrefix, item.component);
+				if (adapter.handleTspEvent) {
+					this.customWidgetByPrefix.set(widgetPrefix, adapter);
 				}
 				out.push({
 					item,
@@ -1323,8 +1249,10 @@ export class TspWidgetProjector {
 					},
 					bodyLines: [],
 					bodyRawLines: [],
-					effectiveBodyRows: envelope.effectiveBodyRows,
-					interactive: Boolean(item.component.handleTspEvent),
+					effectiveBodyRows: isTspRenderable(item.component)
+						? envelope.effectiveBodyRows
+						: TSP_WIDGET_CARD_PREVIEW_LINES,
+					interactive: Boolean(adapter.handleTspEvent),
 					renderCols: proseCols,
 					totalRawRows: 0,
 					bodyRowOffset: 0,
@@ -2009,14 +1937,19 @@ export function projectWidgetDrawerNode(
 	const cardId = `mpi.drawer.w.${safeId}`;
 	const collapsed = options?.collapsed === true;
 
-	if (isTspRenderable(widget.component)) {
-		const rendered = widget.component.renderTsp(context);
-		if (!rendered) return undefined;
+	const drawerCols = Math.max(
+		20,
+		Math.floor(options?.bodyCols ?? Math.max(24, Math.min(54, Math.floor(context.cols * 0.36)))),
+	);
+	const projection = projectWidgetComponent(widget.component, context, drawerCols, "drawer");
+	if (projection === null) return undefined;
+	if (projection) {
+		const { adapter, rendered } = projection;
 		const envelope = extractCustomWidgetEnvelope(rendered, key);
 		if (envelope.bodyNodes.length === 0) return undefined;
 		const prefix = `${cardId}.`;
-		if (widget.component.handleTspEvent && options?.customWidgets) {
-			options.customWidgets.set(prefix, widget.component);
+		if (adapter.handleTspEvent && options?.customWidgets) {
+			options.customWidgets.set(prefix, adapter);
 		}
 		return {
 			id: cardId,
@@ -2037,10 +1970,6 @@ export function projectWidgetDrawerNode(
 
 	const lookup = getActiveThemeAnsiLookup(context.capabilities.dark);
 	const proseCols = Math.max(context.cols, PROSE_WIDGET_MIN_RENDER_COLS);
-	const drawerCols = Math.max(
-		20,
-		Math.floor(options?.bodyCols ?? Math.max(24, Math.min(54, Math.floor(context.cols * 0.36)))),
-	);
 	const entry = measureStandardWidget({
 		item: widget,
 		key,

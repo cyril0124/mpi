@@ -98,4 +98,10 @@ export class Loader extends Text {
 			this.ui.requestRender();
 		}
 	}
+
+	getTspLoaderSnapshot() {
+		const { message, renderIndicatorVerbatim: custom } = this;
+		const running = !!this.intervalId;
+		return { running, custom, frame: this.frames[this.currentFrame], message } as const;
+	}
 }

@@ -112,4 +112,9 @@ export class Text implements Component {
 
 		return result.length > 0 ? result : [""];
 	}
+
+	getTspTextSnapshot() {
+		const { text, paddingX, paddingY, customBgFn } = this;
+		return { text, paddingX, paddingY, customBgFn } as const;
+	}
 }

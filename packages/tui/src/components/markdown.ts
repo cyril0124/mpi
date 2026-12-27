@@ -1266,4 +1266,9 @@ export class Markdown implements Component {
 		}
 		return lines;
 	}
+
+	getTspMarkdownSnapshot() {
+		const { text, paddingX, paddingY, defaultTextStyle, theme, options } = this;
+		return { text, paddingX, paddingY, defaultTextStyle, theme, options } as const;
+	}
 }
