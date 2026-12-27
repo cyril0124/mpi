@@ -84,6 +84,7 @@ import type {
 	SessionShutdownEvent,
 	ToolCallEvent,
 	ToolCallEventResult,
+	ToolRendererResolveContext,
 	ToolRenderers,
 	ToolResultEvent,
 	ToolResultEventResult,
@@ -809,10 +810,14 @@ export class ExtensionRunner {
 	}
 
 	/** Renderers of calls to `toolName`: extension resolvers in load order, then `base`. */
-	resolveToolRenderers(toolName: string, base: () => ToolRenderers | undefined): ToolRenderers | undefined {
+	resolveToolRenderers(
+		toolName: string,
+		base: () => ToolRenderers | undefined,
+		context?: ToolRendererResolveContext,
+	): ToolRenderers | undefined {
 		const resolvers = this.extensions.flatMap((ext) => ext.toolRenderers ?? []);
 		const resolve = (index: number): ToolRenderers | undefined =>
-			index < resolvers.length ? resolvers[index](toolName, () => resolve(index + 1)) : base();
+			index < resolvers.length ? resolvers[index](toolName, () => resolve(index + 1), context) : base();
 		return resolve(0);
 	}
 

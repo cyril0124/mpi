@@ -948,6 +948,28 @@ describe("ExtensionRunner", () => {
 		expect(runner.resolveToolRenderers("b", () => ({ renderCall }))).toEqual({ renderCall });
 	});
 
+	it("forwards resolve context (including isTsp) to tool renderer resolvers", async () => {
+		const runtime = createExtensionRuntime();
+		const eventBus = createEventBus();
+		const renderCall = () => ({ render: () => [], invalidate: () => {} });
+		const observed: Array<boolean | undefined> = [];
+		const ext = await loadExtensionFromFactory(
+			(pi) =>
+				pi.registerToolRenderer((_toolName, next, context) => {
+					observed.push(context?.isTsp);
+					return context?.isTsp ? next() : { renderCall };
+				}),
+			tempDir,
+			eventBus,
+			runtime,
+		);
+		const runner = new ExtensionRunner([ext], runtime, tempDir, sessionManager, modelRegistry);
+
+		expect(runner.resolveToolRenderers("cron", () => undefined, { isTsp: true })).toBeUndefined();
+		expect(runner.resolveToolRenderers("cron", () => undefined, { isTsp: false })).toEqual({ renderCall });
+		expect(observed).toEqual([true, false]);
+	});
+
 	describe("boundary chaining", () => {
 		it("chains shared draft proposals and preserves omitted result fields", async () => {
 			const runtime = createExtensionRuntime();

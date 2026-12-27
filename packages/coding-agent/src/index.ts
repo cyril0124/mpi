@@ -187,6 +187,7 @@ export type {
 	ToolLoadout,
 	ToolLoadoutChanges,
 	ToolNamespace,
+	ToolRendererResolveContext,
 	ToolRendererResolver,
 	ToolRenderers,
 	ToolRenderResultOptions,

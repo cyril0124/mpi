@@ -2763,8 +2763,10 @@ export class InteractiveMode {
 	 * whatever this returns, so they never reach into the tool registry themselves.
 	 */
 	private getRegisteredToolDefinition(toolName: string) {
-		return this.session.extensionRunner.resolveToolRenderers(toolName, () =>
-			withBuiltInRenderers(toolName, this.session.getToolDefinition(toolName)),
+		return this.session.extensionRunner.resolveToolRenderers(
+			toolName,
+			() => withBuiltInRenderers(toolName, this.session.getToolDefinition(toolName)),
+			{ isTsp: this.tspHost?.bridge.isActive === true },
 		);
 	}
 
@@ -7721,6 +7723,7 @@ export class InteractiveMode {
 			setDialogBlocked: (blocked) => mode.programStatus?.setBlocked("extension-dialog", blocked),
 			shownTabId: (...args) => mode.shownTabId(...args),
 			isHomeActive: () => mode.homeSelection.active,
+			isTspActive: () => mode.tspHost?.bridge.isActive === true,
 			getLoadingTab: (id) => mode.tabManager?.get(id),
 			disposeActiveSelector: (...args) => mode.disposeActiveSelector(...args),
 			setupAutocompleteProvider: (...args) => mode.setupAutocompleteProvider(...args),

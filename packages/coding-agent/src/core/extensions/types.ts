@@ -328,6 +328,9 @@ export interface ExtensionUIContext {
 
 	/** Set tool output expansion state. */
 	setToolsExpanded(expanded: boolean): void;
+
+	/** True while the interactive host renders through Tern Surface Protocol (TSP). */
+	readonly isTsp?: boolean;
 }
 
 // ============================================================================
@@ -726,6 +729,11 @@ type AnyToolDefinition = ToolDefinition<any, any, any>;
 
 export type ToolRenderers = Pick<AnyToolDefinition, "renderShell" | "renderCall" | "renderResult">;
 
+export interface ToolRendererResolveContext {
+	/** True while the interactive host renders through Tern Surface Protocol (TSP). */
+	readonly isTsp?: boolean;
+}
+
 /**
  * Chooses how calls to a tool are drawn, including tools that are not registered. `next()` returns
  * the renderers the remaining resolvers, then the registered tool, would use.
@@ -733,6 +741,7 @@ export type ToolRenderers = Pick<AnyToolDefinition, "renderShell" | "renderCall"
 export type ToolRendererResolver = (
 	toolName: string,
 	next: () => ToolRenderers | undefined,
+	context?: ToolRendererResolveContext,
 ) => ToolRenderers | undefined;
 
 /**

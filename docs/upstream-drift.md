@@ -171,11 +171,13 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
 - `packages/coding-agent/src/core/resource-loader.ts`: `addExtensionPaths` and `removeExtensionPaths`
   on `ResourceLoader` / `DefaultResourceLoader` for temporary per-tab local extension reloads and
   rollback without mutating `settings.json`
-- `packages/coding-agent/src/core/extensions/runner.ts` reserves the MixCode palette and quit shortcuts.
+- `packages/coding-agent/src/core/extensions/types.ts`, `packages/coding-agent/src/core/extensions/index.ts`:
+  optional `isTsp` flag on `ExtensionUIContext`, `ToolRendererResolveContext`, and the optional third `context` argument on `ToolRendererResolver`
+- `packages/coding-agent/src/core/extensions/runner.ts`: reserves the MixCode palette and quit shortcuts, and forwards optional `ToolRendererResolveContext` through `resolveToolRenderers()`
 - `packages/coding-agent/src/modes/interactive/chat-viewport.ts`
 - `packages/coding-agent/src/main.ts`: the `status`/`ctl` CLI subcommand dispatch before `MIXCODE_PID` is overwritten, the `MIXCODE` host marker, the host pid in `MIXCODE_PID`, direct pre-load of the active persisted tab via `resolveStartupRestoreSession`, the shared `ResourceDiscoveryCache` and `skipModelRuntimeRefresh`, the per-tab `EventBus` registration, and the `--batch` invocation that reaches the interactive mode as `initialBatch` or the dry-run plan
 - `packages/coding-agent/src/core/session-manager.ts`: `getDefaultSessionDirPath` is exported
-- `packages/coding-agent/src/index.ts`: re-exports `getDefaultSessionDirPath` for embedders
+- `packages/coding-agent/src/index.ts`: re-exports `getDefaultSessionDirPath` and `ToolRendererResolveContext` for embedders
 - `packages/coding-agent/src/core/agent-session.ts`: request-scoped manual compaction model, the claim that marks compaction active before it aborts the running turn, the steering and follow-up queue splice, `resetLeafToRoot()` for `/reset`, `syncCacheWarmingMode()` (the warming reconcile without the settings write), the one-line `applyBashTabEnv` call that brackets per-tab `MIXCODE_TAB_TITLE` / `MIXCODE_FOCUSED_TAB_TITLE` around the winning `bash` tool, and the `notifySessionBashStart` / `notifySessionBashEnd` calls in `executeBash()` that feed multi-tab working status without altering `AgentSessionEvent`
 - `packages/coding-agent/src/core/settings-manager.ts`: a retained override layer (`applyOverrides`
   keeps its overrides across scope recompositions, and `clearOverrides` releases named fields)
@@ -263,7 +265,7 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
   `packages/tui/src/components/editor.ts`, `packages/tui/src/components/input.ts`, `packages/tui/src/components/select-list.ts`:
   protected overlay-stack and terminal-ownership hooks for `TuiTspRenderer`, TSP exports, `CancellableLoader.cancel()`, and TSP snapshot/edit/selection adapters on `Editor`, `Input`, and `SelectList`
 - `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/tui-renderer.ts`:
-  TSP renderer upgrade, `InteractiveModeTspHost` wiring, native picker hooks, composer image paste plumbing, and suspend/resume ack draining (TSP suspend tests live in `packages/coding-agent/test/mixcode/tsp-suspend.test.ts`)
+  TSP renderer upgrade, `InteractiveModeTspHost` wiring, `isTsp` forwarding to `ExtensionUiHost` and tool renderer resolution, native picker hooks, composer image paste plumbing, and suspend/resume ack draining (TSP suspend tests live in `packages/coding-agent/test/mixcode/tsp-suspend.test.ts`)
 - `packages/coding-agent/src/modes/interactive/components/bash-execution.ts`, `bordered-loader.ts`, `extension-editor.ts`, `extension-input.ts`, `extension-selector.ts`, `login-dialog.ts`, `oauth-selector.ts`, `settings-selector.ts`, `settings-submenu.ts`, `trust-selector.ts`:
   read-only `getTspSnapshot()` and `handleTsp*()` dialog adapters for native TSP projection
 - `packages/coding-agent/src/extensions/llama/ui.ts`, `packages/coding-agent/src/extensions/mcp/ui.ts`:

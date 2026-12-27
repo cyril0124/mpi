@@ -162,11 +162,13 @@
 - `packages/coding-agent/src/core/resource-loader.ts`：在 `ResourceLoader` / `DefaultResourceLoader`
   增加 `addExtensionPaths` 与 `removeExtensionPaths`，供标签页级临时本地扩展重载及失败回滚使用，
   不修改 `settings.json`
-- `packages/coding-agent/src/core/extensions/runner.ts` 为 MixCode 的命令面板和退出快捷键保留绑定。
+- `packages/coding-agent/src/core/extensions/types.ts`、`packages/coding-agent/src/core/extensions/index.ts`：
+  在 `ExtensionUIContext` 上增加可选 `isTsp` 字段，新增 `ToolRendererResolveContext`，并在 `ToolRendererResolver` 上增加可选第三个 `context` 参数
+- `packages/coding-agent/src/core/extensions/runner.ts`：为 MixCode 的命令面板和退出快捷键保留绑定，并在 `resolveToolRenderers()` 中透传可选的 `ToolRendererResolveContext`
 - `packages/coding-agent/src/modes/interactive/chat-viewport.ts`
 - `packages/coding-agent/src/main.ts`：在覆写 `MIXCODE_PID` 之前分发 `status`/`ctl` 子命令、`MIXCODE` 宿主标记、`MIXCODE_PID` 里的宿主进程 pid、通过 `resolveStartupRestoreSession` 直接启动上次活跃标签页、共享 `ResourceDiscoveryCache` 与 `skipModelRuntimeRefresh`、每标签 `EventBus` 的登记，以及以 `initialBatch` 或以 dry-run 计划到达交互模式的 `--batch` 调用
 - `packages/coding-agent/src/core/session-manager.ts`：导出 `getDefaultSessionDirPath`
-- `packages/coding-agent/src/index.ts`：为嵌入方再导出 `getDefaultSessionDirPath`
+- `packages/coding-agent/src/index.ts`：为嵌入方再导出 `getDefaultSessionDirPath` 与 `ToolRendererResolveContext`
 - `packages/coding-agent/src/core/agent-session.ts`：手动压缩请求独立指定模型，在 abort 当前轮次前就标记压缩已激活的 claim，steering 与 follow-up 队列的摘除，`/reset` 用的 `resetLeafToRoot()`，`syncCacheWarmingMode()`（不写设置文件的 warming 重调），一行 `applyBashTabEnv` 调用（为最终生效的 `bash` 工具注入标签页级 `MIXCODE_TAB_TITLE` / `MIXCODE_FOCUSED_TAB_TITLE`），以及 `executeBash()` 中的 `notifySessionBashStart` / `notifySessionBashEnd` 通知（用于同步多标签页 working 状态而不改动 `AgentSessionEvent`）
 - `packages/coding-agent/src/core/settings-manager.ts`：重新合并各作用域的设置时，保留 `applyOverrides` 写入的覆盖值。`clearOverrides` 可按字段移除覆盖值。
 - `packages/coding-agent/src/core/extensions/loader.ts`：在 Bun 下把首次扩展并行预热与导入委托给 `core/mixcode/bun-native-extension-loader.ts`，Bun 回退路径关闭 jiti 的 `tryNative` 并让 bun 发行版走 `virtualModules`，同时传入 `resolveJitiCacheDir()`
@@ -222,7 +224,7 @@
   `packages/tui/src/components/editor.ts`、`packages/tui/src/components/input.ts`、`packages/tui/src/components/select-list.ts`：
   供 `TuiTspRenderer` 使用的受保护浮层栈与终端所有权钩子、TSP 导出、`CancellableLoader.cancel()`，以及 `Editor`、`Input`、`SelectList` 上的 TSP 快照、编辑与选择适配方法
 - `packages/coding-agent/src/modes/interactive/interactive-mode.ts`、`packages/coding-agent/src/modes/interactive/tui-renderer.ts`：
-  TSP 渲染器升级、`InteractiveModeTspHost` 接线、原生选择器钩子、输入区图片粘贴接线、挂起/恢复 ack 排空（TSP 挂起测试位于 `packages/coding-agent/test/mixcode/tsp-suspend.test.ts`）
+  TSP 渲染器升级、`InteractiveModeTspHost` 接线、向 `ExtensionUiHost` 与工具渲染器解析透传 `isTsp`、原生选择器钩子、输入区图片粘贴接线、挂起/恢复 ack 排空（TSP 挂起测试位于 `packages/coding-agent/test/mixcode/tsp-suspend.test.ts`）
 - `packages/coding-agent/src/modes/interactive/components/bash-execution.ts`、`bordered-loader.ts`、`extension-editor.ts`、`extension-input.ts`、`extension-selector.ts`、`login-dialog.ts`、`oauth-selector.ts`、`settings-selector.ts`、`settings-submenu.ts`、`trust-selector.ts`：
   供原生 TSP 投影使用的只读 `getTspSnapshot()` 与 `handleTsp*()` 对话框适配方法
 - `packages/coding-agent/src/extensions/llama/ui.ts`、`packages/coding-agent/src/extensions/mcp/ui.ts`：

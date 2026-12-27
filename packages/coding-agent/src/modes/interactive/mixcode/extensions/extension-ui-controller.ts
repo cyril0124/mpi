@@ -117,6 +117,7 @@ export interface ExtensionUiHost {
 	setDialogBlocked?(blocked: TabInteraction["blocked"]): void;
 	shownTabId(): string | undefined;
 	isHomeActive(): boolean;
+	isTspActive?(): boolean;
 	getLoadingTab(tabId: string): { loading: boolean; loadingPhase?: TabLoadingPhase } | undefined;
 	disposeActiveSelector(): void;
 	setupAutocompleteProvider(): void;
@@ -236,6 +237,9 @@ export class ExtensionUiController {
 			...live,
 			get theme() {
 				return theme;
+			},
+			get isTsp() {
+				return live.isTsp;
 			},
 			notify: (message, type) => {
 				// A tab that owns the mounted transcript paints the notice at once, like the
@@ -827,6 +831,7 @@ export class ExtensionUiController {
 	 * bind passes its own tab as a getter because the runtime may not be registered yet.
 	 */
 	createExtensionUIContext(ownerTabId?: string | (() => string | undefined)): ExtensionUIContext {
+		const host = this.host;
 		const ownerTab = () => (typeof ownerTabId === "function" ? ownerTabId() : ownerTabId);
 		const dialogTabId = () => ownerTab() ?? this.host.shownTabId();
 		/**
@@ -1005,6 +1010,9 @@ export class ExtensionUiController {
 					return;
 				}
 				this.host.setToolsExpanded(expanded);
+			},
+			get isTsp() {
+				return host.isTspActive?.() === true;
 			},
 		};
 	}
