@@ -8,10 +8,12 @@ import {
 import {
 	CombinedAutocompleteProvider,
 	type Component,
+	Container,
 	type EditorComponent,
 	getKeybindings,
 	normalizeTspCapabilities,
 	type ProgramStatus,
+	Spacer,
 	setKeybindings,
 	type Terminal,
 	Text,
@@ -3618,5 +3620,181 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 			?.find((n) => n.k === "tool" && n.p?.name === "codemode")
 			?.c?.find((n) => n.id === nestedId);
 		expect(reopenedNested?.p?.collapsed).toBe(false);
+	});
+
+	it("trims TUI box padding rows and avoids 6-line clamping on running custom extension tools", () => {
+		const sm = SessionManager.inMemory("/tmp/running-custom-tool");
+		sm.appendMessage({ role: "user", content: "Run foreground subagent and search", timestamp: 1000 });
+		sm.appendMessage(
+			fauxAssistantMessage(
+				[
+					fauxToolCall(
+						"Agent",
+						{
+							subagent_type: "Explore",
+							description: "Inspect TSP tool folding and ctrl+b hint rendering across projector and Tern",
+						},
+						{ id: "call-agent-1" },
+					),
+					fauxToolCall("web_search", { queries: ["q1", "q2", "q3"] }, { id: "call-web-1" }),
+				],
+				{ stopReason: "toolUse" },
+			),
+		);
+
+		const fakeUi = { requestRender: vi.fn() } as unknown as TUI;
+		const agentComp = new ToolExecutionComponent(
+			"Agent",
+			"call-agent-1",
+			{
+				subagent_type: "Explore",
+				description: "Inspect TSP tool folding and ctrl+b hint rendering across projector and Tern",
+			},
+			{},
+			{
+				renderCall: (args, t) =>
+					new Text(
+						`▸ ${t.fg("toolTitle", t.bold((args as { subagent_type: string }).subagent_type))}  ${t.fg("muted", (args as { description: string }).description)}`,
+						0,
+						0,
+					),
+				renderResult: (_result, { isPartial }, t) => {
+					if (isPartial) {
+						const box = new Container();
+						box.addChild(
+							new Text(`${t.fg("accent", "⠋")} ${t.fg("dim", "haiku · ↻3 · 5 tool uses · 33.8k tokens")}`, 0, 0),
+						);
+						box.addChild(
+							new Text(
+								t.fg(
+									"dim",
+									"  ⎿  Reading packages/coding-agent/src/modes/interactive/mixcode/tsp/chat-projector.ts and checking preview clamping…",
+								),
+								0,
+								0,
+							),
+						);
+						box.addChild(new Text(t.fg("dim", "     (ctrl+b to run in background)"), 0, 0));
+						return box;
+					}
+					return new Text(t.fg("dim", "  ⎿  Done"), 0, 0);
+				},
+			},
+			fakeUi,
+			"/tmp/running-custom-tool",
+		);
+		agentComp.markExecutionStarted();
+		agentComp.updateResult(
+			{ content: [{ type: "text", text: "5 tool uses..." }], details: { status: "running" }, isError: false },
+			true,
+		);
+
+		// A second custom tool with an internal Spacer(1) between sections verifies internal blank rows stay intact.
+		const webComp = new ToolExecutionComponent(
+			"web_search",
+			"call-web-1",
+			{ queries: ["q1", "q2", "q3"] },
+			{},
+			{
+				renderCall: (_args, t) => new Text(`${t.fg("toolTitle", "web_search")}\n  "q1"\n  "q2"\n  "q3"`, 0, 0),
+				renderResult: (_result, { isPartial }, t) => {
+					if (!isPartial) return new Text("Done", 0, 0);
+					const c = new Container();
+					c.addChild(new Spacer(1));
+					c.addChild(new Text(`${t.fg("warning", "Open curator:")}\n  ctrl+k reopens`, 0, 0));
+					return c;
+				},
+			},
+			fakeUi,
+			"/tmp/running-custom-tool",
+		);
+		webComp.markExecutionStarted();
+		webComp.updateResult({ content: [{ type: "text", text: "waiting..." }], isError: false }, true);
+
+		const strip = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "");
+		const projector = new TspChatProjector();
+		const runningRes = projector.project({
+			session: makeFakeSession(sm),
+			tabId: "t1",
+			activeTools: new Map<string, ActiveToolSnapshot>([
+				[
+					"call-agent-1",
+					{
+						toolCallId: "call-agent-1",
+						toolName: "Agent",
+						args: {
+							subagent_type: "Explore",
+							description: "Inspect TSP tool folding and ctrl+b hint rendering across projector and Tern",
+						},
+						isPartial: true,
+						isError: false,
+						customComponent: agentComp,
+					},
+				],
+				[
+					"call-web-1",
+					{
+						toolCallId: "call-web-1",
+						toolName: "web_search",
+						args: { queries: ["q1", "q2", "q3"] },
+						isPartial: true,
+						isError: false,
+						customComponent: webComp,
+					},
+				],
+			]),
+			toolOutputExpanded: false,
+			hideThinkingBlock: true,
+			context: makeContext(),
+		});
+
+		const runningAgent = runningRes.nodes.find((n) => n.k === "tool" && n.p?.name === "Agent")!;
+		expect(runningAgent.p?.status).toBe("running");
+		expect(runningAgent.p?.preview).toEqual({ lines: 24 });
+		const agentLines = (runningAgent.c?.[0]?.p?.lines as string[]).map(strip);
+		expect(agentLines[0]!.trim()).toContain("Explore");
+		expect(agentLines[agentLines.length - 1]!.trim()).toBe("(ctrl+b to run in background)");
+
+		const runningWeb = runningRes.nodes.find((n) => n.k === "tool" && n.p?.name === "web_search")!;
+		expect(runningWeb.p?.preview).toEqual({ lines: 24 });
+		const webLines = (runningWeb.c?.[0]?.p?.lines as string[]).map(strip);
+		expect(webLines[0]!.trim()).toBe("web_search");
+		expect(webLines[webLines.length - 1]!.trim()).toBe("ctrl+k reopens");
+		// Internal blank separator row between call queries and curator result is preserved.
+		expect(webLines.slice(1, -1).some((l) => l.trim().length === 0)).toBe(true);
+
+		// Once settled, preview returns to the normal 6-line cap while keeping trimmed outer rows.
+		agentComp.updateResult(
+			{
+				content: [{ type: "text", text: "Done" }],
+				details: { status: "completed" },
+				isError: false,
+				durationMs: 3200,
+			},
+			false,
+		);
+		sm.appendMessage({
+			role: "toolResult",
+			toolCallId: "call-agent-1",
+			toolName: "Agent",
+			content: [fauxText("Done")],
+			isError: false,
+			timestamp: 4200,
+			durationMs: 3200,
+		});
+		const settledRes = projector.project({
+			session: makeFakeSession(sm),
+			tabId: "t1",
+			resolveCustomToolComponent: (id) => (id === "call-agent-1" ? agentComp : undefined),
+			toolOutputExpanded: false,
+			hideThinkingBlock: true,
+			context: makeContext(),
+		});
+		const settledAgent = settledRes.nodes.find((n) => n.k === "tool" && n.p?.name === "Agent")!;
+		expect(settledAgent.p?.status).toBe("done");
+		expect(settledAgent.p?.preview).toEqual({ lines: 6 });
+		const settledLines = (settledAgent.c?.[0]?.p?.lines as string[]).map(strip);
+		expect(settledLines[0]!.trim()).toContain("Explore");
+		expect(settledLines[settledLines.length - 1]!.trim()).toContain("Done");
 	});
 });

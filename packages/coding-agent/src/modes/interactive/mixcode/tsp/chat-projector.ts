@@ -459,9 +459,7 @@ function projectExtensionComponent(
 		}
 	}
 
-	const lines = sanitizeTuiRows(renderedComp.render(cols));
-	while (lines.length > 0 && stripAnsi(lines[0]!).trim().length === 0) lines.shift();
-	while (lines.length > 0 && stripAnsi(lines[lines.length - 1]!).trim().length === 0) lines.pop();
+	const lines = trimOuterBlankRows(sanitizeTuiRows(renderedComp.render(cols)));
 	if (lines.length === 0) return { node: undefined, approxLines: 1 };
 	return {
 		node: {
@@ -471,6 +469,17 @@ function projectExtensionComponent(
 		},
 		approxLines: lines.length,
 	};
+}
+
+/** Generous preview cap for running custom tools whose renderers already produce collapsed live progress and key hints. */
+const RUNNING_CUSTOM_TOOL_PREVIEW_LINES = 24;
+
+function trimOuterBlankRows(lines: string[]): string[] {
+	let start = 0;
+	let end = lines.length;
+	while (start < end && stripAnsi(lines[start]!).trim().length === 0) start += 1;
+	while (end > start && stripAnsi(lines[end - 1]!).trim().length === 0) end -= 1;
+	return start === 0 && end === lines.length ? lines : lines.slice(start, end);
 }
 
 const TOOL_VERB_TITLES: Readonly<Record<string, string>> = {
@@ -4381,7 +4390,7 @@ export class TspChatProjector {
 			}
 			if (!projectedNative) {
 				const cols = Math.max(20, Math.min(context.cols - 8, 92));
-				const lines = sanitizeTuiRows(comp.render(cols));
+				const lines = trimOuterBlankRows(sanitizeTuiRows(comp.render(cols)));
 				if (lines.length > 0) {
 					bodyChildren.push({ id: `${toolId}.rows`, k: "rows", p: { lines, cols } });
 				}
@@ -4498,7 +4507,14 @@ export class TspChatProjector {
 		const hasNestedDiff = bodyChildren.some((child) => child.k === "tool");
 		const title = TOOL_VERB_TITLES[tool.toolName] ?? tool.toolName;
 		const access = TOOL_ACCESS_KINDS[tool.toolName] ?? (hasNestedDiff ? "write" : undefined);
-		const preview = bodyChildren.length === 0 || isBuiltInRead ? undefined : isShell ? { tail: 6 } : { lines: 6 };
+		const preview =
+			bodyChildren.length === 0 || isBuiltInRead
+				? undefined
+				: isShell
+					? { tail: 6 }
+					: tool.isPartial && tool.customComponent
+						? { lines: RUNNING_CUSTOM_TOOL_PREVIEW_LINES }
+						: { lines: 6 };
 		let age: number | undefined;
 		if (tool.isPartial) {
 			if (tool.startedAtMs !== undefined) {
