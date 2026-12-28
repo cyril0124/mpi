@@ -769,6 +769,119 @@ describe("TuiTspRenderer incremental diff, flow control, and lifecycle", () => {
 		assert.deepEqual(live, ["e", "x", "d", "a", "y", "c"]);
 	});
 
+	it("remounts the active inline surface atomically after gone and resumes incremental input", (t) => {
+		const inner = new MockTerminal();
+		const adapter = new TspTerminalAdapter(inner, {
+			capabilities: normalizeTspCapabilities({ r: "hello", v: 1, features: ["styles", "adopt"], credits: 1 }),
+		});
+		const renderer = new TuiTspRenderer(adapter);
+		let draft = "before";
+		renderer.setSurfaceProvider({
+			getStylesheets: () => [{ name: "base", css: ".chat { color: red; }" }],
+			buildInlineDocument: () => ({
+				main: [{ id: "chat", k: "md", p: { text: "History" } }],
+				dock: [{ id: "input", k: "editor", p: { text: draft } }],
+				focusId: "input",
+				stylesheets: [{ name: "draft", css: ".draft { color: blue; }" }],
+			}),
+		});
+		renderer.start();
+		t.after(() => renderer.stop());
+		renderer.switchInlineSurface("mpi-tab-13");
+		renderer.renderNow();
+		draft = "pending";
+		renderer.renderNow();
+		const before = inner.written.length;
+		inner.onInput?.('\x1b_tsp;e;{"ev":"resize","sf":"mpi-tab-13","cols":74}\x1b\\');
+		inner.onInput?.('\x1b_tsp;e;{"ev":"gone","sf":"mpi-tab-13","ids":["mpi-tab-13"]}\x1b\\');
+		renderer.renderNow();
+		assert.equal(inner.written.length, before + 1);
+		const reopened = parseFrames(inner.written.slice(before));
+		assert.deepEqual(
+			reopened.map((m) => m.verb),
+			["o", "s", "s", "f"],
+		);
+		assert.equal(reopened[0]!.body.mode, "inline");
+		assert.equal(reopened[0]!.body.id, "mpi-tab-13");
+		const frame = reopened.at(-1)!.body;
+		assert.equal(frame.s, 2);
+		const ops = frame.ops as TspFrameOp[];
+		assert.ok(ops.some((op) => op[0] === "add" && op[1] === "main"));
+		assert.ok(ops.some((op) => op[0] === "add" && op[1] === "dock" && op[4].c?.[0]?.p?.text === draft));
+		assert.ok(ops.some((op) => op[0] === "focus" && op[1] === "input"));
+
+		draft += "!";
+		renderer.renderNow();
+		inner.onInput?.('\x1b_tsp;e;{"ev":"ack","sf":"mpi-tab-13","s":1}\x1b\\');
+		assert.equal(inner.written.length, before + 1);
+		inner.onInput?.('\x1b_tsp;e;{"ev":"ack","sf":"mpi-tab-13","s":2}\x1b\\');
+		assert.deepEqual(parseFrames(inner.written.slice(before + 1))[0]?.body.ops, [["text", "input", "append", "!"]]);
+	});
+
+	it("keeps Home on top across delayed inline acks and rebuilds a lost tab only when Home closes", (t) => {
+		const inner = new MockTerminal();
+		const adapter = new TspTerminalAdapter(inner, {
+			capabilities: normalizeTspCapabilities({ r: "hello", v: 1, features: ["adopt"], credits: 1 }),
+		});
+		const renderer = new TuiTspRenderer(adapter);
+		let text = "working";
+		renderer.setSurfaceProvider({
+			buildInlineDocument: () => ({ main: [{ id: "chat", k: "md", p: { text } }] }),
+			buildScreenDocument: () => ({ main: [{ id: "home", k: "text", p: { text } }] }),
+		});
+		renderer.start();
+		t.after(() => renderer.stop());
+		renderer.switchInlineSurface("mpi-tab-10");
+		renderer.renderNow();
+		text = "busy";
+		renderer.renderNow();
+		renderer.openScreenSurface("Home");
+		renderer.renderNow();
+		const before = inner.written.length;
+		inner.onInput?.('\x1b_tsp;e;{"ev":"ack","sf":"mpi-tab-10","s":1}\x1b\\');
+		inner.onInput?.('\x1b_tsp;e;{"ev":"ack","sf":"mpi-screen","s":1}\x1b\\');
+		inner.onInput?.('\x1b_tsp;e;{"ev":"gone","sf":"mpi-tab-10","ids":["mpi-tab-10"]}\x1b\\');
+		text = "done";
+		renderer.renderNow();
+		assert.deepEqual(
+			parseFrames(inner.written.slice(before)).map((m) => m.body.sf),
+			["mpi-screen"],
+		);
+		renderer.closeScreenSurface();
+		renderer.renderNow();
+		assert.deepEqual(
+			parseFrames(inner.written.slice(before)).map((m) => m.verb),
+			["f", "x", "o", "f"],
+		);
+		renderer.switchInlineSurface("mpi-main");
+		renderer.renderNow();
+		assert.equal(parseFrames(inner.written).at(-1)?.body.sf, "mpi-main");
+	});
+
+	it("does not adopt a discarded outgoing tab or reopen a surface during shutdown", (t) => {
+		const inner = new MockTerminal();
+		const adapter = new TspTerminalAdapter(inner, {
+			capabilities: normalizeTspCapabilities({ r: "hello", v: 1, features: ["adopt"] }),
+		});
+		const renderer = new TuiTspRenderer(adapter);
+		renderer.setSurfaceProvider({ buildInlineDocument: () => ({ main: [{ id: "body", k: "text" }] }) });
+		renderer.start();
+		t.after(() => renderer.stop());
+		renderer.renderNow();
+		renderer.switchInlineSurface("other");
+		inner.onInput?.('\x1b_tsp;e;{"ev":"gone","sf":"mpi-main","ids":["mpi-main"]}\x1b\\');
+		renderer.renderNow();
+		const before = inner.written.length;
+		renderer.switchInlineSurface("mpi-main");
+		renderer.renderNow();
+		assert.equal(parseFrames(inner.written.slice(before))[0]?.body.mode, "inline");
+		inner.onInput?.('\x1b_tsp;e;{"ev":"gone","sf":"mpi-main","ids":["mpi-main"]}\x1b\\');
+		const lost = inner.written.length;
+		renderer.stop();
+		renderer.renderNow();
+		assert.deepEqual(parseFrames(inner.written.slice(lost)), []);
+	});
+
 	it("switches inline surfaces with adopt:true without resending main and recovers cleanly on gone", () => {
 		const inner = new MockTerminal();
 		const adapter = new TspTerminalAdapter(inner, {
@@ -821,7 +934,6 @@ describe("TuiTspRenderer incremental diff, flow control, and lifecycle", () => {
 			coldMsgs.map((m) => m.verb),
 			["o", "s", "f"],
 		);
-		inner.onInput?.('\x1b_tsp;e;{"ev":"ack","sf":"mpi-tab-1","s":1}\x1b\\');
 
 		// Switching back to tab A adopts `mpi-main`: `o` and `f` land in one write, `main` is NOT resent.
 		const beforeAdopt = inner.written.length;
@@ -873,6 +985,7 @@ describe("TuiTspRenderer incremental diff, flow control, and lifecycle", () => {
 		current = "b";
 		renderer.switchInlineSurface("mpi-tab-1");
 		renderer.renderNow();
+		inner.onInput?.('\x1b_tsp;e;{"ev":"ack","sf":"mpi-tab-1","s":1}\x1b\\');
 		inner.onInput?.('\x1b_tsp;e;{"ev":"gone","ids":["mpi-tab-1"]}\x1b\\');
 		const beforeRecoverWrite = inner.written.length;
 		renderer.renderNow();

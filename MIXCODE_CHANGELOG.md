@@ -24,6 +24,7 @@ point `## [Unreleased]` at the new tag.
 ### Fixed
 
 - TSP input accepts events larger than 2 MiB. Unknown verbs and the tails of oversized messages no longer reach the keyboard handler.
+- Fixed a freeze after rapid tab switches or resizes in Tern when the terminal discarded the active `inline` surface.
 
 ### Removed
 

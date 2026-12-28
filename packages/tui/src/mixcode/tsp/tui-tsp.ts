@@ -335,6 +335,20 @@ export class TuiTspRenderer extends TuiBase {
 		}
 	}
 
+	private discardInlineSurface(state: InlineSurfaceState): void {
+		// Tern can drop a tab's anchor while the renderer is still running, even under Home.
+		// Invalidate the terminal copy, not the renderer's lifetime. The next inline frame
+		// reopens it atomically with the document, after any covering screen has closed.
+		if (this.liveInlineSurfaceId === state.surfaceId) this.liveInlineSurfaceId = undefined;
+		state.openedOnce = false;
+		state.adoptable = false;
+		state.pendingAdopt = false;
+		state.stylesSent = false;
+		state.dynamicStyles.clear();
+		this.prepareInlineActivation(state);
+		if (state === this.activeInline && this.inlineOpen) this.requestRender(true);
+	}
+
 	private prepareInlineActivation(state: InlineSurfaceState): void {
 		if (this.liveInlineSurfaceId === state.surfaceId) return;
 		state.lastAckedSeq = state.seq;
@@ -633,10 +647,12 @@ export class TuiTspRenderer extends TuiBase {
 			this.activeInline.lastAckedSeq = this.activeInline.seq;
 			this.activeInline.adoptable = false;
 			this.activeInline.pendingAdopt = false;
-			const closeId = this.liveInlineSurfaceId ?? this.inlineSurfaceId;
+			const closeId = this.liveInlineSurfaceId;
 			this.liveInlineSurfaceId = undefined;
-			const wire = encodeTspCloseSurface(closeId, keepInline, this.capabilities.apc);
-			this.writeWire(wire, "x", {}, { id: closeId, keep: keepInline });
+			if (closeId) {
+				const wire = encodeTspCloseSurface(closeId, keepInline, this.capabilities.apc);
+				this.writeWire(wire, "x", {}, { id: closeId, keep: keepInline });
+			}
 			this.activeInline.differ.reset();
 		}
 		for (const [id, state] of this.inlineSurfaces) {
@@ -695,12 +711,13 @@ export class TuiTspRenderer extends TuiBase {
 			const maxCredits = Math.max(1, this.capabilities.credits);
 			if (event.sf === this.inlineSurfaceId) {
 				const state = this.activeInline;
-				state.pendingAdopt = false;
+				const previousAck = state.lastAckedSeq;
 				if (ackSeq !== undefined) {
 					state.lastAckedSeq = Math.max(state.lastAckedSeq, Math.min(ackSeq, state.seq));
 				} else {
 					state.lastAckedSeq = Math.min(state.seq, state.lastAckedSeq + 1);
 				}
+				if (state.lastAckedSeq > previousAck) state.pendingAdopt = false;
 				if (state.pendingFlush && this.getInlineInFlight(state) < maxCredits) {
 					state.pendingFlush = false;
 					this.flushInlineFrame();
@@ -743,39 +760,13 @@ export class TuiTspRenderer extends TuiBase {
 
 		if (event.ev === "gone" && Array.isArray(event.ids)) {
 			const ids = event.ids as string[];
-			// An adopt attempt whose closed surface was already evicted emits `gone` without `sf`.
 			if (event.sf === undefined) {
+				// A failed adopt has no sf. A late failure must not reset a newer live document.
 				for (const id of ids) {
 					const state = this.inlineSurfaces.get(id);
-					if (!state) continue;
-					const recoverActiveAdopt = state === this.activeInline && this.inlineOpen && state.pendingAdopt;
-					state.adoptable = false;
-					state.pendingAdopt = false;
-					state.stylesSent = false;
-					state.dynamicStyles.clear();
-					state.differ.reset();
-					if (recoverActiveAdopt) {
-						// Re-open fresh and push the full document in one write so the user never sees a blank pane.
-						if (this.liveInlineSurfaceId === state.surfaceId) {
-							this.liveInlineSurfaceId = undefined;
-						}
-						this.prepareInlineActivation(state);
-						this.requestRender(true);
+					if (state && (state.pendingAdopt || this.liveInlineSurfaceId !== id)) {
+						this.discardInlineSurface(state);
 					}
-				}
-			} else if (event.sf === this.inlineSurfaceId) {
-				if (ids.includes(this.inlineSurfaceId)) {
-					this.inlineOpen = false;
-					if (this.liveInlineSurfaceId === this.inlineSurfaceId) {
-						this.liveInlineSurfaceId = undefined;
-					}
-					this.activeInline.adoptable = false;
-					this.activeInline.pendingAdopt = false;
-					this.activeInline.stylesSent = false;
-					this.activeInline.dynamicStyles.clear();
-					this.activeInline.differ.reset();
-				} else {
-					this.activeInline.differ.markGone(ids);
 				}
 			} else if (event.sf === this.screenSurfaceId) {
 				if (ids.includes(this.screenSurfaceId)) {
@@ -786,17 +777,10 @@ export class TuiTspRenderer extends TuiBase {
 					this.screenDiffer.markGone(ids);
 				}
 			} else if (typeof event.sf === "string") {
-				const bg = this.inlineSurfaces.get(event.sf);
-				if (bg) {
-					if (ids.includes(bg.surfaceId)) {
-						bg.adoptable = false;
-						bg.pendingAdopt = false;
-						bg.stylesSent = false;
-						bg.dynamicStyles.clear();
-						bg.differ.reset();
-					} else {
-						bg.differ.markGone(ids);
-					}
+				const state = this.inlineSurfaces.get(event.sf);
+				if (state) {
+					if (ids.includes(state.surfaceId)) this.discardInlineSurface(state);
+					else state.differ.markGone(ids);
 				}
 			}
 		}
@@ -946,7 +930,8 @@ export class TuiTspRenderer extends TuiBase {
 	}
 
 	private flushInlineFrame(): void {
-		if (this.stopped || !this.inlineOpen || this.suspended) return;
+		// A delayed inline ack can release a queued flush after Home has opened.
+		if (this.stopped || !this.inlineOpen || this.screenOpen || this.suspended) return;
 		const maxCredits = Math.max(1, this.capabilities.credits);
 		const initialNeedsActivate = this.liveInlineSurfaceId !== this.activeInline.surfaceId;
 		if (!initialNeedsActivate && this.getInlineInFlight(this.activeInline) >= maxCredits) {
