@@ -1641,7 +1641,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			? Math.max(24, Math.floor(context.cols * drawerLayout.leftRatio))
 			: undefined;
 		const widgets = this.host.getTabWidgets();
-		const visibleInlineWidgets = drawerOpen ? undefined : widgets;
+		const visibleInlineWidgets = drawerOpen || inVimMode ? undefined : widgets;
 		const composerFocused =
 			!inVimMode &&
 			!this.activeOverlay &&

@@ -2756,6 +2756,25 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 		renderer.start();
 		renderer.renderNow();
 
+		let vimActive = false;
+		editor.setCardChrome(() => ({ title: "Prompt", contextText: "", vimMode: vimActive }));
+		const context = {
+			cols: 140,
+			rows: 48,
+			dark: true,
+			reduceMotion: false,
+			hour12: false,
+			registerBlob: () => "blob:1",
+			capabilities: caps,
+		};
+		const hasDockWidgets = () =>
+			bridge.buildInlineDocument(context, []).dock?.some((node) => node.id === "mpi.dock.widgets");
+		expect(hasDockWidgets()).toBe(true);
+		vimActive = true;
+		expect(hasDockWidgets()).toBe(false);
+		vimActive = false;
+		expect(hasDockWidgets()).toBe(true);
+
 		// 1. Click second job row in Dock.
 		peer.onInput?.(
 			`\x1b_tsp;e;${JSON.stringify({
