@@ -56,7 +56,7 @@ export function projectTspDisplay(component: Component, id: string, context: Tsp
 		if (!snapshot.text.trim() || snapshot.text.includes("\x1b")) return undefined;
 		const { paddingX, paddingY } = snapshot;
 		const text = snapshot.text.replace(/\t/g, "   ");
-		return padded({ id, k: "md", p: { text } }, paddingX, paddingY, paddingY, kinds);
+		return padded({ id, k: "md", p: { text, icons: true } }, paddingX, paddingY, paddingY, kinds);
 	}
 	if (component instanceof Spacer && component.render === Spacer.prototype.render && kinds.has("spacer")) {
 		return spacer(id, component.render(context.cols).length);

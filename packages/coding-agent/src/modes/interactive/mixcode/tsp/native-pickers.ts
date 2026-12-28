@@ -1718,6 +1718,7 @@ export function createTspSessionPicker(options: SessionPickerOptions): ActiveTsp
 export interface TreePickerOptions {
 	readonly roots: readonly SessionTreeNode[];
 	readonly currentLeafId: string | null;
+	readonly initialSelectedId?: string;
 	readonly onSelect: (entryId: string) => void;
 	readonly onClose: () => void;
 }
@@ -1745,7 +1746,6 @@ interface FlattenedTreeRow {
 	readonly detail: string;
 	readonly fullText: string;
 	readonly role: string;
-	readonly depth: number;
 }
 
 function extractTreeTextContent(content: unknown): string {
@@ -1761,14 +1761,10 @@ function extractTreeTextContent(content: unknown): string {
 
 function flattenTree(nodes: readonly SessionTreeNode[]): FlattenedTreeRow[] {
 	const out: FlattenedTreeRow[] = [];
-	const stack: Array<readonly [SessionTreeNode, number]> = [];
-	for (let i = nodes.length - 1; i >= 0; i--) {
-		stack.push([nodes[i]!, 0]);
-	}
+	const stack = [...nodes].reverse();
 	while (stack.length > 0) {
-		const [node, depth] = stack.pop()!;
+		const node = stack.pop()!;
 		const entry = node.entry;
-		const indent = depth > 0 ? `${"  ".repeat(Math.min(depth, 6))}↳ ` : "";
 		let preview: string = entry.type;
 		let fullText = "";
 		let role: string = entry.type;
@@ -1816,14 +1812,13 @@ function flattenTree(nodes: readonly SessionTreeNode[]): FlattenedTreeRow[] {
 			messageRole,
 			isHiddenAssistantToolOnly,
 			labelTag: node.label,
-			label: `${indent}${preview}`,
+			label: preview,
 			detail: entry.id.slice(0, 8),
 			fullText,
 			role,
-			depth,
 		});
 		for (let i = node.children.length - 1; i >= 0; i--) {
-			stack.push([node.children[i]!, depth + 1]);
+			stack.push(node.children[i]!);
 		}
 	}
 	return out;
@@ -1848,11 +1843,68 @@ function rowMatchesTreeFilter(row: FlattenedTreeRow, mode: TreeFilterMode, curre
 	}
 }
 
+interface TreeSegment {
+	readonly depth: number;
+	readonly open?: boolean;
+}
+
+function layoutTreeRows(
+	rows: readonly FlattenedTreeRow[],
+	rowById: ReadonlyMap<string, FlattenedTreeRow>,
+	collapsed: ReadonlySet<string>,
+) {
+	// Filtering and truncation can hide intermediate parents.
+	const parents = new Map<string, string | null>();
+	const childCounts = new Map<string, number>();
+	const firstChild = new Map<string, string>();
+	for (const row of rows) {
+		let parent = row.parentId;
+		while (parent !== null && !parents.has(parent)) parent = rowById.get(parent)?.parentId ?? null;
+		parents.set(row.id, parent);
+		if (parent !== null) {
+			if (!firstChild.has(parent)) firstChild.set(parent, row.id);
+			childCounts.set(parent, (childCounts.get(parent) ?? 0) + 1);
+		}
+	}
+
+	// A linear conversation stays at one depth until it forks.
+	const segments = new Map<string, TreeSegment>();
+	for (const [id, parent] of parents) {
+		const ancestor = parent === null ? undefined : segments.get(parent);
+		if (parent !== null && (!ancestor || ancestor.open === false)) continue;
+		const startsBranch = parent !== null && (childCounts.get(parent) ?? 0) > 1;
+		const depth = (ancestor?.depth ?? 0) + (startsBranch ? 1 : 0);
+		const foldable = (parent === null || startsBranch) && childCounts.has(id);
+		segments.set(id, { depth, ...(foldable ? { open: !collapsed.has(id) } : {}) });
+	}
+	function jump(id: string, direction: "up" | "down"): string {
+		let current = id;
+		while (true) {
+			if (direction === "up") {
+				const parent = parents.get(current);
+				if (!parent || (current !== id && (childCounts.get(parent) ?? 0) > 1)) return current;
+				current = parent;
+			} else {
+				const child = firstChild.get(current);
+				if (!child || !segments.has(child)) return current;
+				if ((childCounts.get(current) ?? 0) > 1) return child;
+				current = child;
+			}
+		}
+	}
+	return { segments, jump };
+}
+
 export function createTspTreePicker(options: TreePickerOptions): ActiveTspNativeOverlay {
 	const MAX_TREE_PICKER_ITEMS = 200;
 	const allRows = flattenTree(options.roots);
 	const rowById = new Map(allRows.map((r) => [r.id, r]));
 	const currentLeafIds = options.currentLeafId ? ([options.currentLeafId] as const) : undefined;
+	const currentPath = new Set<string>();
+	for (let id = options.currentLeafId; id !== null; id = rowById.get(id)?.parentId ?? null) {
+		currentPath.add(id);
+	}
+	const collapsed = new Set<string>();
 	let filterMode: TreeFilterMode = "default";
 	let query = "";
 
@@ -1876,6 +1928,8 @@ export function createTspTreePicker(options: TreePickerOptions): ActiveTspNative
 				readonly query: string;
 				readonly rows: readonly FlattenedTreeRow[];
 				readonly rowById: ReadonlyMap<string, FlattenedTreeRow>;
+				readonly segments: ReadonlyMap<string, TreeSegment>;
+				readonly jump?: (id: string, direction: "up" | "down") => string;
 				readonly ids: readonly string[];
 				readonly items: readonly Record<string, unknown>[];
 				readonly totalMatched: number;
@@ -1900,6 +1954,10 @@ export function createTspTreePicker(options: TreePickerOptions): ActiveTspNative
 			}
 			rows = sliced;
 		}
+		// Fuzzy results are relevance ordered, not a subtree. Search must also reach folded entries.
+		const layout = query ? undefined : layoutTreeRows(rows, rowById, collapsed);
+		const segments = layout?.segments ?? new Map<string, TreeSegment>();
+		if (!query && collapsed.size) rows = rows.filter((row) => segments.has(row.id));
 		const ids: string[] = [];
 		const visibleById = new Map<string, FlattenedTreeRow>();
 		const items = rows.map((r) => {
@@ -1909,6 +1967,8 @@ export function createTspTreePicker(options: TreePickerOptions): ActiveTspNative
 			return {
 				id: r.id,
 				label: r.label,
+				...segments.get(r.id),
+				...(currentPath.has(r.id) ? { dot: "accent" } : {}),
 				detail: r.detail,
 				icon: visual.icon,
 				...(visual.tone ? { tone: visual.tone } : {}),
@@ -1920,6 +1980,8 @@ export function createTspTreePicker(options: TreePickerOptions): ActiveTspNative
 			query,
 			rows,
 			rowById: visibleById,
+			segments,
+			jump: layout?.jump,
 			ids,
 			items,
 			totalMatched: matched.length,
@@ -1938,7 +2000,7 @@ export function createTspTreePicker(options: TreePickerOptions): ActiveTspNative
 		return view.ids[view.ids.length - 1]!;
 	};
 
-	let selectedId = findNearestVisibleId(options.currentLeafId, getView());
+	let selectedId = findNearestVisibleId(options.initialSelectedId ?? options.currentLeafId, getView());
 	const ensureSelection = (view: ReturnType<typeof getView>) => {
 		if (!view.rowById.has(selectedId)) {
 			selectedId = findNearestVisibleId(selectedId || options.currentLeafId, view);
@@ -1950,7 +2012,16 @@ export function createTspTreePicker(options: TreePickerOptions): ActiveTspNative
 		ensureSelection(getView());
 	};
 
+	const setBranchOpen = (open: boolean) => {
+		const segment = getView().segments.get(selectedId);
+		if (segment?.open === undefined || segment.open === open) return;
+		if (open) collapsed.delete(selectedId);
+		else collapsed.add(selectedId);
+		cachedView = undefined;
+	};
+
 	const activate = (entryId: string) => {
+		if (!getView().rowById.has(entryId)) return;
 		options.onClose();
 		options.onSelect(entryId);
 	};
@@ -1962,6 +2033,12 @@ export function createTspTreePicker(options: TreePickerOptions): ActiveTspNative
 			const view = getView();
 			ensureSelection(view);
 			const selectedRow = view.rowById.get(selectedId);
+			const open = view.segments.get(selectedId)?.open;
+			let actions: readonly { id: string; label: string }[] = STANDARD_PICKER_ACTIONS;
+			if (open !== undefined) {
+				const toggle = open ? { id: "collapse", label: "Collapse" } : { id: "expand", label: "Expand" };
+				actions = [toggle, ...STANDARD_PICKER_ACTIONS];
+			}
 			const previewChildren: TspNode[] = selectedRow
 				? [
 						{
@@ -1978,6 +2055,8 @@ export function createTspTreePicker(options: TreePickerOptions): ActiveTspNative
 				k: "picker",
 				p: {
 					size: "lg",
+					layout: "tree",
+					tap: "select",
 					density: "snug",
 					preview: "side",
 					icon: "git-branch",
@@ -1994,7 +2073,7 @@ export function createTspTreePicker(options: TreePickerOptions): ActiveTspNative
 					scopes,
 					scope: filterMode,
 					empty: "No matching entries",
-					actions: STANDARD_PICKER_ACTIONS,
+					actions,
 					items: view.items,
 				},
 				...(previewChildren.length > 0 ? { c: previewChildren } : {}),
@@ -2008,11 +2087,7 @@ export function createTspTreePicker(options: TreePickerOptions): ActiveTspNative
 				return true;
 			}
 			if (event.ev === "select" && typeof event.item === "string") {
-				if (event.item === selectedId) {
-					activate(event.item);
-				} else {
-					selectedId = event.item;
-				}
+				if (getView().rowById.has(event.item)) selectedId = event.item;
 				return true;
 			}
 			if (event.ev === "activate" && typeof event.item === "string") {
@@ -2027,6 +2102,10 @@ export function createTspTreePicker(options: TreePickerOptions): ActiveTspNative
 				) {
 					const next = event.value as TreeFilterMode;
 					setFilterMode(filterMode === next && next !== "default" ? "default" : next);
+					return true;
+				}
+				if (event.act === "collapse" || event.act === "expand") {
+					setBranchOpen(event.act === "expand");
 					return true;
 				}
 				if (event.act === "select") {
@@ -2063,6 +2142,25 @@ export function createTspTreePicker(options: TreePickerOptions): ActiveTspNative
 				onActivate: activate,
 				onClose: options.onClose,
 				onExtraKey: (keyData) => {
+					const kb = getKeybindings();
+					if (view.jump && kb.matches(keyData, "app.tree.foldOrUp")) {
+						if (view.segments.get(selectedId)?.open === true) setBranchOpen(false);
+						else selectedId = view.jump(selectedId, "up");
+						return true;
+					}
+					if (view.jump && kb.matches(keyData, "app.tree.unfoldOrDown")) {
+						if (view.segments.get(selectedId)?.open === false) setBranchOpen(true);
+						else selectedId = view.jump(selectedId, "down");
+						return true;
+					}
+					if (kb.matches(keyData, "tui.editor.cursorLeft")) {
+						setBranchOpen(false);
+						return true;
+					}
+					if (kb.matches(keyData, "tui.editor.cursorRight")) {
+						setBranchOpen(true);
+						return true;
+					}
 					if (matchesKey(keyData, Key.tab) || matchesKey(keyData, Key.ctrl("o"))) {
 						const idx = TREE_FILTER_MODES.indexOf(filterMode);
 						setFilterMode(TREE_FILTER_MODES[(idx + 1) % TREE_FILTER_MODES.length]!);

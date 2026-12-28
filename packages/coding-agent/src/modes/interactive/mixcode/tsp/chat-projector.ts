@@ -26,6 +26,7 @@ import {
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import { bashTruncationNote, createCustomMessage } from "../../../../core/messages.ts";
 import type { SessionEntry } from "../../../../core/session-manager.ts";
+import { resolveToCwd } from "../../../../core/tools/path-utils.ts";
 import { formatReadLineRange } from "../../../../core/tools/render-utils.ts";
 import { stripAnsi } from "../../../../utils/ansi.ts";
 import { AssistantMessageComponent } from "../../components/assistant-message.ts";
@@ -714,6 +715,16 @@ function summarizeToolTarget(args: unknown): {
 			? `${state.text.slice(0, MAX_TOOL_SUMMARY_LENGTH - 3)}...`
 			: state.text;
 	return { target, targetKind: "text" };
+}
+
+function readSectionHead({ path: file, target }: ReadStep, cwd: string | undefined) {
+	if (!file || !target || !cwd) return target ?? "…";
+
+	// Tern decodes the path but expects the trailing line range in plain text.
+	const path = resolveToCwd(file, cwd);
+	const escapedPath = path.replaceAll("%", "%25").replaceAll("#", "%23").replaceAll("?", "%3F");
+	const range = target.slice(file.length);
+	return [{ t: target, href: escapedPath + range }];
 }
 
 // Match omp's file list: use the shortest unambiguous suffix and avoid a one-file overflow label.
@@ -4159,7 +4170,9 @@ export class TspChatProjector {
 		const flushReads = () => {
 			if (reads.length === 0) return;
 			const node =
-				reads.length === 1 ? reads[0]!.node : this.projectReadGroup(reads, toolOutputExpanded, message.timestamp);
+				reads.length === 1
+					? reads[0]!.node
+					: this.projectReadGroup(reads, toolOutputExpanded, message.timestamp, scrollMetrics.cwd);
 			nodes.push(node);
 			scrollTargets.push({
 				id: node.id,
@@ -4275,6 +4288,7 @@ export class TspChatProjector {
 						k: "md",
 						p: {
 							text,
+							icons: true,
 							stream: true,
 							...(mdCwd ? { cwd: mdCwd } : {}),
 						},
@@ -4287,6 +4301,7 @@ export class TspChatProjector {
 							k: "md",
 							p: {
 								text: chunks[cIdx]!,
+								icons: true,
 								...(mdCwd ? { cwd: mdCwd } : {}),
 							},
 						});
@@ -4380,7 +4395,12 @@ export class TspChatProjector {
 		return { nodes, scrollTargets, routes };
 	}
 
-	private projectReadGroup(reads: readonly ReadStep[], expanded: boolean, timestamp: number): TspNode {
+	private projectReadGroup(
+		reads: readonly ReadStep[],
+		expanded: boolean,
+		timestamp: number,
+		cwd: string | undefined,
+	): TspNode {
 		const first = reads[0]!;
 		const paths = [...new Set(reads.map((read) => read.path).filter((p): p is string => Boolean(p)))];
 		const groupTarget = paths.length > 0 ? readGroupTarget(paths) : undefined;
@@ -4414,7 +4434,8 @@ export class TspChatProjector {
 					? maxEnd - minStart
 					: summedDuration
 				: undefined;
-		const sections = reads.map(({ node, target, tool }): TspNode => {
+		const sections = reads.map((read): TspNode => {
+			const { node, tool } = read;
 			const id = `${node.id}.file`;
 			const tone = tool.isError ? "error" : tool.isPartial ? "pending" : undefined;
 			const hasBody = Boolean(node.c?.length);
@@ -4423,7 +4444,7 @@ export class TspChatProjector {
 				id,
 				k: "section",
 				p: {
-					head: target ?? "…",
+					head: readSectionHead(read, cwd),
 					...(tone ? { tone } : {}),
 					collapsible: hasBody,
 					collapsed: hasBody ? this.isCollapsed(id, !expanded && !tool.isError) : true,

@@ -225,6 +225,7 @@
 - `packages/tui/src/tui.ts`、`packages/tui/src/index.ts`、`packages/tui/src/components/cancellable-loader.ts`、
   `packages/tui/src/components/editor.ts`、`packages/tui/src/components/input.ts`、`packages/tui/src/components/select-list.ts`：
   供 `TuiTspRenderer` 使用的受保护浮层栈与终端所有权钩子、TSP 导出、`CancellableLoader.cancel()`，以及 `Editor`、`Input`、`SelectList` 上的 TSP 快照、编辑与选择适配方法
+- `packages/tui/src/mixcode/tsp/input-demux.ts` 接收的每条 TSP 消息上限为 24 MiB，每个 OSC 5522 数据包上限为 2 MiB。解析器会丢弃未知指令和超限数据，避免将它们当作按键处理。
 - `packages/tui/src/components/{image,loader,markdown,settings-list,text}.ts`：为通用 TSP 投影提供组件快照。设置列表的快照还提供已有的操作入口。弹出选项的状态和按键分发由 `mixcode/tsp/` 管理，经典 TUI 的渲染和按键处理不依赖这些状态。
 - `packages/coding-agent/src/modes/interactive/interactive-mode.ts`、`packages/coding-agent/src/modes/interactive/tui-renderer.ts`：
   TSP 渲染器升级、`InteractiveModeTspHost` 接线、向 `ExtensionUiHost` 与工具渲染器解析透传 `isTsp`、原生选择器钩子、输入区图片粘贴接线、挂起/恢复 ack 排空（TSP 挂起测试位于 `packages/coding-agent/test/mixcode/tsp-suspend.test.ts`）

@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import {
 	type Component,
@@ -67,6 +68,37 @@ function click(node: TspNode): TspEvent {
 }
 
 describe("TSP chat extension components", () => {
+	it("keeps native code controls when a streamed fence settles and links grouped reads to the session directory", () => {
+		const { sessionManager, input } = chat();
+		const projector = new TspChatProjector();
+		const text = "```ts\nconst size = 32;\n```";
+		const message = fauxAssistantMessage([fauxText(text)]);
+		const live = projector.project({ ...input, streamingMessage: message });
+		expect(live.nodes.flatMap(descendants).find((node) => node.k === "md")?.p).toMatchObject({
+			icons: true,
+			stream: true,
+			text,
+		});
+		sessionManager.appendMessage(message);
+		sessionManager.appendMessage(
+			fauxAssistantMessage(
+				[
+					fauxToolCall("read", { path: "src/a #1%.ts", offset: 8, limit: 3 }, { id: "r1" }),
+					fauxToolCall("read", { path: "lib/a.ts" }, { id: "r2" }),
+				],
+				{ stopReason: "toolUse" },
+			),
+		);
+		const settled = projector.project(input);
+		expect(settled.nodes.flatMap(descendants).find((node) => node.k === "md")?.p).toMatchObject({
+			icons: true,
+			text,
+		});
+		expect(settled.nodes.find((node) => node.k === "tool")?.c?.[0]?.p?.head).toEqual([
+			{ t: "src/a #1%.ts:8-10", href: `${resolve(sessionManager.getCwd(), "src/a %231%25.ts")}:8-10` },
+		]);
+	});
+
 	it("keeps each message's clicked instance across cache hits, streamed replies and tab switches", () => {
 		const { sessionManager, input } = chat();
 		sessionManager.appendCustomMessageEntry("counter", "first", true);

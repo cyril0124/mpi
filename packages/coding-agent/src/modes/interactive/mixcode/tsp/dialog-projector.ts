@@ -14,6 +14,7 @@
 import { isPreferredProvider } from "@earendil-works/pi-ai/providers/preferred";
 import {
 	type Component,
+	getKeybindings,
 	type SettingItem,
 	stripTerminalSequences,
 	type TspEvent,
@@ -529,7 +530,9 @@ function projectExtensionEditorDialog(comp: ExtensionEditorComponent, baseId: st
 							text: "External editor",
 							icon: "open",
 							variant: "quiet",
-							keys: ["ctrl+g"],
+							keys: getKeybindings()
+								.getKeys("app.editor.external")[0]
+								?.split(/\+(?=.)/),
 							actions: { click: "dlg-external-editor" },
 						},
 					},

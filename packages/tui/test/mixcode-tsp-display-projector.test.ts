@@ -61,7 +61,7 @@ describe("projectTspDisplay", () => {
 		assert.equal(projectTspDisplay(md, "m", context("text")), undefined);
 		const source = "[link](https://example.org) **bold**";
 		md.setText(source);
-		assert.deepEqual(projectTspDisplay(md, "m", ctx), { id: "m", k: "md", p: { text: source } });
+		assert.deepEqual(projectTspDisplay(md, "m", ctx), { id: "m", k: "md", p: { text: source, icons: true } });
 		md.setText("\x1b[32mhi");
 		assert.equal(projectTspDisplay(md, "m", ctx), undefined);
 		const styled = new Markdown(source, 0, 0, defaultMarkdownTheme, { bgColor: identity });

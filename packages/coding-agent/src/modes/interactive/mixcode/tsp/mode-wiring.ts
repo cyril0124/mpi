@@ -861,7 +861,7 @@ export function tryOpenTspTreePicker(
 	const sm = sourceSession.sessionManager;
 	const roots = sm.getTree();
 	if (roots.length === 0) return false;
-	return tsp.bridge.openTreePicker(roots, initialSelectedId ?? sm.getLeafId(), (entryId) => {
+	return tsp.bridge.openTreePicker(roots, sm.getLeafId(), initialSelectedId, (entryId) => {
 		void (async () => {
 			let showingSummaryIndicator = false;
 			try {

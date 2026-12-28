@@ -1499,6 +1499,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 	openTreePicker(
 		roots: readonly SessionTreeNode[],
 		currentLeafId: string | null,
+		initialSelectedId: string | undefined,
 		onSelect: (entryId: string) => void,
 	): boolean {
 		if (!this.attachIfActive()) return false;
@@ -1506,6 +1507,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 		this.activeOverlay = createTspTreePicker({
 			roots,
 			currentLeafId,
+			initialSelectedId,
 			onSelect,
 			onClose: () => this.closeNativeOverlay(),
 		});

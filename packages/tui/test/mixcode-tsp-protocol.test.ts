@@ -229,7 +229,7 @@ describe("TspInputDemux O(n) streaming behavior", () => {
 		assert.deepEqual((received[1] as { kind: string; reply: { have: string[] } }).reply.have, ["abc"]);
 	});
 
-	it("recovers from malformed APC sequences via CAN/SUB and buffer size cap without wedging input", () => {
+	it("recovers from malformed APC sequences via CAN/SUB without wedging input", () => {
 		const passthrough: string[] = [];
 		const events: unknown[] = [];
 		const demux = new TspInputDemux({
@@ -243,19 +243,9 @@ describe("TspInputDemux O(n) streaming behavior", () => {
 		demux.push('\x1b]877;tsp;e;{"ev":"broken\x1a!');
 		assert.equal(passthrough.join(""), "ok!");
 		assert.equal(events.length, 1);
-
-		// Oversized unterminated APC (>2MB) aborts control mode instead of growing forever.
-		demux.push("\x1b_tsp;e;");
-		const huge = "x".repeat(512 * 1024);
-		for (let i = 0; i < 5; i++) {
-			demux.push(huge);
-		}
-		demux.push('after\x1b_tsp;e;{"ev":"ack","sf":"s1","s":2}\x1b\\');
-		assert.ok(passthrough.join("").endsWith("after"));
-		assert.equal(events.length, 2);
 	});
 
-	it("counts UTF-8 bytes for complete controls and assemblies, preserving subsequent keys and events", () => {
+	it("accepts single and assembled UTF-8 events above 2 MiB without leaking split tails", () => {
 		const keys: string[] = [];
 		const events: string[] = [];
 		const demux = new TspInputDemux({
@@ -274,13 +264,67 @@ describe("TspInputDemux O(n) streaming behavior", () => {
 		demux.push(start + part);
 		demux.push(`${part + end}c${ack}`);
 		demux.push(`${start + part + part}\x1b[Arest${ack}`);
-		assert.deepEqual(events, ["ack", "ack", "ack", "ack"]);
-		assert.equal(keys.join(""), "abc\x1b[Arest");
+		demux.push(start + part + part);
+		demux.push('tail"}\x1b');
+		demux.push("\\d");
+		assert.deepEqual(events, ["send", "ack", "send", "ack", "send", "ack", "ack", "send"]);
+		assert.equal(keys.join(""), "abc\x1b[Arestd");
+	});
 
-		const prefix = "\x1b_tsp;e;";
-		const oversized = "x".repeat(2 * 1024 * 1024 - prefix.length);
-		demux.push(`${prefix}${oversized}after`);
-		assert.equal(keys.join(""), "abc\x1b[Arestafter");
+	it("discards oversized controls through split ST or BEL, then resumes keys and events", () => {
+		const keys: string[] = [];
+		const events: string[] = [];
+		const demux = new TspInputDemux({
+			onPassthrough: (chunk) => keys.push(chunk),
+			onTsp: (msg) => {
+				if (msg.kind === "event") events.push(msg.event.ev);
+			},
+		});
+		const block = "界".repeat(1024 * 1024);
+		for (const header of ["\x1b_tsp;", "\x1b]877;tsp;"]) {
+			demux.push(`${header}e;{"ev":"send","text":"`);
+			for (let i = 0; i < 8; i++) demux.push(block);
+			demux.push('tail"}');
+			if (header === "\x1b_tsp;") {
+				demux.push("\x1b");
+				demux.flushPending();
+				demux.push("\\a");
+			} else {
+				demux.push("\x07b");
+			}
+			demux.push('\x1b_tsp;e;{"ev":"ack","sf":"s1","s":2}\x1b\\');
+		}
+		assert.deepEqual(events, ["ack", "ack"]);
+		assert.equal(keys.length, 2);
+		assert.equal(keys.join(""), "ab");
+	});
+
+	it("drops interrupted assemblies and skips the last chunk of an oversized message", () => {
+		const demux = new TspInputDemux({
+			onPassthrough: () => assert.fail("unexpected key"),
+			onTsp: () => assert.fail("unexpected TSP message"),
+		});
+		demux.push('\x1b_tsp;e;c=a;m=1;{"ev":\x1b\\');
+		demux.push('\x1b_tsp;e;c=b;m=1;{"ev":\x1b\\');
+		demux.push('\x1b_tsp;e;c=a;{"ev":"send"}\x1b\\');
+		demux.push(`\x1b_tsp;e;c=d;m=1;${" ".repeat(24 * 1024 * 1024)}\x1b\\`);
+		demux.push('\x1b_tsp;e;c=d;{"ev":"send"}\x1b\\');
+		const chunk = `\x1b_tsp;e;c=c;m=1;${"界".repeat(1024 * 1024)}\x1b\\`;
+		for (let i = 0; i < 9; i++) demux.push(chunk);
+		demux.push('\x1b_tsp;e;c=c;{"ev":"send"}\x1b\\');
+	});
+
+	it("ignores unknown TSP verbs without swallowing other controls or inspecting paste", () => {
+		const keys: string[] = [];
+		const demux = new TspInputDemux({
+			onPassthrough: (chunk) => keys.push(chunk),
+			onTsp: () => assert.fail("unexpected TSP message"),
+		});
+		const unknown = '\x1b_tsp;z;{"ev":"send"}\x1b\\\x1b]877;tsp;Z;{}\x07';
+		const ordinary = "\x1b_Gi=1;OK\x1b\\\x1b]877;other\x07\x1b[A";
+		const paste = `\x1b[200~${unknown}\x1b[201~`;
+		for (const char of ordinary + unknown + paste) demux.push(char);
+		assert.equal(keys.join(""), ordinary + paste);
 	});
 
 	it("exits bracketed paste mode when PASTE_END is split across chunks", () => {

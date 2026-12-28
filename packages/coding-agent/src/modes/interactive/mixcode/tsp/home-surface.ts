@@ -244,7 +244,6 @@ function buildGroupedRosterNodes(
 	visibleIndices: readonly number[],
 	selectedRosterIdx: number,
 	now: number,
-	stacked: boolean,
 ): TspNode[] {
 	if (visibleIndices.length === 0) {
 		return [
@@ -346,23 +345,19 @@ function buildGroupedRosterNodes(
 							wrap: "none",
 						},
 					},
-					...(stacked
-						? [
-								{
-									id: `${rowId}.open`,
-									k: "button",
-									p: {
-										icon: "arrow-right",
-										size: "sm",
-										variant: "quiet",
-										role: "mpi.agents.row-open",
-										aria: `Open ${singleLinePreview(card.title)}`,
-										title: "Attach to this agent",
-										actions: { click: `attach-agent:${rosterIdx}` },
-									},
-								} satisfies TspNode,
-							]
-						: []),
+					{
+						id: `${rowId}.open`,
+						k: "button",
+						p: {
+							icon: "arrow-right",
+							size: "sm",
+							variant: "quiet",
+							role: "mpi.agents.row-open",
+							aria: `Open ${singleLinePreview(card.title)}`,
+							title: "Attach to this agent",
+							actions: { click: `attach-agent:${rosterIdx}` },
+						},
+					},
 				],
 			});
 		}
@@ -827,7 +822,6 @@ export class TspHomeSurfaceProjector {
 			this.lastSelectedWorkdir = undefined;
 			return buildLauncher(input, tabBar);
 		} else if (viewModel) {
-			const stacked = context.cols < 96;
 			const now = Date.now();
 			const cards = viewModel.agents.map((a) => a.card);
 			const visibleIndices = visibleRosterIndices(viewModel.nonIdleOnly, cards);
@@ -867,14 +861,14 @@ export class TspHomeSurfaceProjector {
 					},
 				},
 			];
-			if (!stacked && viewModel.workingCount > 0) {
+			if (viewModel.workingCount > 0) {
 				mastheadLeft.push({
 					id: "mpi.home.working.badge",
 					k: "badge",
 					p: { text: `${viewModel.workingCount} working`, tone: "pending" },
 				});
 			}
-			if (!stacked && viewModel.waitingCount > 0) {
+			if (viewModel.waitingCount > 0) {
 				mastheadLeft.push({
 					id: "mpi.home.waiting.badge",
 					k: "badge",
@@ -920,23 +914,23 @@ export class TspHomeSurfaceProjector {
 						c: [
 							{
 								id: "mpi.home.split",
-								k: stacked ? "col" : "row",
+								k: "row",
 								p: {
 									role: "mpi.home.split",
 									gap: "none",
 									align: "stretch",
-									...(stacked ? { mark: "stacked" } : {}),
+									wrap: true,
 								},
 								c: [
 									{
 										id: "mpi.home.roster.col",
 										k: "col",
-										p: { role: "mpi.home.roster-col", gap: "none" },
+										p: { role: "mpi.home.roster-col", gap: "none", basis: "40ch", grow: 1 },
 										c: [
 											{
 												id: "mpi.home.bar",
 												k: "row",
-												p: { role: "mpi.agents.roster-head", gap: "xs" },
+												p: { role: "mpi.agents.roster-head", gap: "xs", wrap: true },
 												c: [
 													{
 														id: "mpi.home.roster.title",
@@ -1003,20 +997,14 @@ export class TspHomeSurfaceProjector {
 													bar: "auto",
 													grow: 1,
 												},
-												c: buildGroupedRosterNodes(
-													viewModel,
-													visibleIndices,
-													selectedRosterIdx,
-													now,
-													stacked,
-												),
+												c: buildGroupedRosterNodes(viewModel, visibleIndices, selectedRosterIdx, now),
 											},
 										],
 									},
 									{
 										id: "mpi.home.detail.pane",
 										k: "col",
-										p: { role: "mpi.home.detail-pane", gap: "sm" },
+										p: { role: "mpi.home.detail-pane", gap: "sm", basis: "60ch", grow: 1 },
 										c: buildPeekPaneNodes(viewModel, selectedEntry, selectedRosterIdx, now),
 									},
 								],
@@ -1044,11 +1032,15 @@ export class TspHomeSurfaceProjector {
 										k: "row",
 										p: { gap: "xs", role: "mpi.agents.hint" },
 										c: [
-											{ id: "mpi.home.ft.sel.k", k: "kbd", p: { keys: ["up", "down"] } },
+											...["up", "down", "j", "k"].map((key) => ({
+												id: `mpi.home.ft.sel.${key}`,
+												k: "kbd",
+												p: { keys: [key] },
+											})),
 											{
 												id: "mpi.home.ft.sel.t",
 												k: "text",
-												p: { text: "or j/k select", tone: "muted", wrap: "none" },
+												p: { text: "select", tone: "muted", wrap: "none" },
 											},
 										],
 									},
@@ -1057,7 +1049,8 @@ export class TspHomeSurfaceProjector {
 										k: "row",
 										p: { gap: "xs", role: "mpi.agents.hint" },
 										c: [
-											{ id: "mpi.home.ft.att.k", k: "kbd", p: { keys: ["right", "enter"] } },
+											{ id: "mpi.home.ft.att.right", k: "kbd", p: { keys: ["right"] } },
+											{ id: "mpi.home.ft.att.enter", k: "kbd", p: { keys: ["enter"] } },
 											{
 												id: "mpi.home.ft.att.t",
 												k: "text",

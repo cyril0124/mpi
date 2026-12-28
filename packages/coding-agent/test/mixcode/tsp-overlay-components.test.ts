@@ -1,10 +1,12 @@
 import {
 	Container,
 	Editor,
+	getKeybindings,
 	Input,
 	normalizeTspCapabilities,
 	SelectList,
 	SettingsList,
+	setKeybindings,
 	Text,
 	type TspNode,
 	type TspRenderContext,
@@ -12,6 +14,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import { KeybindingsManager } from "../../src/core/keybindings.ts";
+import { ExtensionEditorComponent } from "../../src/modes/interactive/components/extension-editor.ts";
 import { ExtensionInputComponent } from "../../src/modes/interactive/components/extension-input.ts";
 import { MixcodePromptEditor } from "../../src/modes/interactive/components/mixcode/input-dock/prompt-editor.ts";
 import {
@@ -65,6 +68,54 @@ const phone = makeContext(46, false);
 const tui = { requestRender: vi.fn(), terminal: { rows: 40 } } as unknown as TUI;
 
 describe("TSP component overlays", () => {
+	it("uses configured chords for the composer and the external editor without stale hints when unbound", () => {
+		const previous = getKeybindings();
+		try {
+			for (const { externalKey, submitKey, sendKeys, title, externalKeys } of [
+				{
+					externalKey: "ctrl+x",
+					submitKey: "ctrl+enter",
+					sendKeys: ["ctrl", "enter"],
+					title: "Send (Ctrl+Enter)",
+					externalKeys: ["ctrl", "x"],
+				},
+				{ externalKey: "ctrl++", submitKey: "+", sendKeys: ["+"], title: "Send (+)", externalKeys: ["ctrl", "+"] },
+				{
+					externalKey: undefined,
+					submitKey: undefined,
+					sendKeys: undefined,
+					title: "Send",
+					externalKeys: undefined,
+				},
+			] as const) {
+				const bindings = new KeybindingsManager({
+					"app.editor.external": externalKey ?? [],
+					"tui.input.submit": submitKey ?? [],
+				});
+				setKeybindings(bindings);
+				const editor = new MixcodePromptEditor(tui, getEditorTheme(), bindings);
+				const composer = buildComposerSection({
+					editor,
+					editorNodeId: TSP_EDITOR_NODE_ID,
+					composerFocused: true,
+					context: desktop,
+				}).node;
+				const send = flatten([composer]).find((n) => n.id === TSP_SEND_BTN_ID)!;
+				expect(send.c?.find((n) => n.k === "kbd")?.p?.keys).toEqual(sendKeys);
+				expect(send.p?.title).toBe(title);
+				const component = new ExtensionEditorComponent(tui, bindings, "Edit", "Draft", vi.fn(), vi.fn());
+				const layer = new TspOverlayProjector().project({
+					activeSelectors: [component],
+					trackedOverlays: [],
+					context: desktop,
+				});
+				const external = flatten(layer).find((n) => n.id.endsWith(".ext"))!;
+				expect(external.p?.keys).toEqual(externalKeys);
+			}
+		} finally {
+			setKeybindings(previous);
+		}
+	});
 	it("mounts a preferences sheet directly in the layer but uses a list inside a mixed panel", () => {
 		const projector = new TspOverlayProjector();
 		const change = vi.fn();

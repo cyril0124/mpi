@@ -338,10 +338,28 @@ describe("TSP Multi-Tab switching, scroll reveal, and Home screen-over-inline", 
 		surface = "agents";
 		bridge.onHomeSurfaceChanged(true);
 		const narrowBoard = flatten(bridge.buildScreenDocument(narrow)!.main ?? []);
-		expect(narrowBoard.find((n) => n.id === "mpi.home.split")?.k).toBe("col");
 		expect(narrowBoard.find((n) => n.id === "mpi.home.detail.open")?.p?.actions).toEqual({ click: "attach-agent:1" });
 		const wideBoard = flatten(bridge.buildScreenDocument({ ...narrow, cols: 136 })!.main ?? []);
-		expect(wideBoard.find((n) => n.id === "mpi.home.split")?.k).toBe("row");
+		for (const board of [narrowBoard, wideBoard]) {
+			const split = board.find((n) => n.id === "mpi.home.split");
+			expect(split).toMatchObject({ k: "row", p: { wrap: true } });
+			expect(split?.c?.map((pane) => pane.p)).toMatchObject([
+				{ role: "mpi.home.roster-col", basis: expect.stringMatching(/^\d+ch$/), grow: 1 },
+				{ role: "mpi.home.detail-pane", basis: expect.stringMatching(/^\d+ch$/), grow: 1 },
+			]);
+			expect(board.find((n) => n.id === "mpi.home.working.badge")).toBeDefined();
+			const hints = board.filter((n) => n.k === "kbd" && n.id.startsWith("mpi.home.ft."));
+			expect(hints.map((n) => n.p?.keys)).toEqual([
+				["left"],
+				["up"],
+				["down"],
+				["j"],
+				["k"],
+				["right"],
+				["enter"],
+				["ctrl", "f"],
+			]);
+		}
 		homeActive = false;
 		bridge.onHomeSurfaceChanged(false);
 
@@ -1020,7 +1038,7 @@ describe("TSP Multi-Tab switching, scroll reveal, and Home screen-over-inline", 
 			context: desktopCtx,
 			viewModel: agentsViewModel,
 		});
-		expect(findById(agentsDesktop.main, "agent.0.open")).toBeUndefined();
+		expect(findById(agentsDesktop.main, "agent.0.open")?.p?.actions).toEqual({ click: "attach-agent:0" });
 
 		const agentsMobile = projector.build({
 			mode: "agents",

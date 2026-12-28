@@ -11,7 +11,7 @@
 
 import * as os from "node:os";
 import type { EditorComponent, TspEvent, TspNode, TspRenderContext } from "@earendil-works/pi-tui";
-import { projectTspComponent, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { getKeybindings, projectTspComponent, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import type { ReadonlyFooterDataProvider } from "../../../../core/footer-data-provider.ts";
 import { isWorkingStatus } from "../../../../core/mixcode/multi-tab/types.ts";
@@ -1158,16 +1158,17 @@ export function buildComposerSection(input: ComposerSectionInput): ComposerSecti
 		});
 	} else {
 		const canSend = sendable && draftText.trim().length > 0;
+		const submitKey = getKeybindings().getKeys("tui.input.submit")[0];
 		barChildren.push({
 			id: TSP_SEND_BTN_ID,
 			k: "row",
 			p: {
 				role: "omp.composer.send",
-				title: "Send (Enter)",
+				title: submitKey ? `Send (${formatKeyText(submitKey, { capitalize: true })})` : "Send",
 				...(canSend ? { actions: { click: "send-prompt" } } : { disabled: true }),
 			},
 			c: [
-				{ id: `${TSP_SEND_BTN_ID}.k`, k: "kbd", p: { keys: ["⏎"] } },
+				...(submitKey ? [{ id: `${TSP_SEND_BTN_ID}.k`, k: "kbd", p: { keys: submitKey.split(/\+(?=.)/) } }] : []),
 				{ id: `${TSP_SEND_BTN_ID}.ic`, k: "icon", p: { name: "arrow-up", role: "mpi.composer.send.ic" } },
 			],
 		});

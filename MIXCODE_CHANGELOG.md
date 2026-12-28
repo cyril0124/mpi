@@ -16,10 +16,14 @@ point `## [Unreleased]` at the new tag.
 
 ### Changed
 
+- In Tern 1.0.6, each viewer lays out the Agents board to fit its own window. Replies and Markdown components show native code block icons.
+- In Tern, `/tree` can fold branches, grouped reads link to line ranges, and the Send and External editor buttons show configured shortcuts.
 - Tern renders standard Pi components inside extension views without requiring a plugin-specific adapter. Custom layouts keep their terminal rendering. Clicks and taps reach mouse handlers in messages, tools, widgets and overlays, and clicking a nested input moves focus to it.
 - Upstream sync previews use Git’s native merge check or a disposable clone on older Git. The preview now lists the MixCode behaviors to verify on the merged candidate, even for files Git merged cleanly.
 
 ### Fixed
+
+- TSP input accepts events larger than 2 MiB. Unknown verbs and the tails of oversized messages no longer reach the keyboard handler.
 
 ### Removed
 

@@ -21,8 +21,9 @@ const DA1_REPLY = /^\x1b\[\?[\d;]*c/;
 const DA1_PREFIX = /^\x1b\[\?[\d;]*$/;
 /** Largest partial header we keep across chunk boundaries. */
 const MAX_HEADER_LEN = OSC_TSP_HEADER.length;
-/** Hard cap on a single control string or chunked message body to prevent unbounded memory growth. */
-const MAX_CONTROL_BUF_BYTES = 2 * 1024 * 1024;
+// Tern sends events unchunked. Use its non-frame assembly budget as a local input limit.
+const MAX_TSP_BYTES = 24 * 1024 * 1024;
+const MAX_PASTE_PACKET_BYTES = 2 * 1024 * 1024;
 
 export interface TspDemuxCallbacks {
 	readonly onDeviceAttributes?: () => void;
@@ -33,19 +34,20 @@ export interface TspDemuxCallbacks {
 
 interface PendingChunkAssembly {
 	readonly verb: TspRecvVerb;
-	readonly parts: string[];
+	readonly id: string;
+	body: string;
 	size: number;
 }
 
 export class TspInputDemux {
 	private readonly callbacks: TspDemuxCallbacks;
 	private decoder = new StringDecoder("utf8");
-	private mode: "normal" | "paste" | "apc-tsp" | "osc-tsp" = "normal";
+	private mode: "normal" | "paste" | "apc-tsp" | "osc-tsp" | "osc-paste" = "normal";
 	private pending = "";
-	private controlBuf = "";
+	private controlBuf: string | undefined;
 	private controlBytes = 0;
 	private pasteTail = "";
-	private chunkAssemblies = new Map<string, PendingChunkAssembly>();
+	private assembly?: PendingChunkAssembly;
 
 	constructor(callbacks: TspDemuxCallbacks) {
 		this.callbacks = callbacks;
@@ -81,42 +83,41 @@ export class TspInputDemux {
 				continue;
 			}
 
-			if (this.mode === "apc-tsp" || this.mode === "osc-tsp") {
+			if (this.mode !== "normal") {
 				// Escape sequences cannot occur unescaped in JSON. Recover at a new ESC
 				// rather than swallowing the next key or the next frame with a broken one.
 				const remaining = input.slice(pos);
 				const boundary = remaining.search(CONTROL_BOUNDARY);
 				const piece = boundary < 0 ? remaining : remaining.slice(0, boundary);
-				const available = MAX_CONTROL_BUF_BYTES - this.controlBytes;
-				this.controlBytes += Buffer.byteLength(piece);
-				const fits = this.controlBytes <= MAX_CONTROL_BUF_BYTES;
-				if (fits && (boundary < 0 || (boundary === remaining.length - 1 && remaining[boundary] === ESC))) {
-					this.controlBuf += piece;
-					if (boundary >= 0) this.pending = ESC;
+				const paste = this.mode === "osc-paste";
+				if (this.controlBuf !== undefined) {
+					this.controlBytes += Buffer.byteLength(piece);
+					if (this.controlBytes > (paste ? MAX_PASTE_PACKET_BYTES : MAX_TSP_BYTES)) {
+						// Keep scanning for the boundary after releasing the payload: the tail is not keyboard input.
+						this.controlBuf = undefined;
+						if (!paste) this.assembly = undefined;
+					} else {
+						this.controlBuf += piece;
+					}
+				}
+				if (boundary < 0) return;
+				if (boundary === remaining.length - 1 && remaining[boundary] === ESC) {
+					this.pending = ESC;
 					return;
 				}
 				const control = this.controlBuf;
-				const osc = this.mode === "osc-tsp";
-				this.controlBuf = "";
+				const osc = this.mode !== "apc-tsp";
+				this.controlBuf = undefined;
 				this.mode = "normal";
-				if (boundary < 0) {
-					// Without a terminator the byte limit is the only recovery point.
-					// Never forward the discarded control or half a UTF-8 character.
-					const bytes = Buffer.from(piece);
-					let offset = available;
-					while (offset < bytes.length && (bytes[offset]! & 0xc0) === 0x80) offset++;
-					if (offset < bytes.length) this.callbacks.onPassthrough(bytes.toString("utf8", offset));
-					return;
-				}
 				pos += boundary;
 				if (input[pos] === ESC && input[pos + 1] !== "\\") continue;
 				const end = input[pos] === ESC ? "\x1b\\" : input[pos]!;
 				pos += end.length;
-				if (fits && (end.length === 2 || (osc && end === "\x07"))) {
-					if (control.startsWith(OSC_PASTE_HEADER)) {
-						this.callbacks.onPastePacket?.(control.slice(OSC_PASTE_HEADER.length) + piece);
+				if (control !== undefined && (end.length === 2 || (osc && end === "\x07"))) {
+					if (paste) {
+						this.callbacks.onPastePacket?.(control.slice(OSC_PASTE_HEADER.length));
 					} else {
-						this.handleCompletedControlSequence(control + piece + end);
+						this.handleCompletedControlSequence(control + end);
 					}
 				}
 				continue;
@@ -153,7 +154,7 @@ export class TspInputDemux {
 			}
 
 			if (this.callbacks.onPastePacket && rest.startsWith(OSC_PASTE_HEADER)) {
-				this.mode = "osc-tsp";
+				this.mode = "osc-paste";
 				this.controlBuf = OSC_PASTE_HEADER;
 				this.controlBytes = OSC_PASTE_HEADER.length;
 				pos += OSC_PASTE_HEADER.length;
@@ -205,48 +206,33 @@ export class TspInputDemux {
 
 	private handleCompletedControlSequence(fullSeq: string): void {
 		const raw = parseTspIncomingRaw(fullSeq);
-		if (!raw) {
-			// Malformed non-TSP control sequence falls back to passthrough.
-			this.callbacks.onPassthrough(fullSeq);
-			return;
-		}
+		// Only TSP headers reach this path. Unknown verbs must never become keystrokes.
+		const previous = this.assembly;
+		this.assembly = undefined;
+		if (!raw) return;
 
-		const chunkId = raw.params.c;
+		const id = raw.params.c;
 		const more = raw.params.m === "1";
-
-		if (chunkId) {
-			let entry = this.chunkAssemblies.get(chunkId);
-			if (!entry) {
-				entry = { verb: raw.verb, parts: [], size: 0 };
-				this.chunkAssemblies.set(chunkId, entry);
-			} else if (entry.verb !== raw.verb) {
-				this.chunkAssemblies.delete(chunkId);
-				entry = { verb: raw.verb, parts: [], size: 0 };
-				this.chunkAssemblies.set(chunkId, entry);
-			}
-			entry.size += Buffer.byteLength(raw.body);
-			if (entry.size > MAX_CONTROL_BUF_BYTES) {
-				this.chunkAssemblies.delete(chunkId);
+		let body = raw.body;
+		if (id) {
+			// Transport permits one contiguous chunk sequence, not an open buffer per id.
+			const matching = previous?.id === id && previous.verb === raw.verb ? previous : undefined;
+			if (!matching && !more) return;
+			const entry = matching ?? { id, verb: raw.verb, body: "", size: 0 };
+			if (more) this.assembly = entry;
+			if (entry.size > MAX_TSP_BYTES) return;
+			entry.size += Buffer.byteLength(body);
+			if (entry.size > MAX_TSP_BYTES) {
+				// Retain the over-limit count until the final chunk so its tail cannot start a new event.
+				entry.body = "";
 				return;
 			}
-			entry.parts.push(raw.body);
-			if (more) return;
-
-			this.chunkAssemblies.delete(chunkId);
-			const fullBody = entry.parts.join("");
-			const parsed = parseTspIncomingBody(entry.verb, fullBody);
-			if (parsed) {
-				this.callbacks.onTsp(parsed, fullSeq);
-			}
-			return;
+			entry.body += body;
+			body = entry.body;
 		}
+		if (more) return;
 
-		if (more) {
-			// Malformed chunk with m=1 but no chunk id: drop cleanly.
-			return;
-		}
-
-		const parsed = parseTspIncomingBody(raw.verb, raw.body);
+		const parsed = parseTspIncomingBody(raw.verb, body);
 		if (parsed) {
 			this.callbacks.onTsp(parsed, fullSeq);
 		}
@@ -265,14 +251,13 @@ export class TspInputDemux {
 		this.decoder = new StringDecoder("utf8");
 		this.mode = "normal";
 		this.pending = "";
-		this.controlBuf = "";
+		this.controlBuf = undefined;
 		this.controlBytes = 0;
 		this.pasteTail = "";
-		this.chunkAssemblies.clear();
+		this.assembly = undefined;
 	}
 
-	/** Exposed for testing boundary matching logic. */
 	get hasPending(): boolean {
-		return this.pending.length > 0 || this.controlBuf.length > 0;
+		return this.pending.length > 0 || this.controlBuf !== undefined;
 	}
 }

@@ -266,6 +266,7 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
 - `packages/tui/src/tui.ts`, `packages/tui/src/index.ts`, `packages/tui/src/components/cancellable-loader.ts`,
   `packages/tui/src/components/editor.ts`, `packages/tui/src/components/input.ts`, `packages/tui/src/components/select-list.ts`:
   protected overlay-stack and terminal-ownership hooks for `TuiTspRenderer`, TSP exports, `CancellableLoader.cancel()`, and TSP snapshot/edit/selection adapters on `Editor`, `Input`, and `SelectList`
+- `packages/tui/src/mixcode/tsp/input-demux.ts` keeps a local 24 MiB limit for TSP input and 2 MiB per OSC 5522 packet. Unknown TSP verbs and oversized payloads stay out of the keyboard stream.
 - `packages/tui/src/components/{image,loader,markdown,settings-list,text}.ts`: snapshots for generic TSP projection. The settings snapshot also exposes the existing actions. `mixcode/tsp/` owns popup state and keyboard routing; classic rendering and key handlers do not depend on this state.
 - `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/tui-renderer.ts`:
   TSP renderer upgrade, `InteractiveModeTspHost` wiring, `isTsp` forwarding to `ExtensionUiHost` and tool renderer resolution, native picker hooks, composer image paste plumbing, and suspend/resume ack draining (TSP suspend tests live in `packages/coding-agent/test/mixcode/tsp-suspend.test.ts`)

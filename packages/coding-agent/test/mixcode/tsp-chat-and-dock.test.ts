@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import {
 	type AssistantMessage,
 	fauxAssistantMessage,
@@ -932,7 +933,7 @@ describe("TspChatProjector", () => {
 			const group = done.reads.at(-1)!;
 			expect(group.id).toBe(step.id);
 			expect(group.p?.status).toBe(turn === 2 ? "error" : "done");
-			expect(group.c?.map((node) => node.p?.head)).toEqual(paths);
+			expect(group.c?.map((node) => node.p?.head)).toEqual(paths.map((t) => [{ t, href: resolve(sm.getCwd(), t) }]));
 			expect(group.c?.map((node) => node.c?.[0]?.p?.text)).toEqual(calls.map((call) => `Contents ${call.id}`));
 			expect(done.nodes.at(-1)?.c?.[0]?.p?.text).toBe(`Answer ${turn}`);
 			expect(done.settleIds).toEqual(done.nodes.map((node) => node.id));
@@ -2783,7 +2784,9 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 			took: 50,
 		});
 		expect(readGroup.p?.preview).toBeUndefined();
-		expect(readGroup.c?.[0]?.p?.head).toBe("src/parser.ts:1-12");
+		expect(readGroup.c?.[0]?.p?.head).toEqual([
+			{ t: "src/parser.ts:1-12", href: `${resolve(sm.getCwd(), "src/parser.ts")}:1-12` },
+		]);
 		expect(readGroup.c?.[1]?.c?.find((c) => c.k === "image")?.p?.alt).toBe("ui.png");
 
 		const editTool = tools.find((t) => t.p?.name === "edit")!;
@@ -3072,7 +3075,10 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 		const afterRead1End = step();
 		expect(afterRead1End.ops.filter((op) => op[0] === "del")).toEqual([]);
 		const groupAfterRead1 = afterRead1End.doc.main!.find((n) => n.id === "t.s1.tool.r1")!;
-		expect(groupAfterRead1.c?.[0]).toMatchObject({ k: "section", p: { head: "a.ts", collapsible: true } });
+		expect(groupAfterRead1.c?.[0]).toMatchObject({
+			k: "section",
+			p: { head: [{ t: "a.ts", href: resolve(sm.getCwd(), "a.ts") }], collapsible: true },
+		});
 		expect(groupAfterRead1.c?.[0]?.c?.[0]?.p?.text).toBe("export const a = 1;");
 
 		// Read #2 finishes while bash is still running -> read group immediately marks `done` (no limbo!).
@@ -3425,6 +3431,18 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 			}),
 			registerBlob: () => "b0",
 		};
+		await openSlashMenu(phoneCtx);
+		editor.handleInput("m");
+		editor.handleInput("o");
+		await vi.waitFor(() => expect(editor.getTspEditorSnapshot().autocomplete?.items[0]?.label).toBe("model"));
+		dockProjector.handleEvent(
+			{ ev: "edit", sf: "s1", id: TSP_EDITOR_NODE_ID, from: 1, to: 3, text: "res", cursor: 4, len: 3 },
+			editor,
+			{ onSelectTab: vi.fn(), onSendPrompt: vi.fn() },
+		);
+		await vi.waitFor(() => expect(editor.getTspEditorSnapshot().autocomplete?.items[0]?.label).toBe("resume"));
+		expect(editor.getText()).toBe("/res");
+		expect(submitted).toEqual(["/model"]);
 		await openSlashMenu(phoneCtx);
 		const phoneModes: string[] = [];
 		expect(
