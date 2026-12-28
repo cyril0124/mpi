@@ -81,6 +81,12 @@ export interface CtlServerHost {
 			afterSessionId?: string;
 		},
 	): Promise<CtlTabMutationResult>;
+	/** Set or clear (`"clear"`) a tab's color chip without stealing UI focus. */
+	setTabColor?(tab: CtlTabHandle, color: string): Promise<CtlTabMutationResult> | CtlTabMutationResult;
+	/** Rename a tab without stealing UI focus. */
+	renameTab?(tab: CtlTabHandle, title: string): Promise<CtlTabMutationResult> | CtlTabMutationResult;
+	/** Soft-abort a running tab's active turn without stealing UI focus. */
+	abortTab?(tab: CtlTabHandle): Promise<void> | void;
 	/** Trigger UI repaint after mutating tab state (e.g. draftInput). */
 	requestRender(): void;
 }
@@ -430,6 +436,16 @@ function lastSessionTools(
 	return chronological.slice(start, end + 1);
 }
 
+function tabMutationResponse(result: CtlTabMutationResult): CtlResponse {
+	return {
+		ok: true,
+		tab: result.tab,
+		session: result.session,
+		text: formatCtlPreamble(result.tab, result.session),
+		data: { kind: "tab", ...result },
+	};
+}
+
 export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost): Promise<CtlResponse> {
 	let resolvedMeta: { tab: string; session: string; reason?: string } | undefined;
 	try {
@@ -445,12 +461,7 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 				afterSessionId: request.afterSessionId,
 			});
 			resolvedMeta = { tab: created.tab, session: created.session };
-			return {
-				ok: true,
-				...resolvedMeta,
-				text: formatCtlPreamble(created.tab, created.session),
-				data: { kind: "tab", ...created },
-			};
+			return tabMutationResponse(created);
 		}
 
 		const hasExplicitTarget = Boolean(request.sessionId || request.tabTitle);
@@ -469,25 +480,22 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 			...(hasExplicitTarget ? {} : { reason: IMPLIED_FOCUS_REASON }),
 		};
 
-		if (request.op === "close-tab") {
-			if (sessionId === HOME_TAB_ID) throw new Error("Home cannot be closed");
+		const requireTargetTab = (homeError: string): CtlTabHandle => {
+			if (sessionId === HOME_TAB_ID) throw new Error(homeError);
 			const tab = findTabBySessionId(host.listTabs(), sessionId);
 			if (!tab) throw new Error(`Unknown session: ${sessionId}`);
+			return tab;
+		};
+
+		if (request.op === "close-tab") {
+			const tab = requireTargetTab("Home cannot be closed");
 			if (!host.closeTab) throw new Error("close-tab is not supported by this host");
 			const closed = await host.closeTab(tab);
-			return {
-				ok: true,
-				tab: closed.tab,
-				session: closed.session,
-				text: formatCtlPreamble(closed.tab, closed.session),
-				data: { kind: "tab", ...closed, closed: true },
-			};
+			return tabMutationResponse({ ...closed, closed: true });
 		}
 
 		if (request.op === "clone-tab") {
-			if (sessionId === HOME_TAB_ID) throw new Error("Home has no agent session to clone");
-			const tab = findTabBySessionId(host.listTabs(), sessionId);
-			if (!tab) throw new Error(`Unknown session: ${sessionId}`);
+			const tab = requireTargetTab("Home has no agent session to clone");
 			if (tab.status === "Not Ready") {
 				throw new Error("Tab is still loading extensions. Please wait a moment.");
 			}
@@ -498,12 +506,40 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 				focus: stealFocus,
 				afterSessionId: request.afterSessionId,
 			});
+			return tabMutationResponse(cloned);
+		}
+
+		if (request.op === "set-color") {
+			const color = request.color?.trim();
+			if (!color) {
+				throw new Error("set-color requires a color name or 'clear'");
+			}
+			const tab = requireTargetTab("Home has no tab color");
+			if (!host.setTabColor) throw new Error("set-color is not supported by this host");
+			const updated = await host.setTabColor(tab, color);
+			return tabMutationResponse(updated);
+		}
+
+		if (request.op === "rename-tab") {
+			const title = request.newTitle?.trim();
+			if (!title) {
+				throw new Error("rename-tab requires a non-empty title");
+			}
+			const tab = requireTargetTab("Home cannot be renamed");
+			if (!host.renameTab) throw new Error("rename-tab is not supported by this host");
+			const updated = await host.renameTab(tab, title);
+			return tabMutationResponse(updated);
+		}
+
+		if (request.op === "abort-tab") {
+			const tab = requireTargetTab("Home has no agent run");
+			if (!host.abortTab) throw new Error("abort-tab is not supported by this host");
+			await host.abortTab(tab);
 			return {
 				ok: true,
-				tab: cloned.tab,
-				session: cloned.session,
-				text: formatCtlPreamble(cloned.tab, cloned.session),
-				data: { kind: "tab", ...cloned },
+				...resolvedMeta,
+				text: formatCtlPreamble(tab.title, tab.sessionId),
+				data: { kind: "ack" },
 			};
 		}
 

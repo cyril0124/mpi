@@ -201,6 +201,7 @@ import { UserMessageSelectorComponent } from "./components/user-message-selector
 import { type ExternalEditorResult, stopForExternalEditor } from "./external-editor.ts";
 import {
 	type AgentTab,
+	abortCtlTab,
 	activeToast,
 	adjustHomeSelectionAfterClose,
 	applyBoxedHiddenThinkingGlobal,
@@ -321,6 +322,7 @@ import {
 	reloadSettingsAcrossTabs,
 	rememberTabPrompt,
 	removeCompactionQueuedMessage,
+	renameCtlTab,
 	renderOffscreenTabWidgets,
 	responseModelNoticeText,
 	restoreTrashedSessionFile,
@@ -352,6 +354,7 @@ import {
 	type SessionActionHost,
 	type SharedTabLayout,
 	SINGLE_SESSION_TAB_ID,
+	setCtlTabColor,
 	setMessageClockHidden,
 	showSaveLayoutBeforeClosePrompt,
 	showTrashSelectorUi,
@@ -11253,6 +11256,9 @@ export class InteractiveMode {
 			createTab: (options) => createCtlTab(ctlTabHost, options),
 			closeTab: (targetTab) => closeCtlTab(ctlTabHost, targetTab),
 			cloneTab: (sourceTab, options) => cloneCtlTab(ctlTabHost, sourceTab, options),
+			setTabColor: (targetTab, color) => setCtlTabColor(ctlTabHost, targetTab, color),
+			renameTab: (targetTab, title) => renameCtlTab(ctlTabHost, targetTab, title),
+			abortTab: (targetTab) => abortCtlTab(ctlTabHost, targetTab),
 			loadExtensions: (tab, paths, options) => extensionLoader.load(tab, paths, options),
 			queueCompactionSteer: (tab, text) => this.queueCompactionMessage(text, "steer", tab),
 			recordPromptHistory: (tab, text) => this.recordPromptHistory(text, tab),

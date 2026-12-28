@@ -9,6 +9,7 @@ Each interactive MixCode host publishes a per-host instance snapshot and a Unix 
 Files live under `<agentDir>/mixcode-pi/instances/<hostname>/`:
 
 - `<pid>.json` — atomic JSON snapshot (`version: 1`) refreshed every 5 seconds with `pid`, `workdir`, `activeTabId` (active tab `sessionId` or `"home"`), fixed `createdAt`, heartbeat `updatedAt`, and open tab states (`status`, `unreadDone`, `waitingForInputCount`). Tabs still binding extensions report `"Not Ready"`.
+  Optional fields per tab: `lastTool` (tool name only), `tokensTotal`, `cost`, and `contextPercent`.
 - `<pid>.sock` — Unix domain socket (`mode 0600`) carrying newline-delimited JSON requests/responses.
 
 Host-scoping prevents PID collisions when `<agentDir>` sits on a shared NFS home directory. Instances older than 15 seconds or whose PID fails `kill(pid, 0)` are ignored and cleaned up asynchronously on startup. If `<pid>.sock` disappears or fails, the heartbeat attempts to recreate it and warns at most once per outage.
@@ -43,10 +44,15 @@ Commands:
 - `create-tab [title] [--title <title>] [--cwd <path>] [--after-session <id>]` (creates a new tab in the background by default, or focused with `--focus`, with its own working directory and placement after `--after-session`)
 - `close-tab` (requires `--tab` or `--session`; closes the target tab without stealing focus and refuses to close the last tab or a busy tab)
 - `clone-tab [title] [--title <title>] [--cwd <path>] [--after-session <id>]` (clones the targeted tab's conversation into a new sibling tab, background by default or focused with `--focus`)
+- `set-color <color|clear>` sets the tab color or clears it with `clear`.
+- `rename-tab <title>` renames the tab. Alternatively, pass `--title <title>`.
+- `abort-tab` stops the target tab’s current turn.
+
+These three commands preserve focus even with `--focus`.
 
 Output formats:
 - Text mode (default): outputs over 8192 bytes for `last-*` and `dump-screen` are truncated to a 4096-byte UTF-8 tail and written in full to `/tmp/mpi-ctl-<pid>-<command>-<ms>.txt` (`mode 0600`).
-- JSON mode (`--json`): supported on all `ctl` commands (`last-message`, `last-tool`, `wait`, `dump-screen`, `send-keys`, `send-prompt`, `load-extension`, `create-tab`, `close-tab`, `clone-tab`). Emits complete, untruncated JSON on stdout (`{ ok, op, pid, tab, session, ... }`, with `role` and `messages[]` for `last-message`, `tools[]` for `last-tool`, `status`/`timeout`/`timedOut` for `wait`, `width`/`text` for `dump-screen`, `status`/`paths`/`queued`/`continued` for `load-extension`, and `workdir` plus `closed` for `create-tab`/`close-tab`/`clone-tab`). On errors, emits `{ ok: false, ..., error }` to stdout and exits with status `1`.
+- JSON mode (`--json`): supported on all `ctl` commands. Emits complete, untruncated JSON on stdout (`{ ok, op, pid, tab, session, ... }`, with `role` and `messages[]` for `last-message`, `tools[]` for `last-tool`, `status`/`timeout`/`timedOut` for `wait`, `width`/`text` for `dump-screen`, `status`/`paths`/`queued`/`continued` for `load-extension`, and `workdir` for `create-tab`/`close-tab`/`clone-tab`/`set-color`/`rename-tab`). `close-tab` also returns `closed`. `abort-tab` returns an acknowledgement. On errors, emits `{ ok: false, ..., error }` to stdout and exits with status `1`.
 
 ## Per-Tab Bash Environment
 

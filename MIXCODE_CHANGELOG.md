@@ -11,6 +11,9 @@ point `## [Unreleased]` at the new tag.
 
 ### Added
 
+- `mpi ctl` can set tab colors, rename tabs, and abort turns without changing focus.
+- Instance snapshots include the last tool name and per-tab usage metrics for external monitoring.
+
 ### Changed
 
 - Tern renders standard Pi components inside extension views without requiring a plugin-specific adapter. Custom layouts keep their terminal rendering. Clicks and taps reach mouse handlers in messages, tools, widgets and overlays, and clicking a nested input moves focus to it.

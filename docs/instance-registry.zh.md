@@ -9,6 +9,7 @@
 文件放在 `<agentDir>/mixcode-pi/instances/<hostname>/` 下：
 
 - `<pid>.json`：每 5 秒原子更新一次的快照（`version: 1`），记录 `pid`、`workdir`、`activeTabId`（当前激活标签页的 `sessionId`，Home 为 `"home"`）、固定的启动时间 `createdAt`、心跳时间 `updatedAt` 与各标签页状态（`status`、`unreadDone`、`waitingForInputCount`）。仍在绑定扩展的标签页状态为 `"Not Ready"`。
+  每个标签页还可记录 `lastTool`（仅工具名）、`tokensTotal`（累计 token 数）、`cost`（费用）和 `contextPercent`（上下文占用百分比）。
 - `<pid>.sock`：权限为 `0600` 的 Unix Domain Socket，按行收发 JSON 请求与响应。
 
 按主机名分目录可以避免多台机器共用 NFS 家目录时的 PID 冲突。心跳超过 15 秒或 `kill(pid, 0)` 不可达的实例会被忽略，并在新实例启动时异步清理残留 `.json`、`.sock` 和 `.tmp`。若 `<pid>.sock` 意外丢失或绑定出错，后续心跳会尝试自愈，且每次断线只警告一次。
@@ -43,10 +44,15 @@ mpi ctl [--pid <n> | --workdir <path>] [--tab <title> | --session <id>] [--focus
 - `create-tab [title] [--title <title>] [--cwd <path>] [--after-session <id>]`（默认后台新建标签页，传 `--focus` 时切过去；支持独立工作目录和按 `--after-session` 紧邻定位）
 - `close-tab`（需指定 `--tab` 或 `--session`；后台关闭目标标签页且不抢焦点，拒绝关闭最后一个或运行中的标签页）
 - `clone-tab [title] [--title <title>] [--cwd <path>] [--after-session <id>]`（把目标标签页的对话克隆到新标签页，默认后台创建，传 `--focus` 时切换焦点）
+- `set-color <color|clear>`：设置标签页颜色，传 `clear` 清除颜色。
+- `rename-tab <title>`：重命名标签页，也可用 `--title` 指定名称。
+- `abort-tab`：中止目标标签页当前这轮运行。
+
+这三个命令都不切换焦点，即使传了 `--focus`。
 
 输出格式：
 - 纯文本模式（默认）：`last-*` 与 `dump-screen` 输出超过 8192 字节时，标准输出保留末尾 4096 字节（不截断 UTF-8 字符），完整内容写入 `/tmp/mpi-ctl-<pid>-<command>-<ms>.txt`（权限 `0600`）。
-- JSON 模式（`--json`）：所有 `ctl` 命令都支持（包括 `last-message`、`last-tool`、`wait`、`dump-screen`、`send-keys`、`send-prompt`、`load-extension`、`create-tab`、`close-tab`、`clone-tab`）。标准输出直接返回完整 JSON，不做 8KB 截断：`last-message` 带 `role` 与 `messages[]`，`last-tool` 带 `tools[]`，`wait` 带 `status`、`timeout`、`timedOut`，`dump-screen` 带 `width`、`text`，`load-extension` 带 `status`、`paths`、`queued`、`continued`，`create-tab`/`close-tab`/`clone-tab` 带 `workdir`（`close-tab` 另带 `closed`）。命令失败时在标准输出返回 `{ ok: false, ..., error }`，退出码为 `1`。
+- JSON 模式（`--json`）：所有 `ctl` 命令都支持。标准输出直接返回完整 JSON，不做 8KB 截断：`last-message` 带 `role` 与 `messages[]`，`last-tool` 带 `tools[]`，`wait` 带 `status`、`timeout`、`timedOut`，`dump-screen` 带 `width`、`text`，`load-extension` 带 `status`、`paths`、`queued`、`continued`，`create-tab`/`close-tab`/`clone-tab`/`set-color`/`rename-tab` 带 `workdir`（`close-tab` 另带 `closed`），`abort-tab` 只返回确认信息。命令失败时在标准输出返回 `{ ok: false, ..., error }`，退出码为 `1`。
 
 ## 标签页级 Bash 环境变量
 

@@ -2641,4 +2641,92 @@ describe("ctl tab lifecycle commands (create-tab, close-tab, clone-tab)", () => 
 			server.dispose();
 		}
 	});
+
+	it("parses set-color, rename-tab, and abort-tab with a session target", () => {
+		expect(parseCtlArgs(["--session", "sess-worker", "set-color", "cyan"], "/repo")).toMatchObject({
+			op: "set-color",
+			sessionId: "sess-worker",
+			color: "cyan",
+		});
+		expect(parseCtlArgs(["--session", "sess-worker", "rename-tab", "Worker-02"], "/repo")).toMatchObject({
+			op: "rename-tab",
+			sessionId: "sess-worker",
+			newTitle: "Worker-02",
+		});
+		expect(parseCtlArgs(["--session", "sess-worker", "abort-tab"], "/repo")).toMatchObject({
+			op: "abort-tab",
+			sessionId: "sess-worker",
+		});
+	});
+
+	it("runs set-color, rename-tab, and abort-tab on a background tab without changing focus", async () => {
+		const main: FakeTab = {
+			id: "t1",
+			sessionId: "sess-main",
+			title: "main",
+			status: "idle",
+			draftInput: "",
+			messages: [],
+			waitingCount: 0,
+			overlays: [],
+		};
+		const background: FakeTab = {
+			id: "t2",
+			sessionId: "sess-worker",
+			title: "Worker-01",
+			status: "running",
+			draftInput: "",
+			messages: [],
+			waitingCount: 0,
+			overlays: [],
+		};
+		const fake = createFakeHost([main, background], main.sessionId);
+		const colorCalls: Array<{ id: string; color: string }> = [];
+		const abortedIds: string[] = [];
+		fake.host.setTabColor = async (tab, color) => {
+			colorCalls.push({ id: tab.id, color });
+			return { tab: tab.title, session: tab.sessionId, workdir: "/repo" };
+		};
+		fake.host.renameTab = async (tab, title) => {
+			expect(tab.id).toBe(background.id);
+			background.title = title;
+			return { tab: title, session: tab.sessionId, workdir: "/repo" };
+		};
+		fake.host.abortTab = async (tab) => {
+			abortedIds.push(tab.id);
+			if (tab.id === background.id) background.status = "idle";
+		};
+
+		const server = startInstanceCtlServer({ rootStateDir: tmpDir, pid: 4243, host: fake.host });
+		try {
+			const colored = await requestCtl(server.socketPath, {
+				op: "set-color",
+				sessionId: background.sessionId,
+				color: "cyan",
+			});
+			expect(colored.ok).toBe(true);
+			expect(colorCalls).toEqual([{ id: background.id, color: "cyan" }]);
+
+			const renamed = await requestCtl(server.socketPath, {
+				op: "rename-tab",
+				sessionId: background.sessionId,
+				newTitle: "Worker-02",
+			});
+			expect(renamed.ok).toBe(true);
+			expect(renamed.tab).toBe("Worker-02");
+			expect(background.title).toBe("Worker-02");
+
+			const aborted = await requestCtl(server.socketPath, {
+				op: "abort-tab",
+				sessionId: background.sessionId,
+			});
+			expect(aborted.ok).toBe(true);
+			expect(abortedIds).toEqual([background.id]);
+
+			expect(fake.focusHistory).toEqual([]);
+			expect(fake.getActiveSurfaceId()).toBe(main.sessionId);
+		} finally {
+			server.dispose();
+		}
+	});
 });

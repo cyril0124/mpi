@@ -304,4 +304,44 @@ describe("instance-registry", () => {
 		expect(await reader("sess-missing", workdir)).toBeUndefined();
 		expect(await reader("sess-live", path.join(tmpDir, "no-such-workdir"))).toBeUndefined();
 	});
+
+	it("preserves the last tool and usage metrics when reading a tab snapshot", async () => {
+		const now = new Date("2026-12-07T12:00:30.000Z");
+		await writeCurrentInstanceSnapshot(
+			tmpDir,
+			{
+				workdir: "/repo/telemetry",
+				activeTabId: "sess-1",
+				tabs: [
+					{
+						index: 0,
+						sessionId: "sess-1",
+						title: "Worker-01",
+						workdir: "/repo/telemetry",
+						status: "running",
+						unreadDone: false,
+						waitingForInputCount: 0,
+						lastTool: "bash: bun test",
+						tokensTotal: 12450,
+						cost: 0.0425,
+						contextPercent: 18.5,
+					},
+				],
+			},
+			{ pid: 4099, now, createdAt: "2026-12-07T12:00:00.000Z" },
+		);
+
+		const report = await loadLiveInstanceStatus(tmpDir, {
+			now,
+			processInfo: () => ({ alive: true }),
+		});
+		expect(report.instances).toHaveLength(1);
+		expect(report.instances[0]?.tabs[0]).toMatchObject({
+			sessionId: "sess-1",
+			lastTool: "bash: bun test",
+			tokensTotal: 12450,
+			cost: 0.0425,
+			contextPercent: 18.5,
+		});
+	});
 });

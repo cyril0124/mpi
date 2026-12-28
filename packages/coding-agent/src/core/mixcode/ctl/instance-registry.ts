@@ -27,6 +27,10 @@ export interface InstanceRegistryTabSnapshot {
 	status: InstanceRegistryTabStatus;
 	unreadDone: boolean;
 	waitingForInputCount: number;
+	lastTool?: string;
+	tokensTotal?: number;
+	cost?: number;
+	contextPercent?: number;
 }
 
 export interface InstanceRegistrySnapshot {
@@ -138,6 +142,10 @@ export function createInstanceSnapshot(
 				status: tab.status,
 				unreadDone: tab.unreadDone,
 				waitingForInputCount: tab.waitingForInputCount,
+				...(tab.lastTool !== undefined ? { lastTool: tab.lastTool } : {}),
+				...(tab.tokensTotal !== undefined ? { tokensTotal: tab.tokensTotal } : {}),
+				...(tab.cost !== undefined ? { cost: tab.cost } : {}),
+				...(tab.contextPercent !== undefined ? { contextPercent: tab.contextPercent } : {}),
 			})),
 	};
 }
@@ -511,7 +519,7 @@ function parseTabSnapshot(value: unknown, filePath: string, index: number): Inst
 	if (!VALID_TAB_STATUSES.has(status as InstanceRegistryTabStatus)) {
 		throw new Error(`Invalid tab status '${status}' in ${filePath}`);
 	}
-	return {
+	const tab: InstanceRegistryTabSnapshot = {
 		index: numberField(raw, "index", filePath),
 		sessionId: stringField(raw, "sessionId", filePath),
 		title: stringField(raw, "title", filePath),
@@ -520,6 +528,12 @@ function parseTabSnapshot(value: unknown, filePath: string, index: number): Inst
 		unreadDone: booleanField(raw, "unreadDone", filePath),
 		waitingForInputCount: numberField(raw, "waitingForInputCount", filePath),
 	};
+	if (typeof raw.lastTool === "string" && raw.lastTool.trim()) tab.lastTool = raw.lastTool;
+	for (const key of ["tokensTotal", "cost", "contextPercent"] as const) {
+		const metric = raw[key];
+		if (typeof metric === "number" && Number.isFinite(metric) && metric >= 0) tab[key] = metric;
+	}
+	return tab;
 }
 
 function stringField(raw: Record<string, unknown>, key: string, filePath: string): string {

@@ -26,6 +26,9 @@ const CTL_OPS = [
 	"create-tab",
 	"close-tab",
 	"clone-tab",
+	"set-color",
+	"rename-tab",
+	"abort-tab",
 ] as const;
 const REMOTE_EXTENSION_SOURCE_PATTERN = /^(?:npm:|git:|https?:\/\/|ssh:\/\/)/i;
 
@@ -75,12 +78,14 @@ export interface CtlRequest {
 	extensionPaths?: string[];
 	/** load-extension: optional prompt submitted automatically after the reload completes. */
 	continuePrompt?: string;
-	/** create-tab / clone-tab: title for the new tab. */
+	/** create-tab / clone-tab / rename-tab: title to assign to the tab. */
 	newTitle?: string;
 	/** create-tab / clone-tab: working directory for the new tab. */
 	newWorkdir?: string;
 	/** create-tab / clone-tab: place the new tab immediately after this session id. */
 	afterSessionId?: string;
+	/** set-color: named tab color or "clear" to remove color. */
+	color?: string;
 }
 
 export interface CtlMessageItem {
@@ -155,6 +160,7 @@ export interface CtlArgs {
 	newTitle?: string;
 	newWorkdir?: string;
 	afterSessionId?: string;
+	color?: string;
 	help?: boolean;
 }
 
@@ -171,6 +177,9 @@ Commands:
   create-tab [title]        Create a new background tab (supports --title, --cwd, --after-session, --focus)
   close-tab                 Close the targeted --tab / --session without stealing focus
   clone-tab [title]         Clone the targeted tab's conversation into a new tab (supports --title, --cwd, --after-session, --focus)
+  set-color <color|clear>   Set or clear the target tab's color chip without stealing focus
+  rename-tab <title>        Rename the target tab without stealing focus
+  abort-tab                 Abort the target tab's running turn without stealing focus
 
 Target:
   --pid <n>               Control this live instance (mutually exclusive with --workdir)
@@ -189,7 +198,7 @@ Target:
   --width <n>             dump-screen: render width (default: live TUI columns; overlay floor 100)
   --expect-response       send-prompt: ask the target to reply via mpi ctl (requires MIXCODE_TAB_TITLE)
   --continue <prompt>     load-extension: submit prompt automatically after the tab reloads
-  --title <title>         create-tab / clone-tab: title for the created tab
+  --title <title>         create-tab / clone-tab / rename-tab: title to assign to the tab
   --cwd <path>            create-tab / clone-tab: working directory for the created tab
   --after-session <id>    create-tab / clone-tab: place the new tab after this session id
   --literal, -l           send-keys: join tokens as literal text (no Enter/C-p mapping)
@@ -369,26 +378,19 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 	if (sessionId !== undefined && tabTitle !== undefined) {
 		throw new Error("--tab and --session are mutually exclusive");
 	}
-	if (focus && sessionId === undefined && tabTitle === undefined) {
-		const opCandidate = rest[0];
-		if (opCandidate !== "create-tab" && opCandidate !== "clone-tab") {
-			throw new Error("--focus requires --tab or --session");
-		}
-	}
 	const op = rest[0];
-	if (!op || !CTL_OPS.includes(op as CtlOp)) {
-		throw new Error(
-			`Unknown ctl command: ${op ?? "(missing)"}. Use last-message, last-tool, wait, dump-screen, send-keys, send-prompt, load-extension, create-tab, close-tab, or clone-tab.`,
-		);
+	const createsTab = op === "create-tab" || op === "clone-tab";
+	if (focus && sessionId === undefined && tabTitle === undefined && !createsTab) {
+		throw new Error("--focus requires --tab or --session");
 	}
-	if (
-		op !== "send-keys" &&
-		op !== "send-prompt" &&
-		op !== "load-extension" &&
-		op !== "create-tab" &&
-		op !== "clone-tab" &&
-		rest.length > 1
-	) {
+	if (!op || !CTL_OPS.includes(op as CtlOp)) {
+		const commands = CTL_OPS.slice(0, -1).join(", ");
+		throw new Error(`Unknown ctl command: ${op ?? "(missing)"}. Use ${commands}, or ${CTL_OPS.at(-1)}.`);
+	}
+	const acceptsTitle = createsTab || op === "rename-tab";
+	const acceptsPositionals =
+		acceptsTitle || op === "set-color" || op === "send-keys" || op === "send-prompt" || op === "load-extension";
+	if (!acceptsPositionals && rest.length > 1) {
 		throw new Error(`Unexpected argument: ${rest[1]}`);
 	}
 	if (op === "create-tab" && (sessionId !== undefined || tabTitle !== undefined)) {
@@ -397,13 +399,13 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 	if (op === "close-tab" && sessionId === undefined && tabTitle === undefined) {
 		throw new Error("close-tab requires --tab or --session");
 	}
-	if (newTitle !== undefined && op !== "create-tab" && op !== "clone-tab") {
-		throw new Error("--title only applies to create-tab and clone-tab");
+	if (newTitle !== undefined && !acceptsTitle) {
+		throw new Error("--title only applies to create-tab, clone-tab, and rename-tab");
 	}
-	if (newWorkdir !== undefined && op !== "create-tab" && op !== "clone-tab") {
+	if (newWorkdir !== undefined && !createsTab) {
 		throw new Error("--cwd only applies to create-tab and clone-tab");
 	}
-	if (afterSessionId !== undefined && op !== "create-tab" && op !== "clone-tab") {
+	if (afterSessionId !== undefined && !createsTab) {
 		throw new Error("--after-session only applies to create-tab and clone-tab");
 	}
 	if (role !== undefined && op !== "last-message") {
@@ -454,14 +456,19 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 		}
 		extensionPaths = rawPaths.map((raw) => normalizeLocalExtensionPath(raw, baseWorkdir));
 	}
-	if ((op === "create-tab" || op === "clone-tab") && rest.length > 1) {
+	if (acceptsTitle && rest.length > 1) {
 		const positionalTitle = rest.slice(1).join(" ").trim();
-		if (positionalTitle) {
-			if (newTitle !== undefined) {
-				throw new Error("Pass either --title or a positional title, not both");
-			}
-			newTitle = positionalTitle;
+		if (positionalTitle && newTitle !== undefined) {
+			throw new Error("Pass either --title or a positional title, not both");
 		}
+		if (positionalTitle) newTitle = positionalTitle;
+	}
+	if (op === "rename-tab" && !newTitle) {
+		throw new Error("rename-tab requires a non-empty title");
+	}
+	const color = op === "set-color" ? rest.slice(1).join(" ").trim() : undefined;
+	if (op === "set-color" && !color) {
+		throw new Error("set-color requires a color name or 'clear'");
 	}
 	return {
 		pid,
@@ -486,6 +493,7 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 		newTitle,
 		newWorkdir,
 		afterSessionId,
+		color,
 	};
 }
 
@@ -948,6 +956,7 @@ export async function runCtlCommand(rawArgs: string[], options: RunCtlCommandOpt
 			newTitle: parsed.newTitle,
 			newWorkdir: parsed.newWorkdir,
 			afterSessionId: parsed.afterSessionId,
+			color: parsed.color,
 		});
 		if (parsed.json) {
 			writeStdout(`${formatCtlJsonResponse(response, { op: parsed.op, pid: instance.pid, ansi: parsed.ansi })}\n`);

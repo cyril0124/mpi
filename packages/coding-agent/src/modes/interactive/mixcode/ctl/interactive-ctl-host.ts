@@ -52,6 +52,9 @@ export interface InteractiveCtlAdapter extends CtlDumpAdapter, CtlSubmitAdapter 
 			afterSessionId?: string;
 		},
 	): Promise<CtlTabMutationResult>;
+	setTabColor?(tab: AgentTab, color: string): Promise<CtlTabMutationResult>;
+	renameTab?(tab: AgentTab, title: string): Promise<CtlTabMutationResult>;
+	abortTab?(tab: AgentTab): Promise<void>;
 	showWarning(message: string): void;
 }
 
@@ -78,6 +81,57 @@ function getTabBranchMessages(tab: AgentTab): AgentMessage[] {
 		return messages;
 	} catch {
 		return [];
+	}
+}
+
+const SNAPSHOT_LAST_TOOL_MAX_CHARS = 72;
+
+function formatToolLabel(label: string): string {
+	if (label.length <= SNAPSHOT_LAST_TOOL_MAX_CHARS) return label;
+	return `${label.slice(0, SNAPSHOT_LAST_TOOL_MAX_CHARS - 1)}…`;
+}
+
+function summarizeTabLastTool(session: AgentSession): string | undefined {
+	const branch = session.sessionManager.getBranch();
+	for (let i = branch.length - 1; i >= 0; i--) {
+		const entry = branch[i];
+		if (entry?.type !== "message") continue;
+		const message = entry.message;
+		switch (message.role) {
+			case "assistant": {
+				const call = message.content.findLast((block) => block.type === "toolCall");
+				if (!call) continue;
+				return formatToolLabel(call.name);
+			}
+			case "bashExecution":
+				return "bash";
+			case "toolResult":
+				return formatToolLabel(message.toolName || "tool");
+		}
+	}
+	return undefined;
+}
+
+function collectTabTelemetry(
+	tab: AgentTab,
+): Pick<InstanceRegistryTabSnapshot, "lastTool" | "tokensTotal" | "cost" | "contextPercent"> {
+	const session = tab.runtime?.session;
+	if (!session) return {};
+	try {
+		const stats = session.getSessionStats();
+		const lastTool = summarizeTabLastTool(session);
+		const tokensTotal = stats.tokens.total;
+		const cost = Number(stats.cost.toFixed(6));
+		const percent = stats.contextUsage?.percent;
+		const contextPercent = percent != null && Number.isFinite(percent) ? Math.round(percent * 10) / 10 : undefined;
+		return {
+			...(lastTool !== undefined ? { lastTool } : {}),
+			...(tokensTotal > 0 ? { tokensTotal } : {}),
+			...(cost > 0 ? { cost } : {}),
+			...(contextPercent !== undefined ? { contextPercent } : {}),
+		};
+	} catch {
+		return {};
 	}
 }
 
@@ -168,6 +222,16 @@ export class InteractiveCtlHost {
 			if (!tab) throw new Error(`Tab closed: ${handle.title}`);
 			return tab;
 		};
+		const bindTabMutation = <Args extends unknown[], Result>(
+			mutate: ((tab: AgentTab, ...args: Args) => Promise<Result>) | undefined,
+		) => {
+			if (!mutate) return undefined;
+			return async (handle: CtlTabHandle, ...args: Args) => {
+				const result = await mutate.call(adapter, resolveTab(handle), ...args);
+				await this.flushSnapshot();
+				return result;
+			};
+		};
 		const loadExtensions = adapter.loadExtensions;
 		return {
 			getActiveSurfaceId: () => adapter.getActiveSurfaceId(),
@@ -214,20 +278,11 @@ export class InteractiveCtlHost {
 						return result;
 					}
 				: undefined,
-			closeTab: adapter.closeTab
-				? async (handle) => {
-						const result = await adapter.closeTab!(resolveTab(handle));
-						await this.flushSnapshot();
-						return result;
-					}
-				: undefined,
-			cloneTab: adapter.cloneTab
-				? async (handle, options) => {
-						const result = await adapter.cloneTab!(resolveTab(handle), options);
-						await this.flushSnapshot();
-						return result;
-					}
-				: undefined,
+			closeTab: bindTabMutation(adapter.closeTab),
+			cloneTab: bindTabMutation(adapter.cloneTab),
+			setTabColor: bindTabMutation(adapter.setTabColor),
+			renameTab: bindTabMutation(adapter.renameTab),
+			abortTab: bindTabMutation(adapter.abortTab),
 			requestRender: () => adapter.requestRender(),
 		};
 	}
@@ -279,6 +334,7 @@ export class InteractiveCtlHost {
 			status: tab.loading ? "Not Ready" : tab.status,
 			unreadDone: tab.unread,
 			waitingForInputCount: this.adapter.waitingInteractionCount(tab.id),
+			...collectTabTelemetry(tab),
 		}));
 	}
 

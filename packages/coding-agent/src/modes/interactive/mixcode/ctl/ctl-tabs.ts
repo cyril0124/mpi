@@ -1,12 +1,8 @@
-/**
- * Multi-tab lifecycle helpers for `mpi ctl` (`create-tab`, `close-tab`, `clone-tab`).
- * Isolated under `mixcode/ctl/` so `interactive-mode.ts` only forwards a minimal host object.
- */
-
 import { statSync } from "node:fs";
 import type { CtlTabMutationResult } from "../../../../cli/mixcode/ctl.ts";
 import type { AgentTab, TabManager } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { tabSessionId, tabWorkdir } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
+import { isTabColorName, TAB_COLOR_NAMES } from "../../../../core/mixcode/multi-tab/types.ts";
 import type { TabController } from "../multi-tab/tab-controller.ts";
 import type { TabLifecycleHost } from "../multi-tab/tab-lifecycle.ts";
 
@@ -31,6 +27,10 @@ export interface CtlTabActionsHost {
 	ensureSessionBound(tab: AgentTab): Promise<void>;
 	queueTabBind(tab: AgentTab): void;
 	requestRender(): void;
+}
+
+function tabMutationResult(tab: AgentTab): CtlTabMutationResult {
+	return { tab: tab.title, session: tabSessionId(tab), workdir: tabWorkdir(tab) };
 }
 
 export async function createCtlTab(
@@ -73,11 +73,7 @@ export async function createCtlTab(
 		await lifecycle.enqueueTabSwitch(() => lifecycle.switchActiveTab(createdTab!));
 	}
 	host.requestRender();
-	return {
-		tab: createdTab.title,
-		session: tabSessionId(createdTab),
-		workdir: tabWorkdir(createdTab),
-	};
+	return tabMutationResult(createdTab);
 }
 
 export async function closeCtlTab(host: CtlTabActionsHost, targetTab: AgentTab): Promise<CtlTabMutationResult> {
@@ -85,11 +81,7 @@ export async function closeCtlTab(host: CtlTabActionsHost, targetTab: AgentTab):
 	if (!manager) throw new Error("Multi-tab is unavailable in this session.");
 	if (manager.size <= 1) throw new Error("Cannot close the last tab.");
 	const lifecycle = host.tabLifecycleHost();
-	const closedMeta = {
-		tab: targetTab.title,
-		session: tabSessionId(targetTab),
-		workdir: tabWorkdir(targetTab),
-	};
+	const closedMeta = tabMutationResult(targetTab);
 	const isActive = manager.getActive().id === targetTab.id;
 	if (isActive) {
 		lifecycle.unsubscribeFromAgent();
@@ -152,9 +144,55 @@ export async function cloneCtlTab(
 		await lifecycle.enqueueTabSwitch(() => lifecycle.switchActiveTab(clonedTab!));
 	}
 	host.requestRender();
-	return {
-		tab: clonedTab.title,
-		session: tabSessionId(clonedTab),
-		workdir: tabWorkdir(clonedTab),
+	return tabMutationResult(clonedTab);
+}
+
+export async function setCtlTabColor(
+	host: CtlTabActionsHost,
+	targetTab: AgentTab,
+	rawColor: string,
+): Promise<CtlTabMutationResult> {
+	const manager = host.tabManager;
+	if (!manager) throw new Error("Multi-tab is unavailable in this session.");
+	const value = rawColor.trim().toLowerCase();
+	if (value !== "clear" && !isTabColorName(value)) {
+		throw new Error(`Unknown color: ${rawColor} (valid: ${TAB_COLOR_NAMES.join(", ")}, clear)`);
+	}
+	const nextColor = value === "clear" ? undefined : value;
+	const applyColor = async () => {
+		manager.setColor(targetTab.id, nextColor);
 	};
+	await (host.tabs.sharedLayout?.transaction(applyColor) ?? applyColor());
+	host.requestRender();
+	return tabMutationResult(targetTab);
+}
+
+export async function renameCtlTab(
+	host: CtlTabActionsHost,
+	targetTab: AgentTab,
+	rawTitle: string,
+): Promise<CtlTabMutationResult> {
+	const manager = host.tabManager;
+	if (!manager) throw new Error("Multi-tab is unavailable in this session.");
+	const nextTitle = rawTitle.trim();
+	if (!nextTitle) throw new Error("Tab title cannot be empty.");
+	const applyRename = async () => {
+		if (targetTab.title !== nextTitle) {
+			manager.rename(targetTab.id, nextTitle);
+		}
+		const session = targetTab.runtime?.session;
+		if (session && session.sessionManager.getSessionName() !== nextTitle) {
+			session.setSessionName(nextTitle);
+		}
+	};
+	await (host.tabs.sharedLayout?.transaction(applyRename) ?? applyRename());
+	host.requestRender();
+	return tabMutationResult(targetTab);
+}
+
+export async function abortCtlTab(host: CtlTabActionsHost, targetTab: AgentTab): Promise<void> {
+	const session = targetTab.runtime?.session;
+	if (!session) return;
+	await session.abort();
+	host.requestRender();
 }
