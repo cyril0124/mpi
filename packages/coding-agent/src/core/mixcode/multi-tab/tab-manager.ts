@@ -58,6 +58,7 @@ export interface AgentTab {
 	/** True when a batch request owns the title across session replacement events. */
 	titleLocked?: boolean;
 	color?: TabColorName;
+	keepAlive?: boolean;
 	status: TabStatus;
 	/** Reason for the live compaction, retained while its tab is parked. */
 	compactionReason?: Extract<AgentSessionEvent, { type: "compaction_start" }>["reason"];
@@ -332,7 +333,8 @@ export interface TabManagerOptions {
 	agentDir: string;
 	/** Called after any tab/status mutation so the UI can re-render the bar. */
 	onTabsChanged: () => void;
-	/** Called only when the tab set/order/title/color/unread changes (not on status changes). */
+	onKeepAliveChanged?: (tab: AgentTab) => void;
+	/** Called only for changes to the layout or persisted tab metadata, not status changes. */
 	onLayoutChanged?: (reason: LayoutChangeReason) => void;
 	/** Attach host callbacks (rebind/invalidate) to each newly attached runtime. */
 	configureRuntime: (runtime: AgentSessionRuntime) => void;
@@ -353,6 +355,7 @@ export class TabManager {
 	private readonly agentDir: string;
 	private readonly customSessionDir: string | undefined;
 	private readonly onTabsChanged: () => void;
+	private readonly onKeepAliveChanged: ((tab: AgentTab) => void) | undefined;
 	private readonly onLayoutChanged: ((reason: LayoutChangeReason) => void) | undefined;
 	private readonly configureRuntime: (runtime: AgentSessionRuntime) => void;
 	private readonly onTabSettled: ((tabId: string) => void) | undefined;
@@ -361,6 +364,7 @@ export class TabManager {
 	private readonly onCompactionEnd: ((tabId: string, willRetry: boolean) => void) | undefined;
 	private readonly onTabClosed: ((tabId: string, removedIndex: number) => void) | undefined;
 	private readonly tabs: AgentTab[] = [];
+	private readonly boundSessionIds = new WeakMap<AgentTab, string>();
 	private readonly materializing = new Map<string, Promise<MaterializeTabResult>>();
 	private activeId: string;
 	/**
@@ -380,6 +384,7 @@ export class TabManager {
 		this.agentDir = options.agentDir;
 		this.customSessionDir = options.initialRuntime.session.sessionManager.getCustomSessionDir();
 		this.onTabsChanged = options.onTabsChanged;
+		this.onKeepAliveChanged = options.onKeepAliveChanged;
 		this.onLayoutChanged = options.onLayoutChanged;
 		this.configureRuntime = options.configureRuntime;
 		this.onTabSettled = options.onTabSettled;
@@ -699,6 +704,7 @@ export class TabManager {
 		title?: string;
 		titleLocked?: boolean;
 		color?: TabColorName;
+		keepAlive?: boolean;
 		unread?: boolean;
 	}): AgentTab {
 		const wanted = options.title?.trim();
@@ -709,6 +715,7 @@ export class TabManager {
 			autoTitle: !wanted,
 			titleLocked: options.titleLocked,
 			color: options.color,
+			keepAlive: options.keepAlive === true ? true : undefined,
 			status: "idle",
 			unread: options.unread ?? false,
 			loading: false,
@@ -977,6 +984,21 @@ export class TabManager {
 		this.onTabsChanged();
 	}
 
+	setKeepAlive(id: string, enabled: boolean): string | undefined {
+		const tab = this.get(id);
+		if (!tab) throw new Error(`Unknown tab: ${id}`);
+		if (enabled && tab.runtime && !tab.runtime.session.sessionManager.isPersisted()) {
+			return "Keep alive requires a persistent session. Restart without --no-session.";
+		}
+		const keepAlive = enabled || undefined;
+		if (tab.keepAlive === keepAlive) return;
+		tab.keepAlive = keepAlive;
+		this.notifyLayoutChanged();
+		this.onTabsChanged();
+		this.onKeepAliveChanged?.(tab);
+		return undefined;
+	}
+
 	/** Apply a shared tab order, leaving tabs the order does not name at the end. */
 	reorder(orderedIds: readonly string[]): void {
 		const ordered = orderedIds.flatMap((id) => {
@@ -1185,8 +1207,10 @@ export class TabManager {
 		if (!tab) return;
 		tab.contextLimit = undefined;
 		this.activeBashCounts.delete(tab.id);
+		const sessionChanged = this.boundSessionIds.get(tab) !== tabSessionId(tab);
 		tab.unsubscribe();
 		tab.unsubscribe = this.subscribeSession(tab, runtime.session);
+		if (sessionChanged && tab.keepAlive) this.setKeepAlive(tab.id, false);
 		const sessionName = runtime.session.sessionManager.getSessionName()?.trim();
 		if (sessionName && !tab.titleLocked) this.applySessionTitle(tab, sessionName);
 		else if (!tab.titleLocked) this.resetToGeneratedTitle(tab);
@@ -1221,6 +1245,7 @@ export class TabManager {
 	}
 
 	private subscribeSession(tab: AgentTab, session: AgentSession): () => void {
+		this.boundSessionIds.set(tab, tabSessionId(tab));
 		const unsubscribeEvents = session.subscribe((event) => this.handleTabEvent(tab, event));
 		const unsubscribeBash = registerSessionBashActivityListener(session, {
 			onStart: () => this.handleBashStart(tab),

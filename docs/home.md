@@ -95,8 +95,7 @@ any row attaches to that agent, while hovering highlights the row without changi
 the list exceeds the row budget it windows around the selection and marks hidden rows with
 `↑ older above` / `↓ newer below`.
 
-The roster lists the whole persisted layout from the first frame. Background persisted tabs sit
-idle as deferred placeholders without a spinner until opened or targeted. Any tab whose runtime is
+The roster lists the whole persisted layout from the first frame. Use **Keep alive** in the detail pane to start a tab and its extensions in the background without switching to it. Other deferred tabs stay idle without a spinner until opened or targeted. Any tab whose runtime is
 actively loading (during startup restore or on-demand materialization) shows its spinner and names
 its phase: `session` or `resources` (the generic `loading` before a phase is known). A tab parked
 on an extension dialog reads `[input]` instead, whichever phase it is on.

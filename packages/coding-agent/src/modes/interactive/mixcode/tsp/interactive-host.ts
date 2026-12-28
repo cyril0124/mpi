@@ -69,6 +69,7 @@ export interface InteractiveModeTspAccessors {
 	readonly getLogDirectory: () => string;
 	readonly getProvidedTerminal: () => unknown;
 	readonly onSelectTab: (tabId: string) => void;
+	readonly onSetTabKeepAlive?: TspBridgeHost["onSetTabKeepAlive"];
 	readonly onOpenTabJump?: (options?: { focusHidden?: boolean }) => void;
 	readonly onSendPrompt: (text: string) => void;
 	readonly onOpenModelPicker?: () => void;
@@ -167,6 +168,7 @@ export class InteractiveModeTspHost {
 				};
 			},
 			onSelectTab: (tabId) => access.onSelectTab(tabId),
+			onSetTabKeepAlive: access.onSetTabKeepAlive,
 			onOpenTabJump: (options) => access.onOpenTabJump?.(options),
 			onSendPrompt: (text) => access.onSendPrompt(text),
 			onOpenModelPicker: () => access.onOpenModelPicker?.(),

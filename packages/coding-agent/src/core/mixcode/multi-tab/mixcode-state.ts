@@ -6,7 +6,7 @@
  *
  *   <agentDir>/mixcode-pi/workdirs/<sha16(workdir)>/
  *     open_tabs.json     { version, sessionIds: string[], updatedAt }  (open set and order)
- *     mixcode_state.json { children, workdirs, tab_titles, tab_colors, startup_workdir, unseen_done }
+ *     mixcode_state.json { children, workdirs, tab_titles, tab_colors, tab_keep_alive, startup_workdir, unseen_done }
  *
  * `open_tabs.json` holds the authoritative shared order. Normal UI mutations
  * publish deltas under its lock. `mixcode_state.json` merges changed per-session
@@ -57,7 +57,7 @@ export function openTabsFilePath(workdir: string): string {
 	return join(scopedStateDir(workdir), "open_tabs.json");
 }
 
-/** `mixcode_state.json`: titles, colors, workdirs and unread badges per tab. */
+/** `mixcode_state.json`: per-session metadata for this workdir. */
 export function stateFilePath(workdir: string): string {
 	return join(scopedStateDir(workdir), "mixcode_state.json");
 }
@@ -275,6 +275,7 @@ function updateRenamedTabMeta(stateFile: string, renames: readonly AppliedSessio
 	for (const { from, to, targetWasOpen } of renames) {
 		copyMissingSessionMeta(state, "tab_titles", from, to, (value) => typeof value === "string" && !!value.trim());
 		copyMissingSessionMeta(state, "tab_colors", from, to, isTabColorName);
+		copyMissingSessionMeta(state, "tab_keep_alive", from, to, (value) => value === true);
 		copyMissingSessionMeta(state, "workdirs", from, to, (value) => typeof value === "string" && !!value);
 		copyMissingSessionMeta(state, "tab_title_locked", from, to, (value) => typeof value === "boolean");
 
@@ -350,6 +351,7 @@ export interface MixcodeTabMeta {
 	sessionId: string;
 	title?: string;
 	color?: TabColorName;
+	keepAlive?: boolean;
 	workdir?: string;
 	titleLocked?: boolean;
 	unread: boolean;
@@ -357,8 +359,7 @@ export interface MixcodeTabMeta {
 
 /**
  * The tolerant reader of `mixcode_state.json`: a missing, corrupt, or non-object
- * file reads as `{}` instead of failing. Everything it holds is cosmetic (titles,
- * colors, workdirs, unread badges), so a bad file costs a lost label, not the tab.
+ * file reads as `{}` instead of failing. A bad file loses metadata, not the tab.
  * `readOpenTabs` guards data the user would notice losing, so it reports
  * corruption rather than reading as `{}`.
  */
@@ -396,11 +397,12 @@ export function asRecord(value: unknown): Record<string, unknown> {
 	return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
-/** Tab titles/colors/workdirs/unread from `mixcode_state.json`, keyed by session id. */
+/** Metadata for open tabs, keyed by session id. */
 export function readTabMeta(workdir: string): Map<string, MixcodeTabMeta> {
 	const state = readStateJson(workdir);
 	const titles = asRecord(state.tab_titles);
 	const colors = asRecord(state.tab_colors);
+	const keepAlive = asRecord(state.tab_keep_alive);
 	const titleLocks = asRecord(state.tab_title_locked);
 	const workdirs = asRecord(state.workdirs);
 	const unseen = new Set(Array.isArray(state.unseen_done) ? state.unseen_done.map(String) : []);
@@ -427,6 +429,7 @@ export function readTabMeta(workdir: string): Map<string, MixcodeTabMeta> {
 			sessionId,
 			...(title ? { title } : {}),
 			...(color ? { color } : {}),
+			...(keepAlive[sessionId] === true ? { keepAlive: true } : {}),
 			...(tabWorkdir ? { workdir: tabWorkdir } : {}),
 			...(titleLocked ? { titleLocked: true } : {}),
 			unread: unseen.has(sessionId),
@@ -460,6 +463,7 @@ function mergeTabMetaState(
 	if (shared.kind === "invalid") throw new Error(shared.error);
 	const mergedTitles = { ...asRecord(existing.tab_titles) };
 	const mergedColors = { ...asRecord(existing.tab_colors) };
+	const mergedKeepAlive = { ...asRecord(existing.tab_keep_alive) };
 	const mergedWorkdirs = { ...asRecord(existing.workdirs) };
 	const mergedTitleLocks = { ...asRecord(existing.tab_title_locked) };
 	for (const tab of tabs) {
@@ -474,6 +478,10 @@ function mergeTabMetaState(
 		if ("color" in tab) {
 			if (tab.color) mergedColors[tab.sessionId] = tab.color;
 			else delete mergedColors[tab.sessionId];
+		}
+		if ("keepAlive" in tab) {
+			if (tab.keepAlive === true) mergedKeepAlive[tab.sessionId] = true;
+			else delete mergedKeepAlive[tab.sessionId];
 		}
 		if (tab.workdir !== undefined) mergedWorkdirs[tab.sessionId] = tab.workdir;
 	}
@@ -499,6 +507,7 @@ function mergeTabMetaState(
 		workdirs: mergedWorkdirs,
 		tab_titles: mergedTitles,
 		tab_colors: mergedColors,
+		tab_keep_alive: mergedKeepAlive,
 		tab_title_locked: mergedTitleLocks,
 		startup_workdir: normalizeWorkdir(workdir),
 		unseen_done: [...unseen].filter((id) => childrenSet.has(id)),
@@ -506,8 +515,7 @@ function mergeTabMetaState(
 }
 
 /**
- * Write the given tabs' cosmetic metadata: titles, colors, workdirs, and unread
- * badges. A field absent from an entry keeps whatever another writer left, and
+ * Write tab metadata. A field absent from an entry keeps whatever another writer left, and
  * `open_tabs.json` is untouched, so a peer's membership survives.
  */
 export function saveTabMeta(workdir: string, tabs: readonly TabMetaUpdate[]): void {

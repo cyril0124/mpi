@@ -607,6 +607,112 @@ describe("TSP tab previews", () => {
 		expect(activateTabById).not.toHaveBeenCalled();
 	});
 
+	it.each([48, 120])(
+		"keeps a deferred tab alive from the strip and Board without switching focus at %i columns",
+		(cols) => {
+			const { session, editor, footerData, context } = makeDockInput();
+			const viewport = { ...context, cols };
+			const active = { id: "active", title: "Notes", status: "idle", unread: false, recentRank: -1 } as const;
+			const deferred = {
+				id: "batch:job.17",
+				title: "Batch",
+				status: "idle" as const,
+				unread: false,
+				recentRank: 0,
+				deferred: { workdir: "/tmp/batch" },
+				keepAlive: false,
+			};
+			const tabs = [active, deferred];
+			const setKeepAlive = vi.fn((id: string, enabled: boolean) => {
+				expect(id).toBe(deferred.id);
+				deferred.keepAlive = enabled;
+			});
+			const homeSelection = { active: false, surface: "none", selectedIndex: 1 };
+			const activateTabById = vi.fn();
+			const onHomeSelect = vi.fn();
+			const onHomeAttach = vi.fn();
+			const mode = {
+				activeTabIdForUi: active.id,
+				session,
+				editor,
+				ui: { hasCapturingOverlay: () => false, requestRender: vi.fn() },
+				footerDataProvider: footerData,
+				extensionWidgetsAbove: new Map(),
+				extensionWidgetsBelow: new Map(),
+				widgetPanelState: () => undefined,
+				tabManager: { get: (id: string) => tabs.find((tab) => tab.id === id), setKeepAlive },
+				getTabBarModel: (): TabBarModel => ({
+					activeId: homeSelection.active ? "home" : active.id,
+					home: { id: "home", label: "Home" },
+					tabs,
+				}),
+				homeSelection,
+				getHomeViewModel: () => ({
+					version: "test",
+					workdir: "/tmp",
+					selectedIndex: homeSelection.selectedIndex,
+					nonIdleOnly: false,
+					workingCount: 0,
+					waitingCount: 0,
+					agents: tabs.map((tab) => ({ card: { ...tab, tokens: null, contextWindow: 0 }, messages: [] })),
+				}),
+				activateTabById,
+			};
+			const { bridge } = bindInteractiveModeTsp(mode, {
+				getLogDirectory: () => "/tmp",
+				getToastHost: () => undefined,
+				onHomeSelect,
+				onHomeAttach,
+			});
+			const flatten = (nodes: readonly TspNode[]): TspNode[] => nodes.flatMap((n) => [n, ...flatten(n.c ?? [])]);
+			const chat = bridge.buildInlineDocument(viewport, []);
+			const chips = flatten(chat.layer!);
+			expect(chips.find((n) => n.id === "mpi.tabs.home")?.p?.actions).toEqual({ click: "select-tab:home" });
+			const chip = chips.find((n) => n.p?.title === deferred.title)!;
+			const actions = chip.p?.actions as { menu: { id: string }[] };
+			expect(actions.menu).toEqual([{ id: "keep-alive", label: "Keep alive", checked: false }]);
+			const menuEvent = { ev: "action", sf: "mpi-main", id: chip.id, act: actions.menu[0]!.id, checked: true };
+			bridge.handleTspEvent(menuEvent);
+			expect(setKeepAlive).toHaveBeenCalledWith(deferred.id, true);
+			expect(bridge.buildInlineDocument(viewport, []).focusId).toBe(TSP_EDITOR_NODE_ID);
+
+			homeSelection.active = true;
+			homeSelection.surface = "agents";
+			const board = () => bridge.buildScreenDocument(viewport)!;
+			const screen = board();
+			expect(flatten(screen.layer!).find((n) => n.id === chip.id)?.p?.actions).toMatchObject({
+				menu: [{ checked: true }],
+			});
+			expect(flatten(screen.layer!).find((n) => n.id === chip.id)?.c).toContainEqual(
+				expect.objectContaining({ k: "icon", p: expect.objectContaining({ aria: "Keep alive" }) }),
+			);
+			const agents = flatten(screen.main!);
+			const row = agents.find((n) => n.p?.role === "mpi.agents.row.selected")!;
+			expect(row.c).toContainEqual(
+				expect.objectContaining({ k: "badge", p: expect.objectContaining({ text: "Keep alive" }) }),
+			);
+			const toggle = agents.find((n) => n.k === "switch")!;
+			expect(toggle.p).toMatchObject({ label: "Keep alive", on: true });
+
+			tabs.reverse();
+			const other = flatten(board().main!).find((n) => n.k === "switch")!;
+			expect(other.id).not.toBe(toggle.id);
+			expect(other.p?.on).toBe(false);
+			const change = { ev: "change", sf: "mpi-home", id: toggle.id, value: false };
+			bridge.handleTspEvent(change);
+			expect(setKeepAlive).toHaveBeenLastCalledWith(deferred.id, false);
+			expect(flatten(board().main!).some((n) => n.p?.text === "Keep alive")).toBe(false);
+			bridge.handleTspEvent({ ...menuEvent, sf: "mpi-home" });
+			expect(deferred.keepAlive).toBe(true);
+			tabs.shift();
+			bridge.handleTspEvent(change);
+			expect(setKeepAlive).toHaveBeenCalledTimes(3);
+			expect(activateTabById).not.toHaveBeenCalled();
+			expect(onHomeSelect).not.toHaveBeenCalled();
+			expect(onHomeAttach).not.toHaveBeenCalled();
+		},
+	);
+
 	it("shares visible session snapshots across chat, launcher and agents without projecting background histories", () => {
 		const { session, editor, footerData, context } = makeDockInput();
 		const getContextUsage = vi.fn(session.getContextUsage);
@@ -685,7 +791,10 @@ describe("TSP tab previews", () => {
 			homeSelection.active = surface !== "none";
 			homeSelection.surface = surface;
 			const chip = render()[2]!;
-			expect(chip.p?.actions).toEqual({ click: "select-tab:b" });
+			expect(chip.p?.actions).toEqual({
+				click: "select-tab:b",
+				menu: [{ id: "keep-alive", label: "Keep alive", checked: false }],
+			});
 			const preview = cardText(chip);
 			for (const value of [
 				title,

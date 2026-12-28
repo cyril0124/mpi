@@ -117,6 +117,7 @@ describe("mixcode_state.json", () => {
 			"children",
 			"startup_workdir",
 			"tab_colors",
+			"tab_keep_alive",
 			"tab_title_locked",
 			"tab_titles",
 			"unseen_done",
@@ -139,6 +140,7 @@ describe("mixcode_state.json", () => {
 				sessionId: recordedId,
 				title: "Recovered title",
 				color: "blue",
+				keepAlive: true,
 				workdir: join(root, "original-project"),
 				titleLocked: true,
 				unread: true,
@@ -175,6 +177,7 @@ describe("mixcode_state.json", () => {
 			sessionId: canonicalId,
 			title: "Recovered title",
 			color: "blue",
+			keepAlive: true,
 			workdir: join(root, "original-project"),
 			titleLocked: true,
 			unread: true,
@@ -403,6 +406,28 @@ describe("mixcode_state.json", () => {
 		saveTabMeta(workdir, [{ sessionId: "s1", title: "Agent-01", workdir }]);
 		const state = JSON.parse(readFileSync(stateFilePath(workdir), "utf-8"));
 		expect(state.tab_titles).toEqual({ s1: "Agent-01" });
+	});
+
+	it("accepts only true for keep-alive and clears only explicitly patched sessions", async () => {
+		writeOpenTabs(workdir, ["a", "b", "c", "d"]);
+		const path = stateFilePath(workdir);
+		writeRaw(path, JSON.stringify({ tab_keep_alive: { a: true, b: "true", c: 1, d: false, closed: true } }));
+		const meta = readTabMeta(workdir);
+		expect([...meta.values()].map((tab) => tab.keepAlive)).toEqual([true, undefined, undefined, undefined]);
+		expect(meta.has("closed")).toBe(false);
+		await saveTabMetaAsync(workdir, [
+			{ sessionId: "a", color: "red" },
+			{ sessionId: "b", keepAlive: true },
+			{ sessionId: "c", keepAlive: true },
+		]);
+		saveTabMeta(workdir, [
+			{ sessionId: "b", keepAlive: false },
+			{ sessionId: "c", keepAlive: undefined },
+		]);
+		const state = JSON.parse(readFileSync(path, "utf-8"));
+		expect(state.tab_keep_alive.a).toBe(true);
+		expect(state.tab_keep_alive).not.toHaveProperty("b");
+		expect(state.tab_keep_alive).not.toHaveProperty("c");
 	});
 
 	it("drops a color outside the palette and ignores ids that are not open", () => {

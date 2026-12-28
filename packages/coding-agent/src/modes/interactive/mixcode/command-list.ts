@@ -279,6 +279,7 @@ export function collectSlashCommands(source: CommandSource): SlashCommand[] {
 	}
 
 	attachValueCompletions(slashCommands, ["color"], () => [...TAB_COLOR_NAMES, "clear"]);
+	attachValueCompletions(slashCommands, ["keep-alive"], () => ["on", "off", "list"]);
 	attachValueCompletions(slashCommands, ["close-session"], () => ["yes", "y"]);
 
 	const deleteSessionCommand = slashCommands.find((command) => command.name === "delete-session");

@@ -63,6 +63,11 @@ export const BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 	{ name: "move-tab-head", description: "Move the active agent tab to the first position" },
 	{ name: "move-tab-tail", description: "Move the active agent tab to the last position" },
 	{ name: "color", description: "Set the active tab color", argumentHint: "<name|clear>" },
+	{
+		name: "keep-alive",
+		description: "Toggle background loading of the active tab at startup or list enabled tabs",
+		argumentHint: "[on|off|list]",
+	},
 	{ name: "group-colored-tabs", description: "Sort agent tabs by color" },
 	{ name: "mark-done", description: "Flag the active tab as finished" },
 	{ name: "vim", description: "Enter Vim mode for transcript navigation" },

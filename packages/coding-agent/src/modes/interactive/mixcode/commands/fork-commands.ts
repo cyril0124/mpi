@@ -23,7 +23,15 @@ export interface ForkCommandHost {
 		readonly manager:
 			| Pick<
 					TabManager,
-					"getActive" | "list" | "setDraft" | "rename" | "setColor" | "markDone" | "groupByColor" | "moveActiveTab"
+					| "getActive"
+					| "list"
+					| "setDraft"
+					| "rename"
+					| "setColor"
+					| "setKeepAlive"
+					| "markDone"
+					| "groupByColor"
+					| "moveActiveTab"
 			  >
 			| undefined;
 		readonly activeId: string | undefined;
@@ -258,6 +266,12 @@ export class ForkCommands {
 			const arg = text.startsWith("/color ") ? text.slice("/color ".length).trim() : "";
 			this.consumeCommandText();
 			this.colorActiveTab(arg);
+			return true;
+		}
+		if (text === "/keep-alive" || text.startsWith("/keep-alive ")) {
+			const arg = text.slice("/keep-alive".length).trim().toLowerCase();
+			this.consumeCommandText();
+			this.handleKeepAliveCommand(arg);
 			return true;
 		}
 		const moveTabMatch = text.match(/^(\/move-tab-(left|right|head|tail))(?:\s|$)/);
@@ -503,6 +517,48 @@ export class ForkCommands {
 			this.host.actions.status(`Tab color: ${value}`);
 		} catch (error) {
 			this.host.actions.error(error instanceof Error ? error.message : String(error));
+		}
+	}
+
+	private handleKeepAliveCommand(arg: string): void {
+		const { manager, homeSelection, mountedId } = this.host.routing;
+		const { actions } = this.host;
+		if (!manager) {
+			actions.warning("Multi-tab is unavailable in this session.");
+			return;
+		}
+		if (arg === "list") {
+			const lines = manager.list().flatMap((tab, index) => (tab.keepAlive ? [`${index + 1}. ${tab.title}`] : []));
+			actions.status(
+				lines.length
+					? `Keep alive (background loading at startup):\n${lines.join("\n")}`
+					: "No tabs have Keep alive enabled.",
+			);
+			return;
+		}
+		if (arg !== "" && arg !== "on" && arg !== "off") {
+			actions.error("Usage: /keep-alive [on|off|list]");
+			return;
+		}
+		try {
+			const tab = manager.getActive();
+			if (homeSelection.active || tab.id !== mountedId || tab.id === HOME_TAB_ID) {
+				actions.warning("Open an agent tab before changing Keep alive.");
+				return;
+			}
+			const enabled = arg === "" ? !tab.keepAlive : arg === "on";
+			const error = manager.setKeepAlive(tab.id, enabled);
+			if (error) {
+				actions.warning(error);
+				return;
+			}
+			actions.status(
+				enabled
+					? "Keep alive on: this tab loads in the background at startup."
+					: "Keep alive off: this tab stays loaded but won't load automatically at startup.",
+			);
+		} catch (error) {
+			actions.error(error instanceof Error ? error.message : String(error));
 		}
 	}
 

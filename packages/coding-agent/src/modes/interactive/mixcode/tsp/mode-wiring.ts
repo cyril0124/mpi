@@ -579,6 +579,12 @@ export function bindInteractiveModeTsp(
 			}
 			void mode.activateTabById(tabId);
 		},
+		onSetTabKeepAlive: (tabId, enabled) => {
+			const manager = mode.tabManager;
+			if (!manager?.get(tabId)) return;
+			const error = manager.setKeepAlive(tabId, enabled);
+			if (error) mode.showError(error);
+		},
 		onOpenTabJump: (options) => {
 			if (mode.showTabJump) mode.showTabJump(options);
 			else mode.handleTabJumpShortcut?.();

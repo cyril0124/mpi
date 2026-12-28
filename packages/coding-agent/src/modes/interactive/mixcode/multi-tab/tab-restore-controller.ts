@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { OverlayHandle, TUI } from "@earendil-works/pi-tui";
+import { createProjectTrustContext } from "../../../../cli/project-trust.ts";
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import type { AgentSessionRuntime } from "../../../../core/agent-session-runtime.ts";
 import type { ProjectTrustContext } from "../../../../core/extensions/index.ts";
@@ -31,6 +32,7 @@ import { defaultAgentTitle, nextAvailableAgentTitle } from "../../../../core/mix
 import { sessionFileHasConversation } from "../../../../core/mixcode/session-file-conversation.ts";
 import { moveToTrash } from "../../../../core/mixcode/session-trash.ts";
 import { getDefaultSessionDirPath } from "../../../../core/session-manager.ts";
+import { ProjectTrustStore } from "../../../../core/trust-manager.ts";
 import { TypedWordConfirmComponent } from "../../components/mixcode/typed-word-confirm/typed-word-confirm.ts";
 import type { BlockedStatus } from "../../program-status-reporter.ts";
 import { theme } from "../../theme/theme.ts";
@@ -63,6 +65,8 @@ export interface TabRestoreControllerHost {
 	readonly sharedTabLayout: SharedTabLayout | undefined;
 	readonly session: AgentSession;
 	readonly tabsWorkdir: string;
+	readonly agentDir: string;
+	readonly stopping: boolean;
 	readonly startupRestore?: StartupRestoreContext;
 	readonly homeSelection: HomeSelectionState;
 	readonly activeTabIdForUi: string | undefined;
@@ -105,6 +109,9 @@ function deletedStatus(count: number): string {
 /** Owns startup tab layout restoration, exit layout publishing, and typed-word bulk-session confirms. */
 export class TabRestoreController {
 	private readonly host: TabRestoreControllerHost;
+	private readonly pendingKeepAlive = new Set<AgentTab>();
+	private keepAliveStarted = false;
+	private drainingKeepAlive = false;
 
 	constructor(host: TabRestoreControllerHost) {
 		this.host = host;
@@ -157,14 +164,90 @@ export class TabRestoreController {
 		await this.persistCanonicalSessionRename(beforeSessionId, afterSessionId);
 	}
 
+	/** Start only after the shared layout has adopted its baseline and Home has rendered. */
+	startKeepAlive(): void {
+		this.keepAliveStarted = true;
+		for (const tab of this.host.tabManager?.list() ?? []) {
+			if (tab.keepAlive) this.updateKeepAlive(tab);
+		}
+	}
+
+	/** Schedule opted-in tabs without activating them or replaying their transcripts. */
+	updateKeepAlive(tab: AgentTab): void {
+		if (!tab.keepAlive) {
+			this.pendingKeepAlive.delete(tab);
+			return;
+		}
+		if (!this.keepAliveStarted || this.host.stopping || !tab.deferred || tab.loading) return;
+		this.pendingKeepAlive.add(tab);
+		if (this.drainingKeepAlive) return;
+		this.drainingKeepAlive = true;
+		setImmediate(() => void this.drainKeepAlive());
+	}
+
+	private async drainKeepAlive(): Promise<void> {
+		try {
+			for (const tab of this.pendingKeepAlive) {
+				this.pendingKeepAlive.delete(tab);
+				if (this.host.stopping) break;
+				if (!tab.keepAlive || !tab.deferred || tab.loading || this.host.tabManager?.get(tab.id) !== tab) continue;
+				try {
+					await this.loadKeepAlive(tab, tab.deferred.workdir);
+				} catch (error) {
+					this.host.showWarning(
+						`Keep alive: ${tab.title}: ${error instanceof Error ? error.message : String(error)}`,
+					);
+				}
+			}
+		} finally {
+			this.drainingKeepAlive = false;
+		}
+	}
+
+	private async loadKeepAlive(tab: AgentTab, cwd: string): Promise<void> {
+		if (!existsSync(cwd)) {
+			this.host.showWarning(`Keep alive: ${tab.title} skipped; directory not found: ${cwd}`);
+			return;
+		}
+		const { session } = this.host;
+		const saved = new ProjectTrustStore(this.host.agentDir).get(cwd);
+		const trusted =
+			session.sessionManager.getCwd() === cwd
+				? session.settingsManager.isProjectTrusted() && saved !== false
+				: saved === true;
+		if (!trusted) {
+			this.host.showWarning(`Keep alive: open ${tab.title} to review project trust for ${cwd}.`);
+			return;
+		}
+		const loaded = await this.ensureTabLoaded(tab, (dir) =>
+			createProjectTrustContext({
+				cwd: dir,
+				mode: "interactive",
+				settingsManager: session.settingsManager,
+				hasUI: false,
+			}),
+		);
+		if (!loaded || this.host.stopping || this.host.tabManager?.get(tab.id) !== tab) return;
+		if (!tab.runtime?.session.settingsManager.isProjectTrusted()) {
+			tab.loading = false;
+			tab.loadingPhase = undefined;
+			this.host.showWarning(`Keep alive: ${tab.title} skipped; project not trusted.`);
+			return;
+		}
+		await waitForTabBindOrPark(tab, this.host.bindTabExtensions(tab));
+	}
+
 	/** Materialize a deferred tab's runtime on demand, persisting any canonical session-id rename. */
-	async ensureTabLoaded(tab: AgentTab): Promise<boolean> {
+	async ensureTabLoaded(
+		tab: AgentTab,
+		trustContext = (cwd: string) => this.host.projectTrustContext(cwd),
+	): Promise<boolean> {
 		if (tab.runtime) return true;
 		const manager = this.host.tabManager;
 		if (!manager) return false;
 		try {
 			const { recordedSessionId, actualSessionId } = await manager.materializeTab(tab.id, {
-				projectTrustContextFactory: (cwd) => this.host.projectTrustContext(cwd),
+				projectTrustContextFactory: trustContext,
 			});
 			await this.persistCanonicalSessionRename(recordedSessionId, actualSessionId);
 			this.host.clearTabPreviewCache(tab.id);
@@ -264,7 +347,12 @@ export class TabRestoreController {
 				this.host.setRestoringTabs(
 					entries.map((id, index) => {
 						const tabMeta = meta.get(id);
-						return { id, title: tabMeta?.title ?? defaultAgentTitle(index + 1), color: tabMeta?.color };
+						return {
+							id,
+							title: tabMeta?.title ?? defaultAgentTitle(index + 1),
+							color: tabMeta?.color,
+							keepAlive: tabMeta?.keepAlive,
+						};
 					}),
 				);
 			}
@@ -399,6 +487,7 @@ export class TabRestoreController {
 					manager.restoreTitle(initialId, startupMeta.title, { titleLocked: startupMeta.titleLocked });
 				}
 				manager.setColor(initialId, startupMeta?.color);
+				if (startupMeta?.keepAlive) manager.setKeepAlive(initialId, true);
 				restoredById.set(metaKey, {
 					id: initialId,
 					title: startupMeta?.title,
@@ -426,6 +515,7 @@ export class TabRestoreController {
 							? await manager.openSessionTab(sessionPath, { title, workdir, id: sessionId, focus: false })
 							: await manager.createTab({ title, workdir, id: sessionId, sessionId, focus: false });
 						if (tabMeta?.color) manager.setColor(tab.id, tabMeta.color);
+						if (tabMeta?.keepAlive) manager.setKeepAlive(tab.id, true);
 						restoredById.set(sessionId, {
 							id: tab.id,
 							title,
@@ -468,6 +558,7 @@ export class TabRestoreController {
 						title: tabMeta?.title,
 						titleLocked: tabMeta?.titleLocked,
 						color: tabMeta?.color,
+						keepAlive: tabMeta?.keepAlive,
 						unread: tabMeta?.unread ?? false,
 					});
 					restoredById.set(sessionId, {

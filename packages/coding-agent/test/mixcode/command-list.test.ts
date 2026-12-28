@@ -74,6 +74,12 @@ describe("builtin argument completions", () => {
 		expect(await values("/color zzz")).toBeNull();
 	});
 
+	it("completes only the supported /keep-alive arguments", async () => {
+		expect(await values("/keep-alive ")).toEqual(["on", "off", "list"]);
+		expect(await values("/keep-alive li")).toEqual(["list"]);
+		expect(await values("/keep-alive invalid")).toBeNull();
+	});
+
 	it("completes /tab with open tab titles", async () => {
 		expect(await values("/tab ")).toEqual(["Agent-01", "Fix tab"]);
 		expect(await values("/tab fix")).toEqual(["Fix tab"]);

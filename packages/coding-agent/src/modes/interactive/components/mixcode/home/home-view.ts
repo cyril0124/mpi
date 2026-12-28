@@ -27,7 +27,12 @@ import { PointerHover } from "../hover/pointer-hover.ts";
 import { keyGlyphText } from "../key-hints.ts";
 import { compactWorkdir, padLine, windowStart } from "../layout-text.ts";
 import { tabColorPaint } from "../multi-tab/tab-bar.ts";
-import { tabStatusGlyph, WORKING_INDICATOR_FRAMES, WORKING_INDICATOR_INTERVAL_MS } from "../multi-tab/tab-glyphs.ts";
+import {
+	TAB_KEEP_ALIVE_GLYPH,
+	tabStatusGlyph,
+	WORKING_INDICATOR_FRAMES,
+	WORKING_INDICATOR_INTERVAL_MS,
+} from "../multi-tab/tab-glyphs.ts";
 import { paintBackground } from "../panel.ts";
 import {
 	cachedPreviewBlock,
@@ -69,8 +74,8 @@ export interface HomeViewModel {
 	overlayOpen: boolean;
 }
 
-/** Action a button on the masthead or heading fires. */
-export type HomeAction = "home" | "new-session" | "resume";
+/** Action a button on the Agents board fires. */
+export type HomeAction = "home" | "new-session" | "resume" | "toggle-keep-alive";
 
 interface ActionRegion {
 	action: HomeAction;
@@ -142,6 +147,8 @@ export class HomeActions {
 	pending = false;
 	private mastheadRegions: ActionRegion[] = [];
 	private headingRegions: ActionRegion[] = [];
+	private detailRegion?: ActionRegion & { tabId: string };
+	private pressedTabId?: string;
 	private hovered?: HomeAction;
 	private pressed?: HomeAction;
 	private viewport = "";
@@ -154,11 +161,14 @@ export class HomeActions {
 		const viewport = `${width}:${height}:${overlayOpen}`;
 		if (this.viewport !== viewport) this.reset();
 		this.viewport = viewport;
+		this.detailRegion = undefined;
 	}
 
 	reset(): void {
 		this.mastheadRegions = [];
 		this.headingRegions = [];
+		this.detailRegion = undefined;
+		this.pressedTabId = undefined;
 		this.hovered = undefined;
 		this.pressed = undefined;
 	}
@@ -241,9 +251,29 @@ export class HomeActions {
 		return separateHeading ? [heading, bar] : [bar];
 	}
 
+	renderDetailRule(
+		card: HomeCard,
+		width: number,
+		origin: { x: number; y: number },
+		rule: (columns: number) => string,
+	): string {
+		const label = `[ Keep alive: ${card.keepAlive ? "on" : "off"} ]`;
+		const remaining = width - visibleWidth(label) - 1;
+		if (card.placeholder || remaining < ROW_TITLE_RESERVE) return rule(width);
+		this.detailRegion = {
+			action: "toggle-keep-alive",
+			tabId: card.id,
+			label,
+			x: origin.x + remaining + 1,
+			y: origin.y,
+		};
+		return `${rule(remaining)} ${this.paint(this.detailRegion)}`;
+	}
+
 	/** Hit-test one mouse event. Only press/release/hover transitions are reported. */
-	handleMouse(mouse: TuiMouseEvent): { consume: boolean; changed: boolean; action?: HomeAction } {
+	handleMouse(mouse: TuiMouseEvent): { consume: boolean; changed: boolean; action?: HomeAction; tabId?: string } {
 		const allRegions = [...this.mastheadRegions, ...this.headingRegions];
+		if (this.detailRegion) allRegions.push(this.detailRegion);
 		const region = allRegions.find(
 			(candidate) =>
 				mouse.y === candidate.y && mouse.x >= candidate.x && mouse.x < candidate.x + visibleWidth(candidate.label),
@@ -259,13 +289,15 @@ export class HomeActions {
 		if (primary || passive) {
 			this.hovered = target;
 			if (isRelease) {
-				if (primary && target && target === this.pressed && !this.pending) action = target;
+				const sameTab = target !== "toggle-keep-alive" || this.detailRegion?.tabId === this.pressedTabId;
+				if (primary && target && target === this.pressed && sameTab && !this.pending) action = target;
 				this.pressed = undefined;
 			} else if (mouse.type === "move" || mouse.type === "drag") {
 				// Leaving a pressed target cancels, even if the pointer later returns.
 				if (target !== this.pressed || passive) this.pressed = undefined;
 			} else if (isPress && !this.pending) {
 				this.pressed = target;
+				this.pressedTabId = target === "toggle-keep-alive" ? this.detailRegion?.tabId : undefined;
 			}
 		} else {
 			this.pressed = undefined;
@@ -274,6 +306,7 @@ export class HomeActions {
 			consume: Boolean(previousPress || (target && (primary || passive))),
 			changed: previousHover !== this.hovered || previousPress !== this.pressed,
 			action,
+			tabId: this.pressedTabId,
 		};
 	}
 
@@ -411,6 +444,13 @@ export class HomeView implements Component {
 		const route = this.actions.handleMouse(event);
 		if (route.action) {
 			this.pressedRosterId = undefined;
+			if (route.action === "toggle-keep-alive") {
+				// The selection can change before the next frame updates the hit regions.
+				const model = this.getModel();
+				if (model.overlayOpen || model.agents[model.selectedIndex]?.card.id !== route.tabId) {
+					return { handled: true, render: true };
+				}
+			}
 			this.onAction(route.action);
 			return { handled: true, render: true };
 		}
@@ -687,6 +727,7 @@ function renderAgentViewTable(
 				selectedIndex,
 				width,
 				listWidth,
+				actions,
 				headings,
 				bodyRows,
 				origin,
@@ -701,6 +742,7 @@ function renderAgentViewTable(
 			visible,
 			selected,
 			selectedIndex,
+			actions,
 			headings,
 			bodyRows,
 			contentBudget,
@@ -757,6 +799,7 @@ function renderSplitTable(
 	selectedIndex: number,
 	width: number,
 	listWidth: number,
+	actions: HomeActions,
 	headings: string[],
 	bodyRows: number | undefined,
 	origin: { x: number; y: number },
@@ -773,7 +816,10 @@ function renderSplitTable(
 		bodyRows === undefined
 			? Math.max(left.length, MIN_DETAIL_ROWS + headings.length + 1)
 			: bodyRows + headings.length + 1;
-	const right = renderPeekPane(view, selected, previewWidth, totalRightRows, now);
+	const right = renderPeekPane(view, selected, previewWidth, totalRightRows, now, actions, {
+		x: origin.x + listWidth + 3,
+		y: origin.y,
+	});
 	while (left.length < totalRightRows) left.push("");
 	while (right.length < totalRightRows) right.push("");
 	return joinColumns(left, right, listWidth, previewWidth, theme.fg("borderMuted", "\u2502"));
@@ -786,6 +832,7 @@ function renderStackedTable(
 	visible: number[],
 	selected: HomeAgentEntry,
 	selectedIndex: number,
+	actions: HomeActions,
 	headings: string[],
 	bodyRows: number | undefined,
 	contentBudget: number | undefined,
@@ -821,12 +868,14 @@ function renderStackedTable(
 	if (panelRows > 0) {
 		const availablePanel = contentBudget === undefined ? panelRows : Math.max(0, contentBudget - lines.length);
 		// Give the stacked preview one breathing row below the roster when vertical space allows.
-		if (roster.length > 0 && availablePanel > MIN_PREVIEW_ROWS) {
-			lines.push("");
-			lines.push(...renderStackedPreviewPanel(selected, width, availablePanel - 1, now));
-		} else {
-			lines.push(...renderStackedPreviewPanel(selected, width, availablePanel, now));
-		}
+		const gap = roster.length > 0 && availablePanel > MIN_PREVIEW_ROWS ? 1 : 0;
+		if (gap) lines.push("");
+		lines.push(
+			...renderStackedPreviewPanel(selected, width, availablePanel - gap, now, actions, {
+				x: origin.x,
+				y: origin.y + lines.length,
+			}),
+		);
 	}
 	return lines;
 }
@@ -950,10 +999,11 @@ function renderCompactAgentRow(agent: HomeAgentEntry, width: number, selected: b
 		Math.max(0, width - ROW_CHIP_RESERVE),
 		"\u2026",
 	);
-	const titleBudget = Math.max(1, width - visibleWidth(statusGroup) - ROW_TITLE_RESERVE);
+	const keepAlive = card.keepAlive ? TAB_KEEP_ALIVE_GLYPH : "";
+	const titleBudget = Math.max(1, width - visibleWidth(statusGroup) - ROW_TITLE_RESERVE - visibleWidth(keepAlive));
 	const titleLabel = singleLinePreview(card.title);
 	const glyph = tabStatusGlyph(card.status, card.unread, card.waiting === true);
-	const titleText = `${glyph} ${truncateToWidth(titleLabel, titleBudget, "\u2026")}`;
+	const titleText = `${glyph}${keepAlive} ${truncateToWidth(titleLabel, titleBudget, "\u2026")}`;
 	const title = card.color ? tabColorPaint(card.color)(titleText) : titleSegment(card, titleText);
 	const line = lineEnds(`${marker}${title}`, statusGroup, width);
 	return selected ? paintBackground("selectedBg", line) : line;
@@ -1015,6 +1065,8 @@ function renderPeekPane(
 	width: number,
 	maxRows: number,
 	now: number,
+	actions: HomeActions,
+	origin: { x: number; y: number },
 ): string[] {
 	if (maxRows <= 0) return [];
 	const card = agent.card;
@@ -1025,7 +1077,11 @@ function renderPeekPane(
 	const header: string[] = [];
 	if (view.agents.length > 0) {
 		header.push(renderBoardMeter(view, width));
-		header.push(theme.fg("borderMuted", "\u2500".repeat(width)));
+		header.push(
+			actions.renderDetailRule(card, width, { x: origin.x, y: origin.y + header.length }, (columns) =>
+				theme.fg("borderMuted", "\u2500".repeat(columns)),
+			),
+		);
 	}
 
 	const detail =
@@ -1074,7 +1130,14 @@ function renderPeekPane(
 }
 
 /** Stacked preview below the roster: titled rule, optional Usage meter, and newest messages. */
-function renderStackedPreviewPanel(agent: HomeAgentEntry, width: number, maxRows: number, now: number): string[] {
+function renderStackedPreviewPanel(
+	agent: HomeAgentEntry,
+	width: number,
+	maxRows: number,
+	now: number,
+	actions: HomeActions,
+	origin: { x: number; y: number },
+): string[] {
 	if (maxRows <= 0) return [];
 	const divider = theme.fg("borderMuted", "\u2500".repeat(width));
 	if (maxRows === 1) return [divider];
@@ -1109,7 +1172,11 @@ function renderStackedPreviewPanel(agent: HomeAgentEntry, width: number, maxRows
 			: "\u2191 earlier"
 		: baseRightMeta;
 
-	const lines: string[] = [renderSectionRule(singleLinePreview(card.title), width, rightMeta, { boldLabel: true })];
+	const lines = [
+		actions.renderDetailRule(card, width, origin, (columns) =>
+			renderSectionRule(singleLinePreview(card.title), columns, rightMeta, { boldLabel: true }),
+		),
+	];
 
 	if (showUsage) {
 		lines.push(renderUsageMeter(card, group, width));
@@ -1240,7 +1307,7 @@ function renderSectionRule(
 	const rightWidth = rightClean ? visibleWidth(rightClean) + 3 : 0;
 
 	const maxLeftWithRight = width - rightWidth - 4;
-	const useRight = Boolean(rightClean) && maxLeftWithRight >= 4;
+	const useRight = Boolean(rightClean) && maxLeftWithRight >= Math.max(4, visibleWidth(label));
 	const labelBudget = Math.max(1, useRight ? maxLeftWithRight : width - 4);
 	const clippedLabel = truncateToWidth(label, labelBudget, "\u2026");
 	const leftChunk = `${border("\u2500")} ${paintLabel(clippedLabel)} `;

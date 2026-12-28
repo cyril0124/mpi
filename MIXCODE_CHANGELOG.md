@@ -11,6 +11,7 @@ point `## [Unreleased]` at the new tag.
 
 ### Added
 
+- `/keep-alive [on|off|list]`, the tab menu and the Agents board can mark open tabs for background startup. Their extensions start without a visit, so session timers can run while Home stays in focus.
 - `mpi ctl` can set tab colors, rename tabs, and abort turns without changing focus.
 - Instance snapshots include the last tool name and per-tab usage metrics for external monitoring.
 

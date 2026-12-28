@@ -52,7 +52,7 @@ describe("TabJumpComponent", () => {
 	it("renders the /color assignment on the tab title without overriding its contrast with status foreground", () => {
 		const jump = new TabJumpComponent(
 			[
-				{ id: "tab-1", title: "colored", status: "error", unread: false, color: "cyan" },
+				{ id: "tab-1", title: "colored", status: "error", unread: false, color: "cyan", keepAlive: true },
 				{ id: "tab-2", title: "plain", status: "idle", unread: false },
 			],
 			"tab-1",
@@ -69,6 +69,8 @@ describe("TabJumpComponent", () => {
 
 		expect(coloredRow).toBeDefined();
 		expect(plainRow).toBeDefined();
+		expect(stripTerminalSequences(coloredRow!)).toContain("x∞ colored");
+		expect(stripTerminalSequences(plainRow!)).not.toContain("∞");
 		expect(coloredRow).toContain(`${cyanPrefix}colored`);
 		expect(plainRow).not.toContain(cyanPrefix);
 

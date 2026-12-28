@@ -1,9 +1,17 @@
 /** Own the fork's tab-manager and shared-layout lifecycle for InteractiveMode. */
+import { SelectList, type TUI } from "@earendil-works/pi-tui";
 import type { AgentSessionRuntime, CreateAgentSessionRuntimeFactory } from "../../../../core/agent-session-runtime.ts";
 import { SharedTabLayout } from "../../../../core/mixcode/multi-tab/shared-tab-layout.ts";
-import { type AgentTab, type LayoutChangeReason, TabManager } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
+import {
+	type AgentTab,
+	type LayoutChangeReason,
+	TabManager,
+	tabSessionId,
+} from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { raceWithAbortSignal } from "../../../../utils/abort.ts";
 import { nextRevealedHiddenTabId, type TabBarModel } from "../../components/mixcode/multi-tab/tab-bar.ts";
+import { panel, panelContentWidth } from "../../components/mixcode/panel.ts";
+import { getSelectListTheme } from "../../theme/theme.ts";
 import {
 	handleCloseTab,
 	handleNewTab,
@@ -28,6 +36,7 @@ export interface TabControllerOptions {
 	readonly workdir: string;
 	readonly sessionDir: string;
 	readonly onTabsChanged: () => void;
+	readonly onKeepAliveChanged?: (tab: AgentTab) => void;
 	readonly onLayoutChanged: (reason: LayoutChangeReason) => void;
 	readonly onTabClosed: (tabId: string, removedIndex: number) => void;
 	readonly onTabSettled: (tabId: string) => void;
@@ -48,12 +57,14 @@ export class TabController {
 	readonly manager: TabManager | undefined;
 	readonly sharedLayout: SharedTabLayout | undefined;
 	private readonly onTabOpened: (tab: AgentTab) => void;
+	private readonly onError: (error: unknown) => void;
 	private revealedTabId: string | undefined;
 
 	constructor(options: TabControllerOptions) {
 		this.manager = undefined;
 		this.sharedLayout = undefined;
 		this.onTabOpened = options.onTabOpened;
+		this.onError = options.onError;
 		if (!options.createRuntime) return;
 
 		this.manager = new TabManager({
@@ -63,6 +74,7 @@ export class TabController {
 			createRuntime: options.createRuntime,
 			agentDir: options.agentDir,
 			onTabsChanged: options.onTabsChanged,
+			onKeepAliveChanged: options.onKeepAliveChanged,
 			onLayoutChanged: options.onLayoutChanged,
 			onTabClosed: (tabId, removedIndex) => {
 				if (this.revealedTabId === tabId) this.revealedTabId = undefined;
@@ -94,6 +106,41 @@ export class TabController {
 	/** Pin `targetTabId` into the inline strip when it lies outside the base inline set. */
 	rememberRevealedHiddenTab(model: TabBarModel, targetTabId: string): void {
 		this.revealedTabId = nextRevealedHiddenTabId(this.revealedTabId, model.tabs, targetTabId, model.visibleTabLimit);
+	}
+
+	/** A tab menu belongs to the current surface, not to the potentially deferred target. */
+	showTabMenu(ui: TUI, id: string): void {
+		const manager = this.manager;
+		const tab = manager?.get(id);
+		if (!manager || !tab || ui.hasCapturingOverlay()) return;
+		const sessionId = tabSessionId(tab);
+		const enable = !tab.keepAlive;
+		const menu = new SelectList(
+			[
+				{ value: "keep-alive", label: enable ? "Keep alive on startup" : "Turn off Keep alive" },
+				{ value: "cancel", label: "Cancel" },
+			],
+			2,
+			getSelectListTheme(),
+		);
+		const overlay = ui.showOverlay(
+			{
+				capturesViewportInput: true,
+				render: (width) => panel(tab.title, menu.render(panelContentWidth(width)), width, { rounded: true }),
+				invalidate: () => menu.invalidate(),
+				handleInput: (data) => menu.handleInput(data),
+				handleMouse: (event) => menu.handleMouse({ ...event, y: event.y - 1, height: event.height - 2 }),
+			},
+			{ anchor: "center", width: 44, margin: 1 },
+		);
+		menu.onCancel = () => overlay.hide();
+		menu.onSelect = ({ value }) => {
+			overlay.hide();
+			if (value === "keep-alive" && manager.get(id) === tab && tabSessionId(tab) === sessionId) {
+				const error = manager.setKeepAlive(id, enable);
+				if (error) this.onError(new Error(error));
+			}
+		};
 	}
 
 	/** Start shared layout publication after startup restore has settled. */

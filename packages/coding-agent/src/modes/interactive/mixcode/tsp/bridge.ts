@@ -142,6 +142,7 @@ export interface TspBridgeHost {
 		readonly viewModel?: HomeViewModel;
 	};
 	readonly onSelectTab: (tabId: string) => void;
+	readonly onSetTabKeepAlive?: (tabId: string, enabled: boolean) => void;
 	readonly onOpenTabJump?: (options?: { focusHidden?: boolean }) => void;
 	readonly onSendPrompt: (text: string) => void;
 	readonly onOpenModelPicker?: () => void;
@@ -1994,6 +1995,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 		if (home.active) {
 			const handledHome = this.homeProjector.handleEvent(event, editor, {
 				onSelectTab: (tabId) => this.host.onSelectTab(tabId),
+				onSetTabKeepAlive: this.host.onSetTabKeepAlive,
 				onOpenTabJump: (options) => this.host.onOpenTabJump?.(options),
 				onSelectAgent: (idx) => this.host.onHomeSelectAgent(idx),
 				onAttachAgent: (idx) => this.host.onHomeAttachAgent(idx),
@@ -2045,6 +2047,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 		// 3. Dock events (tabs select, composer edit/undo/send, model/thinking chips, autocomplete select).
 		const handledDock = this.dockProjector.handleEvent(event, editor, {
 			onSelectTab: (tabId) => this.host.onSelectTab(tabId),
+			onSetTabKeepAlive: this.host.onSetTabKeepAlive,
 			onOpenTabJump: (options) => this.host.onOpenTabJump?.(options),
 			onSendPrompt: (text) => this.host.onSendPrompt(text),
 			onSelectAutocomplete: (index, mode = "confirm") => {

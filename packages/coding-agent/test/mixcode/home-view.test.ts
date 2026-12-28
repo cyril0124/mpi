@@ -304,6 +304,104 @@ describe("Agents overview styling and grouped navigation", () => {
 		expect(stacked).toContain("5 total");
 	});
 
+	it.each([44, 80, 120])(
+		"toggles keep-alive for the selected deferred agent without attaching at %i columns",
+		(width) => {
+			const homeSelection = createHomeSelection();
+			setHomeSurface(homeSelection, "agents");
+			homeSelection.selectedIndex = 1;
+			const tab = {
+				id: "deferred",
+				title: "构建任务",
+				color: "cyan",
+				status: "idle",
+				unread: false,
+				keepAlive: false,
+			};
+			const other = { ...tab, id: "other", title: "Background" };
+			const writes: [string, boolean][] = [];
+			let overlay = false;
+			const controller = new HomeController({
+				tabManager: {
+					list: () => [tab, other],
+					setKeepAlive(id: string, enabled: boolean) {
+						writes.push([id, enabled]);
+						tab.keepAlive = enabled;
+					},
+				},
+				restoringTabs: [
+					{ id: "pending", title: "Restoring", keepAlive: true },
+					{ id: tab.id, title: tab.title },
+					{ id: other.id, title: other.title },
+				],
+				version: "1.0.0",
+				homeSelection,
+				homeRoster: () => controller.roster(),
+				homeRosterEntry: (agent: AgentTab) => controller.rosterEntry(agent),
+				tabWaitingForInput: () => false,
+				displayWorkdir: () => "/tmp/repo",
+				displayOverride: () => undefined,
+				ui: { hasOverlay: () => overlay, hasCapturingOverlay: () => overlay, requestRender: () => {} },
+			} as unknown as HomeControllerHost);
+			const view = new HomeView({
+				getModel: () => controller.getViewModel(),
+				getHeight: () => 26,
+				onAction: (action) => void controller.runAction(action),
+			});
+			const frame = () =>
+				view.render(width).map((line) => {
+					expect(visibleWidth(line)).toBe(width);
+					return stripTerminalSequences(line);
+				});
+			const mouse = (type: TuiMouseEvent["type"], state: string): TuiMouseEvent => {
+				const lines = frame();
+				const label = `[ Keep alive: ${state} ]`;
+				const y = lines.findIndex((line) => line.includes(label));
+				expect(y).toBeGreaterThan(0);
+				const x = visibleWidth(lines[y]!.slice(0, lines[y]!.indexOf(label))) + 3;
+				return {
+					type,
+					button: "left",
+					x,
+					y,
+					screenX: x,
+					screenY: y,
+					width,
+					height: 26,
+					shift: false,
+					alt: false,
+					ctrl: false,
+				};
+			};
+			expect(frame().join("\n")).toContain("∞ Restoring");
+			view.handleMouse(mouse("press", "off"));
+			const release = mouse("release", "off");
+			view.handleMouse(release);
+			view.handleMouse({ ...release, type: "click" });
+			expect(writes).toEqual([[tab.id, true]]);
+			expect(frame().join("\n")).toContain("-∞ 构建任务");
+			view.handleMouse(mouse("press", "on"));
+			homeSelection.selectedIndex = 2;
+			view.handleMouse(release);
+			homeSelection.selectedIndex = 0;
+			expect(frame().join("\n")).not.toContain("Keep alive:");
+			homeSelection.selectedIndex = 1;
+			view.handleMouse(mouse("press", "on"));
+			overlay = true;
+			frame();
+			view.handleMouse(release);
+			overlay = false;
+			expect(writes).toEqual([[tab.id, true]]);
+			view.handleMouse(mouse("press", "on"));
+			view.handleMouse(mouse("release", "on"));
+			expect(writes).toEqual([
+				[tab.id, true],
+				[tab.id, false],
+			]);
+			expect(frame().join("\n")).not.toContain("∞ 构建任务");
+		},
+	);
+
 	it("keeps framed heading buttons (+ New session, [ Resume ]) aligned with mouse hit-testing", () => {
 		const actions: HomeAction[] = [];
 		const view = new HomeView({

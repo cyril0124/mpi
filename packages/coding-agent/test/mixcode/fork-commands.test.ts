@@ -3,7 +3,7 @@ import { createHomeSelection } from "../../src/core/mixcode/home/home-state.ts";
 import { type ForkCommandHost, ForkCommands } from "../../src/modes/interactive/mixcode/commands/fork-commands.ts";
 
 /** Build the live composer, routing and action collaborators that fork commands dispatch into. */
-function commandHost() {
+function commandHost(manager?: ForkCommandHost["routing"]["manager"]) {
 	let text = "draft [paste]";
 	let mountedId: string | undefined = "A";
 	let activeId: string | undefined = "A";
@@ -31,9 +31,7 @@ function commandHost() {
 			},
 		},
 		routing: {
-			get manager() {
-				return undefined;
-			},
+			manager,
 			get activeId() {
 				return activeId;
 			},
@@ -116,6 +114,72 @@ function commandHost() {
 		},
 	};
 }
+
+describe("/keep-alive", () => {
+	function setup() {
+		const active = { id: "A", title: "Editor", keepAlive: false };
+		const tabs = [active, { id: "B", title: "Other" }, { id: "C", title: "Watcher", keepAlive: true }];
+		const setKeepAlive = vi.fn((_id: string, enabled: boolean) => {
+			active.keepAlive = enabled;
+		});
+		const manager = { list: () => tabs, getActive: () => active, setKeepAlive };
+		return { ...commandHost(manager as unknown as ForkCommandHost["routing"]["manager"]), setKeepAlive, tabs };
+	}
+
+	it("toggles the mounted tab and treats on and off as explicit states", () => {
+		const { commands, host, editor, setKeepAlive } = setup();
+		expect(commands.dispatch("/keep-alive")).toBe(true);
+		expect(editor.getText()).toBe("");
+		expect(host.actions.status).toHaveBeenCalledWith(expect.stringMatching(/background.*startup/i));
+		commands.dispatch("/keep-alive  ON ");
+		commands.dispatch("/keep-alive");
+		commands.dispatch("/keep-alive off");
+		expect(setKeepAlive.mock.calls).toEqual([
+			["A", true],
+			["A", true],
+			["A", false],
+			["A", false],
+		]);
+		expect(host.actions.status).toHaveBeenLastCalledWith(expect.stringContaining("stays loaded"));
+	});
+
+	it("lists only flagged tabs with their original /tab indices, including unloaded tabs", () => {
+		const { commands, host, setKeepAlive, tabs } = setup();
+		expect(commands.dispatch("/keep-alive list")).toBe(true);
+		expect(host.actions.status).toHaveBeenCalledWith("Keep alive (background loading at startup):\n3. Watcher");
+		tabs.pop();
+		commands.dispatch("/keep-alive list");
+		expect(host.actions.status).toHaveBeenLastCalledWith("No tabs have Keep alive enabled.");
+		expect(setKeepAlive).not.toHaveBeenCalled();
+	});
+
+	it("rejects invalid arguments, Home and a stale mounted tab without changing the active tab", () => {
+		const { commands, host, errors, setKeepAlive, focus } = setup();
+		expect(commands.dispatch("/keep-alive-other")).toBe(false);
+		commands.dispatch("/keep-alive on extra");
+		expect(errors).toEqual(["Usage: /keep-alive [on|off|list]"]);
+		host.routing.homeSelection.active = true;
+		commands.dispatch("/keep-alive");
+		host.routing.homeSelection.active = false;
+		focus("B");
+		commands.dispatch("/keep-alive on");
+		expect(host.actions.warning).toHaveBeenCalledTimes(2);
+		expect(setKeepAlive).not.toHaveBeenCalled();
+	});
+
+	it("reports missing multi-tab support and manager errors instead of claiming success", () => {
+		const unavailable = commandHost();
+		expect(unavailable.commands.dispatch("/keep-alive")).toBe(true);
+		expect(unavailable.host.actions.warning).toHaveBeenCalledWith("Multi-tab is unavailable in this session.");
+		const { commands, host, errors, setKeepAlive } = setup();
+		setKeepAlive.mockImplementation(() => {
+			throw new Error("No persistent session");
+		});
+		commands.dispatch("/keep-alive on");
+		expect(errors).toEqual(["No persistent session"]);
+		expect(host.actions.status).not.toHaveBeenCalled();
+	});
+});
 
 describe("fork command workflows", () => {
 	it("splits arguments at the first space and reports usage errors", async () => {

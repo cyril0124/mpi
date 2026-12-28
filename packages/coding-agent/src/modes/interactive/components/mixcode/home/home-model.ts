@@ -36,6 +36,8 @@ export interface HomeCard {
 	/** True while an extension dialog on the tab waits on a human; the card reads `[input]`. */
 	waiting?: boolean;
 	color?: TabColorName;
+	keepAlive?: boolean;
+	placeholder?: boolean;
 	/** What a `loading` card is waiting on; the chip names this phase. */
 	loadingPhase?: TabLoadingPhase;
 	/** ISO stamp of the current run; drives the spinner and `running <elapsed>`. */

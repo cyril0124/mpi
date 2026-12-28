@@ -27,7 +27,7 @@ import { panel, panelContentWidth } from "../panel.ts";
 import { highlightMatches } from "../search-highlight.ts";
 import { reopenAfterReset } from "../terminal-text.ts";
 import { tabColorPaint } from "./tab-bar.ts";
-import { tabStatusGlyph, tabStatusPaint } from "./tab-glyphs.ts";
+import { TAB_KEEP_ALIVE_GLYPH, tabStatusGlyph, tabStatusPaint } from "./tab-glyphs.ts";
 
 /** One selectable row: a tab's identity, its title, and the status it reports. */
 export interface TabJumpEntry {
@@ -38,6 +38,7 @@ export interface TabJumpEntry {
 	unread: boolean;
 	/** Color assigned by `/color`, matching the tab bar chip. */
 	color?: TabColorName;
+	keepAlive?: boolean;
 	/** Session-persisted last user/assistant activity time, in epoch milliseconds. */
 	lastActivityAt?: number;
 	/** True when the tab is in More rather than the inline tab strip. */
@@ -281,7 +282,7 @@ export class TabJumpComponent implements Component {
 		const titleStyle = entry.color ? tabColorPaint(entry.color) : (style ?? mutedHiddenStyle);
 		const titleText = highlightMatches(title, this.query, titleStyle);
 		const paintedGlyph = style ? style(glyph) : entry.hidden === true && !selected ? theme.fg("dim", glyph) : glyph;
-		const left = ` ${cursor} ${paintedGlyph}  ${titleText}`;
+		const left = ` ${cursor} ${paintedGlyph}${entry.keepAlive ? TAB_KEEP_ALIVE_GLYPH : " "} ${titleText}`;
 		const gap = Math.max(1, width - visibleWidth(left) - rightWidth);
 		return `${left}${" ".repeat(gap)}${right}`;
 	}

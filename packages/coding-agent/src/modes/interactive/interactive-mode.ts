@@ -8255,6 +8255,12 @@ export class InteractiveMode {
 	private static restoreFor(mode: InteractiveMode): TabRestoreController {
 		if (mode.tabRestoreController) return mode.tabRestoreController;
 		const restore = new TabRestoreController({
+			get agentDir() {
+				return mode.runtimeHost.services.agentDir;
+			},
+			get stopping() {
+				return mode.isShuttingDown || mode.terminalLost;
+			},
 			get tabManager() {
 				return mode.tabManager;
 			},
@@ -8733,6 +8739,7 @@ export class InteractiveMode {
 			// keeps its rank while Home is shown.
 			recentRank: tab.id === activeId ? -1 : (this.tabManager?.recentRank(tab.id) ?? -1),
 			color: tab.color,
+			keepAlive: tab.keepAlive,
 			lastActivityAt: tabSessionLastActivityAt(tab),
 			// Drives the active chip's title shimmer from the instant this tab took focus.
 			activatedAt: tab.activatedAt,
@@ -8756,6 +8763,7 @@ export class InteractiveMode {
 				unread: false,
 				recentRank: -1,
 				color: entry.color,
+				keepAlive: entry.keepAlive,
 			};
 		});
 	}
@@ -10799,6 +10807,7 @@ export class InteractiveMode {
 				this.ui.requestRender();
 				this.ctlHost?.scheduleSnapshotWrite();
 			},
+			onKeepAliveChanged: (tab) => this.tabRestoreController?.updateKeepAlive(tab),
 			onLayoutChanged: (reason) => this.persistOpenTabs(reason),
 			onTabClosed: (tabId, removedIndex) => {
 				if (this.programResumeTabId === tabId) {
@@ -10911,6 +10920,9 @@ export class InteractiveMode {
 					}
 					void this.activateTabById(id);
 				},
+				(id) => {
+					if (this.activeSelectorToken === undefined) this.tabs.showTabMenu(this.ui, id);
+				},
 			),
 		);
 	}
@@ -11008,6 +11020,7 @@ export class InteractiveMode {
 		// race the loader into opening a tab it is about to open itself. publish() is a
 		// no-op before start(), so persistOpenTabs() calls during the restore are ignored.
 		this.tabs.start();
+		InteractiveMode.restoreFor(this).startKeepAlive();
 		// Shared layout startup can restore an unread badge cleared by a switch during loading.
 		const mountedId = this.activeTabIdForUi;
 		if (

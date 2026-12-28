@@ -177,6 +177,93 @@ describe("shared tab runtime integration", () => {
 		expect(b.manager.list().map((tab) => tab.color)).toEqual(["red", "blue"]);
 	});
 
+	it("merges keep-alive and color across peers without reopening a closed tab", async () => {
+		const local = await createClient();
+		const initial = local.manager.getActive();
+		const peer = await createClient(initial.runtime!.session.sessionFile);
+		const worker = await local.manager.createTab({ focus: false });
+		const sessionId = worker.runtime.session.sessionManager.getSessionId();
+		local.manager.setKeepAlive(worker.id, true);
+		await peer.shared.reconcileNow();
+		const remote = peer.manager.list()[1]!;
+		expect(remote.keepAlive).toBe(true);
+		peer.manager.setKeepAlive(remote.id, false);
+		local.manager.setColor(worker.id, "red");
+		await local.shared.reconcileNow();
+		expect(worker.keepAlive).toBeUndefined();
+		peer.manager.setKeepAlive(remote.id, true);
+		expect(readTabMeta(workdir).get(sessionId)).toMatchObject({ color: "red", keepAlive: true });
+		await local.shared.reconcileNow();
+		expect(worker.keepAlive).toBe(true);
+		await local.manager.closeTab(worker.id);
+		await peer.shared.reconcileNow();
+		await local.shared.reconcileNow();
+		expect(storedIds()).toEqual([initial.runtime!.session.sessionId]);
+		expect(readTabMeta(workdir).has(sessionId)).toBe(false);
+		expect(peer.manager.size).toBe(1);
+		expect(local.manager.size).toBe(1);
+		expect([...local.errors, ...peer.errors]).toEqual([]);
+	});
+
+	it("restores keep-alive on restart but never transfers it to a replacement session", async () => {
+		const local = await createClient();
+		const tab = local.manager.getActive();
+		local.manager.setKeepAlive(tab.id, true);
+		const restarted = await createClient(tab.runtime!.session.sessionFile);
+		const restored = restarted.manager.getActive();
+		expect(restored.keepAlive).toBe(true);
+		await restored.runtime!.switchSession(restored.runtime!.session.sessionFile!);
+		expect(restored.keepAlive).toBe(true);
+		await restored.runtime!.newSession();
+		expect(restored.keepAlive).toBeUndefined();
+		expect(readTabMeta(workdir).get(restored.runtime!.session.sessionId)?.keepAlive).toBeUndefined();
+		expect([...local.errors, ...restarted.errors]).toEqual([]);
+	});
+
+	it("preserves a peer's keep-alive setting when switching to its session before the next poll", async () => {
+		const peer = await createClient();
+		const local = await createClient(peer.manager.getActive().runtime!.session.sessionFile);
+		const target = await peer.manager.createTab({ focus: false });
+		const sessionId = target.runtime.session.sessionId;
+		peer.manager.setKeepAlive(target.id, true);
+		const active = local.manager.getActive();
+		await active.runtime!.switchSession(target.runtime.session.sessionFile!);
+		expect(active.runtime!.session.sessionId).toBe(sessionId);
+		expect(readTabMeta(workdir).get(sessionId)?.keepAlive).toBe(true);
+		await local.shared.reconcileNow();
+		expect(active.keepAlive).toBe(true);
+		local.manager.setKeepAlive(active.id, false);
+		await peer.shared.reconcileNow();
+		expect(target.keepAlive).toBeUndefined();
+		expect([...peer.errors, ...local.errors]).toEqual([]);
+	});
+
+	it.each([true, false])("keeps a local edit to keep-alive (%s) while opening a peer tab", async (enabled) => {
+		const local = await createClient();
+		const active = local.manager.getActive();
+		const sessionId = active.runtime!.session.sessionId;
+		local.manager.setKeepAlive(active.id, !enabled);
+		const peer = await createClient(active.runtime!.session.sessionFile);
+		const remote = peer.manager.getActive();
+		peer.manager.setColor(remote.id, "blue");
+		await peer.manager.createTab({ focus: false });
+		const open = local.manager.openSessionTab.bind(local.manager);
+		vi.spyOn(local.manager, "openSessionTab").mockImplementationOnce(async (...args) => {
+			const opening = open(...args);
+			local.manager.setKeepAlive(active.id, enabled);
+			return opening;
+		});
+		await local.shared.reconcileNow();
+		await local.shared.flush();
+		expect(local.manager.getActive()).toBe(active);
+		expect(active.color).toBe("blue");
+		expect(active.keepAlive === true).toBe(enabled);
+		expect(readTabMeta(workdir).get(sessionId)?.keepAlive === true).toBe(enabled);
+		await peer.shared.reconcileNow();
+		expect(remote.keepAlive === true).toBe(enabled);
+		expect([...peer.errors, ...local.errors]).toEqual([]);
+	});
+
 	it("publishes adjacent moves without changing the focused tab or its draft", async () => {
 		const local = await createClient();
 		const first = local.manager.getActive();
@@ -551,6 +638,7 @@ describe("shared tab runtime integration", () => {
 			sessionId: recordedId,
 			workdir,
 			sessionPath,
+			keepAlive: true,
 		});
 		mutateOpenTabs(workdir, () => {}, recordedId);
 
@@ -566,6 +654,8 @@ describe("shared tab runtime integration", () => {
 		expect(readOpenTabs(workdir)).toMatchObject({
 			snapshot: { sessionIds: ids(local.manager), activeSessionId: actualId },
 		});
+		expect(deferred.keepAlive).toBe(true);
+		expect(readTabMeta(workdir).get(actualId)?.keepAlive).toBe(true);
 		expect(readTabMeta(workdir).get(worker.runtime.session.sessionManager.getSessionId())?.unread).toBe(true);
 		expect(local.errors).toEqual([]);
 	});

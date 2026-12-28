@@ -58,12 +58,18 @@ function sameTabMeta(previous: TabMetaSnapshot | undefined, next: TabMetaSnapsho
 		previous.titleLocked === next.titleLocked &&
 		previous.workdir === next.workdir &&
 		previous.color === next.color &&
+		previous.keepAlive === next.keepAlive &&
 		sameBadge(previous, next)
 	);
 }
 
 function buildMetaPatch(previous: TabMetaSnapshot | undefined, meta: TabMetaSnapshot, full: boolean): TabMetaUpdate {
-	if (!previous || full || previous.sessionId !== meta.sessionId) return meta;
+	if (!previous || previous.sessionId !== meta.sessionId) {
+		// An unmarked tab may have joined a session a peer already marked. Only an explicit off clears it.
+		const { keepAlive, ...other } = meta;
+		return keepAlive ? meta : other;
+	}
+	if (full) return meta;
 	return {
 		sessionId: meta.sessionId,
 		...(meta.title !== previous.title ||
@@ -72,6 +78,7 @@ function buildMetaPatch(previous: TabMetaSnapshot | undefined, meta: TabMetaSnap
 			? { title: meta.title, autoTitle: meta.autoTitle, titleLocked: meta.titleLocked }
 			: {}),
 		...(meta.color !== previous.color ? { color: meta.color } : {}),
+		...(meta.keepAlive !== previous.keepAlive ? { keepAlive: meta.keepAlive } : {}),
 		...(meta.workdir !== previous.workdir ? { workdir: meta.workdir } : {}),
 		...(!sameBadge(previous, meta) ? { unread: meta.unread } : {}),
 	};
@@ -133,6 +140,7 @@ export class SharedTabLayout {
 		this.adoptStoredTabMeta();
 		this.started = true;
 		this.publish();
+		const localKeepAlive = new Map<AgentTab, boolean>();
 		this.sync = startPeerTabSync({
 			workdir: this.options.workdir,
 			getLocalSessionIds: () => this.snapshot().map((tab) => tab.meta.sessionId),
@@ -149,6 +157,10 @@ export class SharedTabLayout {
 					} finally {
 						this.suspensionDepth--;
 						this.remember();
+						for (const [tab, enabled] of localKeepAlive) {
+							if (this.options.manager.get(tab.id) === tab) this.options.manager.setKeepAlive(tab.id, enabled);
+						}
+						localKeepAlive.clear();
 					}
 				}),
 			openTab: async ({ sessionId }) => {
@@ -175,6 +187,7 @@ export class SharedTabLayout {
 				}
 				if (meta?.title) manager.restoreTitle(tab.id, meta.title, { titleLocked: meta.titleLocked });
 				manager.setColor(tab.id, meta?.color);
+				manager.setKeepAlive(tab.id, meta?.keepAlive === true);
 				manager.setUnread(tab.id, meta?.unread ?? false);
 				// A background open binds the tab's extensions, so its chip leaves the loading
 				// state instead of spinning until a first focus.
@@ -199,6 +212,13 @@ export class SharedTabLayout {
 					return tab ? [tab.id] : [];
 				});
 				manager.reorder(tabIds);
+				// A user can toggle a tab while a peer open awaits its runtime and publishing is suspended.
+				for (const tab of manager.list()) {
+					const previous = this.metaBaseline.get(tab.id);
+					if (previous?.sessionId === tabSessionId(tab) && previous.keepAlive !== tab.keepAlive) {
+						localKeepAlive.set(tab, tab.keepAlive === true);
+					}
+				}
 				this.adoptStoredTabMeta();
 			},
 			onError: this.options.onError,
@@ -206,7 +226,7 @@ export class SharedTabLayout {
 	}
 
 	/**
-	 * Adopt the stored title, color and badge for every local tab. A start that does not
+	 * Adopt stored metadata for every local tab. A start that does not
 	 * run the layout restore leaves the tabs at their defaults, so the first publish would
 	 * write those defaults over the recorded state and drop a badge the previous run saved.
 	 */
@@ -218,6 +238,7 @@ export class SharedTabLayout {
 			if (!stored) continue;
 			if (stored.title) manager.restoreTitle(tab.id, stored.title, { titleLocked: stored.titleLocked });
 			manager.setColor(tab.id, stored.color);
+			manager.setKeepAlive(tab.id, stored.keepAlive === true);
 			manager.setUnread(tab.id, stored.unread);
 		}
 	}
@@ -369,6 +390,7 @@ export class SharedTabLayout {
 				titleLocked: tab.titleLocked,
 				workdir: tabWorkdir(tab),
 				color: tab.color,
+				keepAlive: tab.keepAlive,
 				unread: tab.unread,
 				readRevision: tab.readRevision ?? 0,
 			},

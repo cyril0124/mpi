@@ -64,6 +64,8 @@ export interface TspTabPreview {
 
 export type TabPreviewReader = (id: string) => TspTabPreview | undefined;
 
+const TAB_CHIP_PREFIX = `${TSP_TABS_NODE_ID}.tab.`;
+
 const SUMMARY_STATUSES = [
 	{ kind: "error", name: "x-circle", tone: "error", label: "Error" },
 	{ kind: "waiting", name: "clock", tone: "warning", label: "Waiting" },
@@ -264,7 +266,8 @@ const TSP_TAB_MEASURE = {
 		const bold = isActive || tabStatusGlyph(item.status, item.unread, item.waiting) === TAB_STATUS_GLYPHS.done;
 		const recent = !isActive && item.recentRank >= 0 && item.recentRank < RECENT_CHIP_RANKS;
 		const weight = bold ? "bold" : recent ? "medium" : "regular";
-		return approxTabSansPx(item.title, weight) + (isActive ? 20 : 16) + (hasStatus ? 13 + 6 : 0);
+		const iconCount = Number(Boolean(hasStatus)) + Number(item.keepAlive === true);
+		return approxTabSansPx(item.title, weight) + (isActive ? 20 : 16) + iconCount * (13 + 6);
 	},
 	homeWidth(label: string, compact: boolean, active: boolean) {
 		// Include the 12px rail padding + divider + gap allowance beyond `gap`.
@@ -374,6 +377,7 @@ export type TspAutocompleteSelectMode = "confirm" | "fill";
 
 export interface DockEventHandlers {
 	readonly onSelectTab: (tabId: string) => void;
+	readonly onSetTabKeepAlive?: (tabId: string, enabled: boolean) => void;
 	readonly onOpenTabJump?: (options?: { focusHidden?: boolean }) => void;
 	readonly onSendPrompt: (text: string) => void;
 	readonly onSelectAutocomplete?: (index: number, mode?: TspAutocompleteSelectMode) => void;
@@ -483,7 +487,7 @@ function buildStatusMarkerNodes(prefix: string, markers: readonly ZenStatusMarke
 }
 
 function buildTabChipNode(tab: TabBarItem, activeId: string, preview: TspTabPreview | undefined): TspNode {
-	const tabNodeId = `${TSP_TABS_NODE_ID}.tab.${tab.id}`;
+	const tabNodeId = `${TAB_CHIP_PREFIX}${tab.id}`;
 	const isActive = activeId === tab.id;
 	const isRecent = !isActive && tab.recentRank >= 0 && tab.recentRank < RECENT_CHIP_RANKS;
 	const glyph = tabStatusGlyph(tab.status, tab.unread, tab.waiting === true);
@@ -491,6 +495,13 @@ function buildTabChipNode(tab: TabBarItem, activeId: string, preview: TspTabPrev
 	const statusNode = buildTabStatusNode(tabNodeId, tab);
 	const children: TspNode[] = [];
 	if (statusNode) children.push(statusNode);
+	if (tab.keepAlive) {
+		children.push({
+			id: `${tabNodeId}.keep-alive`,
+			k: "icon",
+			p: { name: "pin", role: "mpi.tab.status", tone: "accent", aria: "Keep alive" },
+		});
+	}
 	const titleRole = completed ? (tab.color ? "mpi.tab.title.bold" : "mpi.tab.title.done") : "mpi.tab.title";
 	children.push({
 		id: `${tabNodeId}.t`,
@@ -515,7 +526,10 @@ function buildTabChipNode(tab: TabBarItem, activeId: string, preview: TspTabPrev
 		k: "row",
 		p: {
 			role,
-			actions: { click: `select-tab:${tab.id}` },
+			actions: {
+				click: `select-tab:${tab.id}`,
+				menu: [{ id: "keep-alive", label: "Keep alive", checked: tab.keepAlive === true }],
+			},
 			...(statusTone ? { tone: statusTone } : {}),
 			...(tab.color ? { mark: `tab-color-${tab.color}` } : {}),
 			title: tab.title,
@@ -2161,6 +2175,15 @@ export class TspDockProjector {
 			return true;
 		}
 		if (event.ev === "action") {
+			if (
+				event.act === "keep-alive" &&
+				event.id?.startsWith(TAB_CHIP_PREFIX) &&
+				typeof event.checked === "boolean"
+			) {
+				const tabId = event.id.slice(TAB_CHIP_PREFIX.length);
+				if (tabId) handlers.onSetTabKeepAlive?.(tabId, event.checked);
+				return true;
+			}
 			if (typeof event.act === "string" && event.act.startsWith("select-tab:")) {
 				handlers.onSelectTab(event.act.slice("select-tab:".length));
 				return true;

@@ -50,6 +50,7 @@ start-up instructions do not name the toggle, and `/hotkeys` reports it with a n
 | `/new` | Replace the active tab's session with a fresh file, keeping the tab, its working directory, its model and its thinking level. The title returns to a free `Agent-NN` and the chip color goes with the session. Refused while a turn or a bash command is running. |
 | `/reset` | Move the active tab's session leaf back to its root. The session file, its title and every entry stay, and the abandoned branches remain reachable in `/tree`. Refused while a turn or a bash command is running. See [Reset](#reset). |
 | `/color [name\|clear]` | Set the current tab's chip color; without an argument or with `clear` the color is removed. |
+| `/keep-alive [on\|off\|list]` | Toggle background startup for the active tab, set it explicitly, or list marked tabs. See [Keep alive](#keep-alive). |
 | `/group-colored-tabs` | Sort tabs so colored ones lead, aggregated by color in palette order. |
 | `/mark-done` | Flag the current tab as finished in the tab bar. |
 | `/toggle-zen-mode` | Hide the focused tab's tab-bar chips so the transcript gets the row; the separator stays and reports the other agents. `tab` and `shift+tab` stop switching while it is on. See [Zen Mode](zen-mode.md). |
@@ -201,6 +202,22 @@ An overlay dialog keeps its place in the TUI's overlay stack and is merely hidde
 behind another one. Nothing pops the stack for it, because a pop takes whatever sits on top, which
 may belong to another surface.
 
+## Keep alive
+
+Run `/keep-alive on` in a tab whose extensions need to start without a visit, such as a scheduled
+prompt. You can also right-click the tab (long-press in Tern on a phone) or use **Keep alive** in
+its Agents detail pane. Enabling it on a deferred tab starts loading it without moving focus.
+The classic tab bar marks it with ∞; Tern uses a pin. Neither changes the tab order.
+
+MixCode stores this preference per session in `tab_keep_alive`. You cannot enable it for an
+in-memory session (`--no-session`). After restoring the layout, MixCode loads marked tabs one at a
+time. A tab waiting for an extension dialog does not hold up the queue.
+A missing directory or a denied trust decision skips background startup. A different working
+directory needs a saved trust grant. Open the tab to resolve a warning.
+
+`/keep-alive off` leaves an already loaded session running. Closing a tab removes it from startup.
+Keep alive does not run while MixCode is closed or replay missed timers; scheduling belongs to the extension.
+
 ## Colors
 
 `/color <name>` accepts `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`, `white`, `gray`, or
@@ -230,14 +247,14 @@ Tab state is per working directory, in the directory mixcode-pi (`mpi`) also use
 ```text
 <agentDir>/mixcode-pi/workdirs/<sha16(workdir)>/
   open_tabs.json      { version, sessionIds, updatedAt }   open set and order (authoritative membership)
-  mixcode_state.json  { children, workdirs, tab_titles, tab_colors, startup_workdir, unseen_done }
+  mixcode_state.json  { children, workdirs, tab_titles, tab_colors, tab_keep_alive, startup_workdir, unseen_done }
 ```
 
 `<agentDir>` is `PI_CODING_AGENT_DIR` or `~/.pi/agent`. The workdir is hashed the same way
 mixcode-pi hashes it, so both agents share one directory: tabs opened in one appear in the other.
 
-The files are written when the tab set, its order, a title, or a color changes, and once when
-the process exits. Focusing a tab does not write them.
+MixCode saves changes to the tab set, order, titles, colors, and Keep alive settings. It also
+records the focused tab on exit. A focus change alone does not write to disk.
 
 ## Concurrency
 
@@ -248,8 +265,8 @@ wrong tab in a multi-tab instance.
 
 A queued local command (`alt+enter` with a local command, or `/follow-up <command>`) runs through the
 shared composer, so its round mounts the tab that queued it before it executes: the round never acts
-on, or enters the `up` history of, the tab that happened to be in front. `/batch` and Home's action
-buttons mount the tab they act on the same way.
+on, or enters the `up` history of, the tab that happened to be in front. `/batch` and Home's slash command
+buttons also mount their target tab. The Keep alive switch leaves focus where it is.
 
 Two instances sharing the same workdir poll `open_tabs.json` every 2 seconds. Opening, closing,
 reordering, and replacing a session publish changes relative to the last local layout, so an
@@ -257,8 +274,8 @@ instance that has not yet seen a peer's tab does not erase it. Peer changes run 
 queue as local tab operations and do not steal editor focus. A running or compacting tab remains
 open until idle, and a session whose file is not yet available is retried on a later poll.
 
-Changed titles, colors, workdirs, and unread badges are merged per session under a lock;
-unchanged local metadata is not republished over a peer's newer values. These locks coordinate
+MixCode locks the state file and merges changes to each session’s title, color, Keep alive setting,
+workdir, and unread badge. Unchanged local values never overwrite a peer's newer values. These locks coordinate
 writers in this fork; other applications writing the same files need to follow the same locking
 protocol. A filesystem that refuses both `link` and exclusive create makes the writer proceed
 unlocked: each write still lands atomically, so only a concurrent merge can be lost.
@@ -286,10 +303,11 @@ loaded eagerly and the transient tab closes once the restored layout replaces it
 already part of that layout, in which case it stays as that tab.
 
 Every other persisted tab is registered as a lightweight deferred tab in the recorded order using its
-metadata from `open_tabs.json` and `mixcode_state.json` (title, color, workdir, and unread badge).
+metadata from `open_tabs.json` and `mixcode_state.json` (title, color, Keep alive setting, workdir,
+and unread badge).
 Default-named tabs are renumbered so a dropped startup tab does not shift their numbers. Deferred tabs
 appear immediately in the tab bar, MixCode Home/Agents, Tab Jump, and `mpi status` without building an
-`AgentSessionRuntime` or binding extensions; each deferred tab materializes on demand when focused,
+`AgentSessionRuntime` or binding extensions; apart from [Keep alive](#keep-alive) tabs, they load on demand when focused,
 targeted by `mpi ctl send-prompt`/`load-extension`, or acted on by `/batch`. Closing or deleting a
 deferred tab removes it (and trashes its session file on delete) without loading its runtime.
 

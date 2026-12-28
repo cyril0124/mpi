@@ -16,6 +16,7 @@ import * as tabState from "../../src/core/mixcode/multi-tab/mixcode-state.ts";
 import { type AgentTab, tabSessionId } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
 import { listTrash, moveToTrash } from "../../src/core/mixcode/session-trash.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
+import { ProjectTrustStore } from "../../src/core/trust-manager.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { TabController } from "../../src/modes/interactive/mixcode/multi-tab/tab-controller.ts";
 import { stripAnsi } from "../../src/utils/ansi.ts";
@@ -46,7 +47,7 @@ afterEach(() => {
 	rmSync(root, { recursive: true, force: true });
 });
 
-async function createStartupHost(tuiMode: "regular" | "fullscreen" = "regular") {
+async function createStartupHost(tuiMode: "regular" | "fullscreen" = "regular", storage: "disk" | "memory" = "disk") {
 	const workdir = join(root, "project");
 	const sessionDir = join(root, "sessions");
 	mkdirSync(workdir, { recursive: true });
@@ -103,7 +104,8 @@ async function createStartupHost(tuiMode: "regular" | "fullscreen" = "regular") 
 	const initial = await createRuntime({
 		cwd: workdir,
 		agentDir: join(root, "agent"),
-		sessionManager: SessionManager.create(workdir, sessionDir),
+		sessionManager:
+			storage === "memory" ? SessionManager.inMemory(workdir) : SessionManager.create(workdir, sessionDir),
 	});
 	const runtime = new AgentSessionRuntime(initial.session, initial.services, createRuntime);
 	const mode = new InteractiveMode(runtime, { terminal, tuiMode, createRuntime });
@@ -289,6 +291,127 @@ describe("InteractiveMode tab diagnostic ownership", () => {
 });
 
 describe("InteractiveMode startup restore contract", () => {
+	test("Keep alive starts extensions behind Home, skips disabled tabs and shares the bind with a foreground visit", async () => {
+		const host = await createStartupHost();
+		const active = randomUUID();
+		const scheduled = randomUUID();
+		const lazy = randomUUID();
+		const later = randomUUID();
+		const gate = deferred();
+		try {
+			const ids = [scheduled, lazy, later, active];
+			for (const id of ids) host.saveSession(id);
+			tabState.writeOpenTabs(host.workdir, ids, active);
+			tabState.saveTabMeta(host.workdir, [
+				{ sessionId: scheduled, keepAlive: true, unread: true },
+				{ sessionId: later, keepAlive: true },
+			]);
+			host.createGates.set(scheduled, gate.promise);
+			await host.mode.init();
+			await vi.waitFor(() => expect(host.trace).toContain(`create:${scheduled}`));
+			expect(host.trace.indexOf("peer:start")).toBeLessThan(host.trace.indexOf(`create:${scheduled}`));
+			expect(await host.capture()).toContain("MixCode / HOME");
+			host.manager.setKeepAlive(later, false);
+			gate.resolve();
+			await vi.waitFor(() => expect(host.trace).toContain(`ready:${scheduled}`));
+			expect(host.manager.getActive().id).toBe(active);
+			expect(host.manager.get(scheduled)?.unread).toBe(true);
+			expect(host.manager.get(lazy)?.runtime).toBeUndefined();
+			expect(host.manager.get(later)?.runtime).toBeUndefined();
+			expect(await host.capture()).toContain("MixCode / HOME");
+			host.manager.setKeepAlive(later, true);
+			await vi.waitFor(() => expect(host.trace).toContain(`ready:${later}`));
+			expect(host.manager.getActive().id).toBe(active);
+			host.manager.setKeepAlive(later, false);
+			expect(host.manager.get(later)?.runtime).toBeDefined();
+			await host.activate(host.manager.get(scheduled)!);
+			expect(host.trace.filter((event) => event === `bind:${scheduled}`)).toHaveLength(1);
+			expect(host.manager.get(lazy)?.runtime).toBeUndefined();
+		} finally {
+			gate.resolve();
+			await host.dispose();
+		}
+	});
+
+	test("--no-session rejects Keep alive from both the command and the tab menu", async () => {
+		const host = await createStartupHost("regular", "memory");
+		try {
+			await host.mode.init();
+			const active = host.manager.getActive();
+			await host.activate(active);
+			const editor = Reflect.get(host.mode, "defaultEditor") as { onSubmit(text: string): Promise<void> };
+			await editor.onSubmit("/keep-alive on");
+			expect(active.keepAlive).toBeUndefined();
+			expect(host.warnings.at(-1)).toContain("--no-session");
+			const tabs = Reflect.get(host.mode, "tabs") as TabController;
+			tabs.showTabMenu(host.ui, active.id);
+			host.terminal.sendInput("\r");
+			expect(host.ui.hasCapturingOverlay()).toBe(false);
+			expect(active.keepAlive).toBeUndefined();
+			expect(existsSync(tabState.openTabsFilePath(host.workdir))).toBe(false);
+		} finally {
+			await host.dispose();
+		}
+	});
+
+	test("the tab menu targets a deferred session without stealing focus and ignores a closed target", async () => {
+		const host = await createStartupHost();
+		const worker = randomUUID();
+		const active = randomUUID();
+		try {
+			host.saveSession(worker);
+			host.saveSession(active);
+			tabState.writeOpenTabs(host.workdir, [worker, active], active);
+			await host.mode.init();
+			const tabs = Reflect.get(host.mode, "tabs") as TabController;
+			tabs.showTabMenu(host.ui, worker);
+			const frame = await host.capture();
+			expect(frame).toContain("Keep alive");
+			expect(frame).toContain(`╭ ${host.manager.get(worker)!.title} `);
+			host.terminal.sendInput("\r");
+			await vi.waitFor(() => expect(host.trace).toContain(`ready:${worker}`));
+			expect(host.manager.getActive().id).toBe(active);
+			expect(tabState.readTabMeta(host.workdir).get(worker)?.keepAlive).toBe(true);
+			tabs.showTabMenu(host.ui, worker);
+			await host.manager.closeTab(worker);
+			host.terminal.sendInput("\r");
+			expect(host.ui.hasCapturingOverlay()).toBe(false);
+			expect(host.manager.get(worker)).toBeUndefined();
+			expect(host.manager.get(active)?.keepAlive).toBeFalsy();
+		} finally {
+			await host.dispose();
+		}
+	});
+
+	test("a blocked keep-alive directory cannot prompt or prevent another session from starting", async () => {
+		const host = await createStartupHost();
+		const active = randomUUID();
+		const missing = randomUUID();
+		const denied = randomUUID();
+		const scheduled = randomUUID();
+		try {
+			const ids = [active, missing, denied, scheduled];
+			const restricted = join(root, "untrusted");
+			mkdirSync(restricted);
+			new ProjectTrustStore(join(root, "agent")).set(restricted, false);
+			for (const id of ids) host.saveSession(id);
+			tabState.writeOpenTabs(host.workdir, ids, active);
+			tabState.saveTabMeta(host.workdir, [
+				{ sessionId: missing, keepAlive: true, workdir: join(root, "missing") },
+				{ sessionId: denied, keepAlive: true, workdir: restricted },
+				{ sessionId: scheduled, keepAlive: true },
+			]);
+			await host.mode.init();
+			await vi.waitFor(() => expect(host.trace).toContain(`ready:${scheduled}`));
+			expect(host.manager.get(missing)?.runtime).toBeUndefined();
+			expect(host.manager.get(denied)?.runtime).toBeUndefined();
+			expect(host.manager.getActive().id).toBe(active);
+			expect(host.warnings.filter((message) => message.includes("Keep alive"))).toHaveLength(2);
+		} finally {
+			await host.dispose();
+		}
+	});
+
 	test("Home precedes slow binds, background tabs stay deferred until visited, and canonical ids are published once", async () => {
 		const host = await createStartupHost();
 		const slowC = deferred();

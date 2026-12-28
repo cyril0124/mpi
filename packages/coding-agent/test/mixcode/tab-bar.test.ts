@@ -395,6 +395,44 @@ describe("tab bar hover", () => {
 });
 
 describe("tab bar clicks", () => {
+	it("opens the menu once for an agent without selecting it or treating Home and More as agents", () => {
+		const tabs = model(4, 0, {
+			home: { id: "landing", label: "Home" },
+			visibleTabLimit: 3,
+			more: { id: TAB_BAR_MORE_ID, label: "⋯ 1 hidden" },
+		});
+		tabs.tabs = tabs.tabs.map((tab, i) =>
+			i === 1 ? { ...tab, keepAlive: true, waiting: true, color: "cyan", title: "任务" } : tab,
+		);
+		const selected: string[] = [];
+		const menus: string[] = [];
+		const bar = new TabBar(
+			() => tabs,
+			(id) => selected.push(id),
+			(id) => menus.push(id),
+		);
+		const rows = bar.render(25).map(plain);
+		expect(rows.every((row) => visibleWidth(row) <= 25)).toBe(true);
+		const target = (text: string) => {
+			const y = rows.findIndex((row) => row.includes(text));
+			expect(y).toBeGreaterThanOrEqual(0);
+			const x = visibleWidth(rows[y]!.slice(0, rows[y]!.indexOf(text)));
+			return { ...click(x, y), button: "right" as const };
+		};
+		const agent = target("?∞ 任务");
+		expect(bar.handleMouse({ ...agent, type: "press" })).toEqual({ handled: true });
+		bar.handleMouse({ ...agent, type: "release" });
+		bar.handleMouse(agent);
+		bar.handleMouse(target("Home"));
+		bar.handleMouse(target("hidden"));
+		bar.handleMouse(target("tab2"));
+		expect(menus).toEqual(["t1", "t2"]);
+		expect(selected).toEqual([]);
+		const next = target("tab2");
+		bar.handleMouse(click(next.x - 3, next.y));
+		expect(selected).toEqual(["t2"]);
+	});
+
 	it("selects the focus mark after a title starting with an emoji modifier", () => {
 		const selected: string[] = [];
 		const bar = new TabBar(

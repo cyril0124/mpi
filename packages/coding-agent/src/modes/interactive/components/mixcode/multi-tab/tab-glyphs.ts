@@ -29,6 +29,7 @@ export const TAB_STATUS_GLYPHS: Record<Exclude<TabStatus, "loading">, string> = 
  * permission prompt) is open on it and can only be answered from that tab.
  */
 export const TAB_WAITING_GLYPH = "?";
+export const TAB_KEEP_ALIVE_GLYPH = "\u221e";
 
 /**
  * Glyph for a tab's status: a loading tab spins, an error outranks everything,

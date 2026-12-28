@@ -499,8 +499,10 @@ describe("command palette", () => {
 		expect(editorText).toEqual([`/${first.name}`, "keep me"]);
 		expect(hidden).toBe(true);
 
-		// A query only the palette command could match finds nothing: it never lists itself.
 		for (const character of "pal") shown!.handleInput(character);
+		expect(plain(shown!.render(80))).toContain("/keep-alive");
+		// A query only the palette command could match finds nothing: it never lists itself.
+		for (const character of "ette") shown!.handleInput(character);
 		expect(plain(shown!.render(80))).toContain("No matching commands");
 	});
 

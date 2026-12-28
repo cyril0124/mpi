@@ -16,7 +16,7 @@
 | 标签页手动排序 | 无 agent 标签页 | 将当前标签页移动一格，或直接移到首尾 | 共享布局保存调整后的顺序，见 [Agent 标签页](tabs.zh.md) |
 | 历史压缩次数提示 | 加载会话历史时显示 `Session compacted N times` | 每个会话在进程内显示一次：启动、首次进入该标签页、切换分支时显示；不参与状态行的复用，后续状态不会覆盖它；离开过的标签页再次返回时不再显示 | 切换标签页不会压缩会话 |
 | 标签页标题同步 | 无 agent 标签页 | 普通标签页跟随之后的会话改名，包括扩展发起的改名；batch 锁定的标题保留指定名字 | 已有名字的标签页也必须反映成功的会话改名；见[标题](tabs.zh.md#标题) |
-| 启动时恢复标签页 | 不适用（一个终端一个会话） | 普通交互启动直接载入上次聚焦的持久化标签页，其余持久化标签页注册为按需加载的轻量占位标签页；停在扩展 `session_start` 对话框的标签页在 Home 卡片上显示 `[input]`，答复后自行收尾 | 保持多标签启动开销为 O(1)，且避免对话框阻塞启动；见 [Agent 标签页](tabs.zh.md#启动恢复) |
+| 启动时恢复标签页 | 不适用（一个终端一个会话） | 普通交互启动时，MixCode 先加载上次聚焦的标签页，再在后台加载[常驻标签页](tabs.zh.md#常驻标签页)。其他标签页按需加载。等待 `session_start` 弹窗答复的标签页在 Home 显示 `[input]`，不影响其他标签页加载。 | Home 可以先显示，不必等后台标签页加载完。见 [Agent 标签页](tabs.zh.md#启动恢复)。 |
 | 输入框提交 | 输入文本走输入主循环，由该循环把队列投给当前会话 | 等待扩展之前锁定输入框所属的标签页和会话；提示与压缩队列保留该归属，本地命令执行前挂载原标签页，失败只恢复原标签页的空草稿；只有没有标签管理器时才用共享队列 | 等待期间切页不能把输入送到另一段对话，也不能覆盖另一页草稿；见 [Agent 标签页](tabs.zh.md#并发访问) |
 | `/fork` 消息选择 | 替换当前会话 | 在原标签页后创建独立标签页，标题追加 `-fork` 并自动去重，输入框填入所选消息 | 原对话与新分支可以并排保留 |
 | `/resume` | 用选中的会话替换当前会话 | 选中的会话在自己的标签页里打开；已在某标签页打开的会话则聚焦那个标签页 | 焦点标签页的对话与恢复出来的会话并存，且两个 runtime 不能同时往一个会话文件追加 |
@@ -159,7 +159,7 @@
 - `packages/coding-agent/src/modes/interactive/components/custom-editor.ts`
 - `packages/coding-agent/src/modes/interactive/components/extension-selector.ts`：`keyShortcuts` 选项，以及扩展选择器上的 `y`/`n` 快捷键分支
 - `packages/coding-agent/src/core/keybindings.ts`
-- `packages/coding-agent/src/core/slash-commands.ts`：fork 新增命令（含 `/save-tabs` 与 `/load-tabs`）
+- `packages/coding-agent/src/core/slash-commands.ts`：注册 `/save-tabs`、`/load-tabs` 和 `/keep-alive` 等命令。交互模式转发标签页菜单操作，在布局同步启动后开始后台恢复。`mixcode/multi-tab/` 按会话 ID 保存常驻设置，加载扩展时不切换标签页。
 - `packages/coding-agent/src/core/agent-session-services.ts`：支持注入可选的 `createResourceLoader` 工厂（供 `CachedResourceLoader` 复用只读资源扫描快照）及 `skipModelRuntimeRefresh` 选项（共享 `ModelRuntime` 且无扩展注册新 provider 时跳过重复离线 `refresh()`）
 - `packages/coding-agent/src/core/resource-loader.ts`：在 `ResourceLoader` / `DefaultResourceLoader`
   增加 `addExtensionPaths` 与 `removeExtensionPaths`，供标签页级临时本地扩展重载及失败回滚使用，

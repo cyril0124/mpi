@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentSessionEventListener } from "../../src/core/agent-session.ts";
 import type { AgentSessionRuntime, CreateAgentSessionRuntimeFactory } from "../../src/core/agent-session-runtime.ts";
 import { notifySessionBashEnd, notifySessionBashStart } from "../../src/core/mixcode/multi-tab/bash-activity.ts";
-import { TabManager } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
+import { type AgentTab, TabManager } from "../../src/core/mixcode/multi-tab/tab-manager.ts";
 import { TabBar } from "../../src/modes/interactive/components/mixcode/multi-tab/tab-bar.ts";
 import { initTheme, theme } from "../../src/modes/interactive/theme/theme.ts";
 
@@ -112,6 +112,39 @@ describe("tab layout persistence", () => {
 		manager.setColor(manager.getActive().id, "blue");
 		manager.setDraft(manager.getActive().id, "draft");
 		expect(counters.layoutChanges).toBe(2);
+	});
+
+	it("notifies keep-alive changes once per transition without loading or focusing a deferred tab", () => {
+		const changed: Array<[AgentTab, boolean | undefined]> = [];
+		const notifications: string[] = [];
+		const manager = new TabManager({
+			initialRuntime: stubRuntime(),
+			initialTitle: "Agent-01",
+			createRuntime: () => Promise.reject(new Error("not used")),
+			agentDir: "/tmp",
+			onTabsChanged: () => notifications.push("tabs"),
+			onLayoutChanged: (reason) => notifications.push(reason),
+			onKeepAliveChanged: (tab) => changed.push([tab, tab.keepAlive]),
+			configureRuntime: () => {},
+		});
+		const active = manager.getActive();
+		const tab = manager.registerDeferredTab({ id: "worker", sessionId: "saved", workdir: "/tmp", keepAlive: true });
+		expect(tab.keepAlive).toBe(true);
+		expect(changed).toEqual([]);
+		notifications.length = 0;
+		manager.setKeepAlive(active.id, false);
+		manager.setKeepAlive(tab.id, true);
+		manager.setKeepAlive(tab.id, false);
+		manager.setKeepAlive(tab.id, false);
+		manager.setKeepAlive(tab.id, true);
+		expect(changed).toEqual([
+			[tab, undefined],
+			[tab, true],
+		]);
+		expect(notifications).toEqual(["immediate", "tabs", "immediate", "tabs"]);
+		expect(manager.getActive()).toBe(active);
+		expect(tab.runtime).toBeUndefined();
+		expect(() => manager.setKeepAlive("missing", true)).toThrow(/Unknown tab/);
 	});
 
 	it("reports a layout change when a background tab finishes its turn", async () => {

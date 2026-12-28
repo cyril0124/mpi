@@ -24,7 +24,7 @@ import { theme } from "../../../theme/theme.ts";
 import { type HoverTarget, PointerHover } from "../hover/pointer-hover.ts";
 import { applyActiveTabShimmer, COLORED_SHIMMER_STYLES, THEME_SHIMMER_STYLES } from "../tab-shimmer.ts";
 import { reopenAfterReset } from "../terminal-text.ts";
-import { RULE_CHAR, TAB_STATUS_GLYPHS, tabStatusGlyph, tabStatusPaint } from "./tab-glyphs.ts";
+import { RULE_CHAR, TAB_KEEP_ALIVE_GLYPH, TAB_STATUS_GLYPHS, tabStatusGlyph, tabStatusPaint } from "./tab-glyphs.ts";
 import { renderTabRuleChrome, type TabRuleChrome } from "./tab-rule-chrome.ts";
 import { renderZenStatusSeparator, type ZenStatusMarker, zenStatusCluster } from "./zen-status.ts";
 
@@ -46,6 +46,7 @@ export interface TabBarItem {
 	 */
 	recentRank: number;
 	color?: TabColorName;
+	keepAlive?: boolean;
 	/** Last activity recorded in the session file, in epoch milliseconds. */
 	lastActivityAt?: number;
 	/** Non-persisted: when this tab last took focus, starting its title shimmer. */
@@ -213,7 +214,7 @@ function renderChip(item: TabBarItem, active: boolean, markPainter: (text: strin
 	const glyph = tabStatusGlyph(item.status, item.unread, item.waiting === true);
 	const glyphPaint = glyphPainter(item);
 	const completed = glyph === TAB_STATUS_GLYPHS.done;
-	const body = ` ${glyph} ${chipTitle(item, active, completed)} `;
+	const body = ` ${glyph}${item.keepAlive ? TAB_KEEP_ALIVE_GLYPH : ""} ${chipTitle(item, active, completed)} `;
 
 	if (item.color) {
 		const paint = tabColorPaint(item.color);
@@ -300,7 +301,7 @@ export interface InlineTabPartition {
 function chipVisibleWidth(item: TabBarItem): number {
 	if (item.id === TAB_BAR_MORE_ID) return visibleWidth(` ${item.title} `);
 	const glyph = tabStatusGlyph(item.status, item.unread, item.waiting === true);
-	return visibleWidth(` ${glyph} ${item.title} `);
+	return visibleWidth(` ${glyph}${item.keepAlive ? TAB_KEEP_ALIVE_GLYPH : ""} ${item.title} `);
 }
 
 /** Optional width measurement overrides for proportional-font renderers (e.g. Tern TSP). */
@@ -843,16 +844,17 @@ export function partitionInlineTabs(model: TabBarModel, now = Date.now()): Inlin
 export class TabBar implements Component {
 	private readonly getModel: () => TabBarModel;
 	private readonly onSelect: (id: string) => void;
+	private readonly onContextMenu?: (id: string) => void;
 	private hitRegions: ChipRect[] = [];
 	private readonly hover = new PointerHover();
-	/** True once a press acted on a chip, so the release of the same gesture cannot act again. */
-	private pressHandled = false;
+	private handledPressButton: "left" | "right" | undefined;
 	/** Active tab of the last render; a switch cancels a highlight on the chip that lost focus. */
 	private hoverRevision: string | undefined;
 
-	constructor(getModel: () => TabBarModel, onSelect: (id: string) => void) {
+	constructor(getModel: () => TabBarModel, onSelect: (id: string) => void, onContextMenu?: (id: string) => void) {
 		this.getModel = getModel;
 		this.onSelect = onSelect;
+		this.onContextMenu = onContextMenu;
 	}
 
 	invalidate(): void {
@@ -1195,24 +1197,21 @@ export class TabBar implements Component {
 		const cleared = this.hover.clear();
 		const repaintIfCleared = (): TuiMouseEventResult | undefined =>
 			cleared ? { handled: true, render: true } : undefined;
-		if (event.button !== "left" || (event.type !== "click" && event.type !== "press")) return repaintIfCleared();
+		if (event.type !== "click" && event.type !== "press") return repaintIfCleared();
+		if (event.button !== "left" && event.button !== "right") return repaintIfCleared();
 		// The terminal reports a press and a click for one gesture, and the bar can re-window
 		// between them, so the press decides and the click only acts when no press did.
-		if (event.type === "press") {
-			const region = this.chipAt(event.x, event.y);
-			this.pressHandled = region !== undefined;
-			if (!region) return repaintIfCleared();
-			this.onSelect(region.id);
-			return { handled: true };
-		}
-		const actedOnPress = this.pressHandled;
-		this.pressHandled = false;
-		// The release of a gesture the press already handled still belongs to the bar, so it never
-		// falls through to the transcript behind the chips.
-		if (actedOnPress) return repaintIfCleared() ?? { handled: true };
+		const actedOnPress = this.handledPressButton === event.button;
+		this.handledPressButton = undefined;
+		if (event.type === "click" && actedOnPress) return repaintIfCleared() ?? { handled: true };
 		const region = this.chipAt(event.x, event.y);
 		if (!region) return repaintIfCleared();
-		this.onSelect(region.id);
+		const action = event.button === "right" ? this.onContextMenu : this.onSelect;
+		if (!action) return repaintIfCleared();
+		if (event.button === "right" && !this.getModel().tabs.some((tab) => tab.id === region.id))
+			return repaintIfCleared();
+		if (event.type === "press") this.handledPressButton = event.button;
+		action(region.id);
 		return { handled: true };
 	}
 

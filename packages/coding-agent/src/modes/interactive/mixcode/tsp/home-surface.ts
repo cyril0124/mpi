@@ -57,6 +57,7 @@ import { resolveComposerModelIcon } from "./provider-icons.ts";
 import { resolveModelStringIcon } from "./ui-icons.ts";
 
 const TSP_HOME_ROSTER_ID = "mpi.home.roster";
+const KEEP_ALIVE_SWITCH_PREFIX = "mpi.home.detail.keep-alive.";
 export const TSP_HOME_EDITOR_ID = "mpi.home.editor";
 
 const MAX_PREVIEW_ROWS = 10;
@@ -88,6 +89,7 @@ export interface HomeSurfaceProjection {
 
 export interface HomeSurfaceEventHandlers {
 	readonly onSelectTab: (tabId: string) => void;
+	readonly onSetTabKeepAlive?: (tabId: string, enabled: boolean) => void;
 	readonly onOpenTabJump?: (options?: { focusHidden?: boolean }) => void;
 	readonly onSelectAgent: (index: number) => void;
 	readonly onAttachAgent: (index: number) => void;
@@ -326,6 +328,9 @@ function buildGroupedRosterNodes(
 							wrap: "none",
 						},
 					},
+					...(card.keepAlive
+						? [{ id: `${rowId}.keep-alive`, k: "badge", p: { text: "Keep alive", tone: "accent" } }]
+						: []),
 					...(rowModelIcon
 						? [
 								{
@@ -519,6 +524,12 @@ function buildPeekPaneNodes(
 				},
 			},
 		],
+	});
+
+	nodes.push({
+		id: `${KEEP_ALIVE_SWITCH_PREFIX}${card.id}`,
+		k: "switch",
+		p: { label: "Keep alive", on: card.keepAlive === true, disabled: card.placeholder === true },
 	});
 
 	// Context Usage bar (matches TUI `renderUsageMeter`).
@@ -1090,6 +1101,12 @@ export class TspHomeSurfaceProjector {
 		const isValidAgentIndex = (idx: number): boolean =>
 			Number.isInteger(idx) && idx >= 0 && (this.lastRosterLength === undefined || idx < this.lastRosterLength);
 
+		if (event.ev === "change" && event.id?.startsWith(KEEP_ALIVE_SWITCH_PREFIX) && typeof event.value === "boolean") {
+			const tabId = event.id.slice(KEEP_ALIVE_SWITCH_PREFIX.length);
+			if (tabId) handlers.onSetTabKeepAlive?.(tabId, event.value);
+			return true;
+		}
+
 		if (event.ev === "action" && typeof event.act === "string") {
 			if (event.act.startsWith("select-agent:")) {
 				const idx = Number.parseInt(event.act.slice("select-agent:".length), 10);
@@ -1164,6 +1181,7 @@ export class TspHomeSurfaceProjector {
 		if (editor) {
 			const dockHandlers: DockEventHandlers = {
 				onSelectTab: handlers.onSelectTab,
+				onSetTabKeepAlive: handlers.onSetTabKeepAlive,
 				onOpenTabJump: handlers.onOpenTabJump,
 				onSendPrompt: handlers.onSubmitPrompt,
 				onSelectAutocomplete: handlers.onSelectAutocomplete,

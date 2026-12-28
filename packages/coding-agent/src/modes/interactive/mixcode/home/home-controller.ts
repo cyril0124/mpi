@@ -55,6 +55,7 @@ export interface RestoringTabEntry {
 	id: string;
 	title: string;
 	color?: TabColorName;
+	keepAlive?: boolean;
 	phase?: TabLoadingPhase;
 }
 
@@ -70,6 +71,7 @@ export interface HomeRosterEntry extends HomeRosterTab {
 	/** Persisted title/colour, kept for a placeholder whose tab does not exist yet. */
 	title?: string;
 	color?: TabColorName;
+	keepAlive?: boolean;
 }
 
 export interface HomeControllerHost {
@@ -306,6 +308,7 @@ export class HomeController {
 						loadingPhase: entry.phase,
 						title: entry.title,
 						color: entry.color,
+						keepAlive: entry.keepAlive,
 					};
 		});
 	}
@@ -492,12 +495,22 @@ export class HomeController {
 		return Math.max(4, this.host.ui.terminal.rows - barRows - 1);
 	}
 
-	/** Run a masthead or heading button action on the Agents view. */
+	/** Run a button action on the Agents view. */
 	async runAction(action: HomeAction): Promise<void> {
 		const manager = this.host.tabManager;
 		if (!manager || !this.host.homeSelection.active) return;
 		if (action === "home") {
 			await this.host.activateHome();
+			return;
+		}
+		if (action === "toggle-keep-alive") {
+			if (!isAgentsSurfaceActive(this.host.homeSelection) || this.host.ui.hasCapturingOverlay()) return;
+			const roster = this.host.homeRoster();
+			const selected = homeSelectedTab(this.host.homeSelection, roster);
+			if (!selected?.tab || this.selectionIsHidden(roster)) return;
+			const error = manager.setKeepAlive(selected.id, !selected.tab.keepAlive);
+			if (error) this.host.notifyToast("warning", error);
+			this.host.ui.requestRender();
 			return;
 		}
 		// Dim the buttons and ignore further presses until the command finishes.
@@ -841,6 +854,8 @@ export class HomeController {
 			status: "loading",
 			unread: false,
 			color: entry.color,
+			keepAlive: entry.keepAlive,
+			placeholder: true,
 			loadingPhase: entry.loadingPhase,
 			tokens: null,
 			contextWindow: 0,
@@ -857,6 +872,7 @@ export class HomeController {
 			unread: tab.unread,
 			waiting: this.host.tabWaitingForInput(tab.id),
 			color: tab.color,
+			keepAlive: tab.keepAlive,
 			loadingPhase: tab.loading ? tab.loadingPhase : undefined,
 			workingStartedAt: tab.workingStartedAt,
 			lastWorkedAt: tab.lastWorkedAt,
