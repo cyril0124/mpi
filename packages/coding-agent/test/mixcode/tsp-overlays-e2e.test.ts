@@ -4,9 +4,11 @@ import * as path from "node:path";
 import {
 	CombinedAutocompleteProvider,
 	type Component,
+	Container,
 	normalizeTspCapabilities,
 	type ProgramStatus,
 	type SettingItem,
+	Spacer,
 	type Terminal,
 	type TspNode,
 	TspTerminalAdapter,
@@ -3432,6 +3434,19 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 		expect(loaderAborted).toBe(true);
 		expect(loader.signal.aborted).toBe(true);
 		loader.dispose();
+		const reloadLoader = new BorderedLoader(
+			stubTui,
+			fakeTheme,
+			"Reloading keybindings, extensions, skills, prompts, themes, and context files...",
+			{ cancellable: false },
+		);
+		const reloadLayer = projectSelector(reloadLoader);
+		expect(reloadLayer[0]?.p?.role).toBe("mpi.dlg.loader");
+		expect(reloadLayer[0]?.p?.actions).toBeUndefined();
+		expect(collectKinds(reloadLayer)).toEqual(expect.arrayContaining(["spinner", "progress"]));
+		expect(collectKinds(reloadLayer)).not.toContain("rows");
+		expect(collectKinds(reloadLayer)).not.toContain("button");
+		reloadLoader.dispose();
 
 		// --- Group B: Vim preview, ConsoleNotice, TypedWordConfirm, TabLayout dialogs & picker ---
 		const vimPreview = new UserMessagePreviewPanel(["1. Inspect config", "2. Fix TSP overlay"], 1);
@@ -4546,5 +4561,64 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 		renderer.renderNow();
 		expect(peer.violations).toEqual([]);
 		renderer.stop();
+	});
+
+	it("pins min.w on projected rows descendants inside auto-sized mpi.tui.overlay cards", () => {
+		const projector = new TspOverlayProjector();
+		const ctx = {
+			cols: 120,
+			rows: 36,
+			dark: true,
+			reduceMotion: false,
+			hour12: false,
+			capabilities: normalizeTspCapabilities({
+				r: "hello",
+				v: 1,
+				term: "tern",
+				kinds: ["col", "spacer", "rows", "overlay"],
+				cols: 120,
+				dark: true,
+			}),
+			registerBlob: () => "blob-0",
+		};
+		const mixed = new Container();
+		mixed.addChild({ render: (w: number) => ["─".repeat(w)], invalidate() {} });
+		mixed.addChild(new Spacer(1));
+		mixed.addChild({ render: () => ["Reloading..."], invalidate() {} });
+		mixed.addChild(new Spacer(1));
+		mixed.addChild({ render: (w: number) => ["─".repeat(w)], invalidate() {} });
+
+		const collectRows = (nodes: readonly TspNode[]): TspNode[] =>
+			nodes.flatMap((n) => [...(n.k === "rows" ? [n] : []), ...(n.c ? collectRows(n.c) : [])]);
+
+		const selectorLayer = projector.project({ activeSelectors: [mixed], trackedOverlays: [], context: ctx });
+		expect(selectorLayer[0]?.c?.[0]?.k).toBe("col");
+		const selectorRows = collectRows(selectorLayer);
+		expect(selectorRows).toHaveLength(3);
+		for (const row of selectorRows) {
+			expect((row.p?.min as { w?: string } | undefined)?.w).toBe(`${row.p?.cols}ch`);
+		}
+
+		const trackedLayer = projector.project({
+			activeSelectors: [],
+			trackedOverlays: [{ component: mixed, hidden: false, options: { width: 64 } }],
+			context: ctx,
+		});
+		const trackedRows = collectRows(trackedLayer);
+		expect(trackedRows).toHaveLength(3);
+		for (const row of trackedRows) {
+			expect((row.p?.min as { w?: string } | undefined)?.w).toBe("64ch");
+		}
+
+		const fullLayer = projector.project({
+			activeSelectors: [],
+			trackedOverlays: [{ component: mixed, hidden: false, options: { width: "95%" } }],
+			context: ctx,
+		});
+		const fullRows = collectRows(fullLayer);
+		expect(fullRows).toHaveLength(3);
+		for (const row of fullRows) {
+			expect(row.p?.min).toBeUndefined();
+		}
 	});
 });

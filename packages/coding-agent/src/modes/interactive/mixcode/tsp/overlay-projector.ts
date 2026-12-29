@@ -249,6 +249,32 @@ function buildTuiRowsNode(
 	};
 }
 
+/** Pin `min.w` on `rows` descendants so auto-sized `mpi.tui.overlay` cards do not collapse to 0px. */
+function pinOverlayRowsWidth(node: TspNode): TspNode {
+	if (node.k === "rows") {
+		const cols = node.p?.cols;
+		const existingMin =
+			typeof node.p?.min === "object" && node.p.min !== null
+				? (node.p.min as { readonly w?: string; readonly h?: string })
+				: undefined;
+		if (typeof cols === "number" && cols > 0 && !existingMin?.w) {
+			return {
+				...node,
+				p: { ...node.p, min: { ...existingMin, w: `${cols}ch` } },
+			};
+		}
+		return node;
+	}
+	if (!node.c || node.c.length === 0) return node;
+	let changed = false;
+	const nextChildren = node.c.map((child) => {
+		const next = pinOverlayRowsWidth(child);
+		if (next !== child) changed = true;
+		return next;
+	});
+	return changed ? { ...node, c: nextChildren } : node;
+}
+
 export interface WidgetDrawerInput {
 	readonly open: boolean;
 	readonly widgets: readonly { readonly id: string; readonly component: Component }[];
@@ -555,8 +581,8 @@ export class TspOverlayProjector {
 						}
 						const prefix = `${TSP_SELECTOR_OVERLAY_ID}.s.${i}.`;
 						const nodes = Array.isArray(rendered)
-							? (rendered as readonly TspNode[]).map((n) => namespaceTspNode(n, prefix))
-							: [namespaceTspNode(rendered as TspNode, prefix)];
+							? (rendered as readonly TspNode[]).map((n) => pinOverlayRowsWidth(namespaceTspNode(n, prefix)))
+							: [pinOverlayRowsWidth(namespaceTspNode(rendered as TspNode, prefix))];
 						if (nodes.length === 0) continue;
 						selectorChildren.push(...nodes);
 						retainFocus("selector", comp, nodes);
@@ -990,7 +1016,10 @@ export class TspOverlayProjector {
 				const rawChildren = Array.isArray(rendered) ? (rendered as readonly TspNode[]) : [rendered as TspNode];
 				if (rawChildren.length === 0) continue;
 
-				children = rawChildren.map((child) => namespaceTspNode(child, prefix));
+				children = rawChildren.map((child) => {
+					const scoped = namespaceTspNode(child, prefix);
+					return fullSheet ? scoped : pinOverlayRowsWidth(scoped);
+				});
 				if (isModal) retainFocus(entry.component, entry.component, children);
 			} else {
 				const maxHeight = resolveOverlaySizeValue(entry.options?.maxHeight, context.rows);
