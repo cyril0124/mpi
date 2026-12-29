@@ -18,6 +18,7 @@ point `## [Unreleased]` at the new tag.
 
 ### Changed
 
+- Tern Home lists outdated extensions by name without requiring a hover. Click the update command to copy it.
 - `/move-tab-left` and `/move-tab-right` accept an optional step count so you can move several positions in one command.
 - On local Tern TSP connections, MixCode requests Keep pane awake so idle extension timers can run.
 - In Tern 1.0.6, each viewer lays out the Agents board to fit its own window. Replies and Markdown components show native code block icons.

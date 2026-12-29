@@ -760,20 +760,52 @@ function buildLauncher(input: HomeSurfaceInput, tabBar: ReturnType<typeof buildT
 		}
 	}
 	const updates = launcher?.packageUpdates;
-	if (updates?.length)
+	if (updates?.length) {
 		items.push({
-			id: "mpi.home.updates",
-			k: "button",
+			id: "mpi.home.updates.card",
+			k: "card",
 			p: {
-				role: "mpi.home.updates.btn",
-				variant: "quiet",
-				size: "sm",
+				role: "mpi.home.updates",
+				variant: "bare",
+				head: "Package updates",
+				end: "mpi.home.updates",
 				icon: "download",
-				text: `Package updates (${updates.length}) · ${PACKAGE_UPDATE_COMMAND}`,
-				title: `Click to copy update command\n${updates.join("\n")}`,
-				actions: { click: "launcher-updates" },
+				meta: String(updates.length),
+				collapsible: true,
+				collapsed: false,
 			},
+			c: [
+				{
+					id: "mpi.home.updates.list",
+					k: "scroll",
+					p: { gap: "xs", max: { h: "8lines" } },
+					c: updates.map((name, index) => {
+						const text = singleLinePreview(name);
+						const scope = text.startsWith("@") ? text.indexOf("/") + 1 : 0;
+						return {
+							id: `mpi.home.updates.${index}`,
+							k: "text",
+							p: scope
+								? { spans: [{ t: text.slice(0, scope), s: "muted" }, { t: text.slice(scope) }] }
+								: { text },
+						};
+					}),
+				},
+				{
+					id: "mpi.home.updates",
+					k: "button",
+					p: {
+						role: "mpi.home.updates.btn",
+						variant: "quiet",
+						icon: "copy",
+						text: PACKAGE_UPDATE_COMMAND,
+						title: "Copy update command",
+						actions: { click: "launcher-updates" },
+					},
+				},
+			],
 		});
+	}
 	return {
 		main: [
 			{

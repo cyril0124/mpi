@@ -942,6 +942,7 @@ describe("TSP Multi-Tab switching, scroll reveal, and Home screen-over-inline", 
 			},
 		});
 		expect(findById(launcherIdlePhone.main, "mpi.home.summary")).toBeUndefined();
+		expect(findById(launcherIdlePhone.main, "mpi.home.updates.card")).toBeUndefined();
 
 		const launcherLive = projector.build({
 			mode: "launcher",
@@ -958,7 +959,7 @@ describe("TSP Multi-Tab switching, scroll reveal, and Home screen-over-inline", 
 				workingCount: 1,
 				waitingCount: 1,
 				loadingCount: 0,
-				packageUpdates: ["pkg-a", "pkg-b"],
+				packageUpdates: ["@scope/pkg-a", "pkg-b"],
 				overlayOpen: false,
 			},
 		});
@@ -966,6 +967,22 @@ describe("TSP Multi-Tab switching, scroll reveal, and Home screen-over-inline", 
 		const updatesBtn = findById(launcherLive.main, "mpi.home.updates");
 		expect(summaryBtn?.k).toBe("button");
 		expect(summaryBtn?.p?.actions).toEqual({ click: "launcher-agents" });
+		const card = findById(launcherLive.main, "mpi.home.updates.card");
+		expect(card?.k).toBe("card");
+		expect(card?.p).toMatchObject({
+			head: "Package updates",
+			meta: "2",
+			variant: "bare",
+			end: updatesBtn?.id,
+			collapsible: true,
+			collapsed: false,
+		});
+		const rows = findById(launcherLive.main, "mpi.home.updates.list")?.c;
+		expect(rows?.map((row) => row.p)).toEqual([
+			{ spans: [{ t: "@scope/", s: "muted" }, { t: "pkg-a" }] },
+			{ text: "pkg-b" },
+		]);
+		expect(updatesBtn?.p).toMatchObject({ text: "pi update --extensions", icon: "copy" });
 		expect(updatesBtn?.k).toBe("button");
 		expect(updatesBtn?.p?.actions).toEqual({ click: "launcher-updates" });
 
@@ -1000,7 +1017,7 @@ describe("TSP Multi-Tab switching, scroll reveal, and Home screen-over-inline", 
 			),
 		).toBe(true);
 		expect(launcherActions).toEqual(["agents"]);
-		expect(copiedUpdates).toEqual([["pkg-a", "pkg-b"]]);
+		expect(copiedUpdates).toEqual([["@scope/pkg-a", "pkg-b"]]);
 
 		// Agents Board stacked mobile vs desktop.
 		const agentsViewModel = {
