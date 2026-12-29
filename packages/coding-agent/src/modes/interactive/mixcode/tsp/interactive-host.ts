@@ -29,6 +29,7 @@ import { SettingsPanel } from "../../components/mixcode/settings/settings-panel.
 import type { WidgetPanelTabState } from "../../components/mixcode/widget-panel/widget-panel.ts";
 import { type TspBridgeHost, TspInteractiveBridge } from "./bridge.ts";
 import type { ActiveToolSnapshot, NestedToolEditSnapshot } from "./chat-projector.ts";
+import { keepTernPaneAwake } from "./keep-awake.ts";
 import { createTspRendererFromAdapter, probeAndWrapTspTerminal } from "./setup.ts";
 
 export interface InteractiveModeTspAccessors {
@@ -216,7 +217,9 @@ export class InteractiveModeTspHost {
 		tspRenderer.setClearOnShrink(current.getClearOnShrink());
 		tspRenderer.onDebug = current.onDebug;
 		this.access.setRenderer(tspRenderer);
-		return this.bridge.attachIfActive();
+		const attached = this.bridge.attachIfActive();
+		if (attached && adapter.capabilities.term.toLowerCase() === "tern") keepTernPaneAwake();
+		return attached;
 	}
 
 	createVimController(
