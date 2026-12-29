@@ -2428,10 +2428,7 @@ export class TspChatProjector {
 		if (!route) return false;
 		if (route.kind === "arguments") {
 			if (event.ev !== "action" || event.act !== "arguments") return false;
-			if (!this.openArguments.delete(route.id)) {
-				this.openArguments.add(route.id);
-				this.handleToggle(route.id, false);
-			}
+			if (!this.openArguments.delete(route.id)) this.openArguments.add(route.id);
 		} else if (!dispatchScopedTspEvent(route.adapter, event, route.prefix)) return false;
 		if (!live) {
 			route.dirty = true;
@@ -2441,8 +2438,8 @@ export class TspChatProjector {
 	}
 
 	handleToggle(nodeId: string, collapsed: boolean): void {
-		if (collapsed) this.openArguments.delete(nodeId);
-		if (this.foldOverrides.get(nodeId) === collapsed) return;
+		const closedArguments = collapsed && this.openArguments.delete(nodeId);
+		if (!closedArguments && this.foldOverrides.get(nodeId) === collapsed) return;
 		this.foldOverrides.set(nodeId, collapsed);
 		this.foldRevision += 1;
 		const nestedMarker = nodeId.indexOf(".nested.");
@@ -2668,9 +2665,13 @@ export class TspChatProjector {
 		let changed = false;
 		const prevTool = this.lastToolOutputExpandedByTab.get(tabId);
 		if (prevTool !== undefined && prevTool !== toolOutputExpanded) {
+			for (const id of this.openArguments) {
+				if (!id.startsWith(tabPrefix)) continue;
+				this.openArguments.delete(id);
+				changed = true;
+			}
 			for (const key of [...this.foldOverrides.keys()]) {
 				if (key.startsWith(tabPrefix) && key.includes(".tool.")) {
-					this.openArguments.delete(key);
 					this.foldOverrides.delete(key);
 					changed = true;
 				}
@@ -3892,7 +3893,7 @@ export class TspChatProjector {
 				const stableStart = this.resolveStableToolStartedAt(toolId, active.startedAtMs);
 				const snapshot = stableStart !== active.startedAtMs ? { ...active, startedAtMs: stableStart } : active;
 				const routes: ChatRoute[] = [];
-				const toolNode = this.projectToolNode(
+				const node = this.projectToolNode(
 					toolId,
 					routes,
 					snapshot,
@@ -3901,6 +3902,7 @@ export class TspChatProjector {
 					undefined,
 					resolveNestedToolEdits?.(callId),
 				);
+				const toolNode = this.withToolArguments(node, routes, () => snapshot.args);
 				for (const route of routes) live.add(route);
 				nodes.push(toolNode);
 				scrollTargets.push({
@@ -4191,10 +4193,13 @@ export class TspChatProjector {
 		const reads: ReadStep[] = [];
 		const flushReads = () => {
 			if (reads.length === 0) return;
-			const node =
+			const readNode =
 				reads.length === 1
 					? reads[0]!.node
 					: this.projectReadGroup(reads, toolOutputExpanded, message.timestamp, scrollMetrics.cwd);
+			const node = this.withToolArguments(readNode, routes, () =>
+				reads.length === 1 ? reads[0]!.tool.args : reads.map((read) => read.tool.args),
+			);
 			nodes.push(node);
 			scrollTargets.push({
 				id: node.id,
@@ -4387,11 +4392,12 @@ export class TspChatProjector {
 					reads.push({ node: tool, target: summary.target, path: summary.path, tool: snapshot });
 				} else {
 					flushReads();
-					nodes.push(tool);
+					const node = this.withToolArguments(tool, routes, () => snapshot.args);
+					nodes.push(node);
 					scrollTargets.push({
 						id: toolId,
-						approxLines: estimateNodeRows(tool, scrollMetrics),
-						...(tool.p?.collapsed ? {} : { pinParentId: toolId, pinPlacement: "end" as const }),
+						approxLines: estimateNodeRows(node, scrollMetrics),
+						...(node.p?.collapsed ? {} : { pinParentId: toolId, pinPlacement: "end" as const }),
 					});
 				}
 			}
@@ -4415,6 +4421,27 @@ export class TspChatProjector {
 
 		if (children.length > 0 || message.stopReason === "aborted") flushReply();
 		return { nodes, scrollTargets, routes };
+	}
+
+	private withToolArguments(node: TspNode, routes: ChatRoute[], getArgs: () => unknown): TspNode {
+		if (node.p?.target === undefined) return node;
+		const open = this.openArguments.has(node.id);
+		routes.push({ kind: "arguments", id: node.id });
+		const p = {
+			...node.p,
+			mark: open ? "arguments-open" : "arguments-closed",
+			tools: [{ id: "arguments", label: "{ }" }],
+		};
+		if (!open) return { ...node, p };
+		const id = `${node.id}.arguments`;
+		let content: TspNode;
+		try {
+			const json = JSON.stringify(getArgs(), null, 2);
+			content = { id, k: "md", p: { text: `\`\`\`json\n${json}\n\`\`\``, icons: true, head: "always" } };
+		} catch {
+			content = { id, k: "text", p: { text: "Cannot display arguments as JSON.", tone: "error" } };
+		}
+		return { ...node, p: { ...p, collapsed: false }, c: [content, ...(node.c ?? [])] };
 	}
 
 	private projectReadGroup(
@@ -4591,6 +4618,7 @@ export class TspChatProjector {
 						p: {
 							text: tool.resultText,
 							...(isShell ? { follow: true } : {}),
+							...(isShell && this.openArguments.has(toolId) ? { max: { h: "6lines" } } : {}),
 							...(lang ? { lang } : {}),
 							...(filePath && !isShell ? { path: filePath } : {}),
 						},
@@ -4632,7 +4660,7 @@ export class TspChatProjector {
 				};
 				const nestedNode = this.projectToolNode(nestedId, routes, nestedSnapshot, toolOutputExpanded, context);
 				if (nestedNode.c?.some((child) => child.k === "diff")) {
-					bodyChildren.push(nestedNode);
+					bodyChildren.push(this.withToolArguments(nestedNode, routes, () => nested.args));
 				}
 			}
 		}
@@ -4643,22 +4671,6 @@ export class TspChatProjector {
 				: isShell && tool.isError
 					? parseShellExitCode(tool.resultText)
 					: undefined;
-		const hasArguments = target !== undefined && !Object.hasOwn(TOOL_VERB_TITLES, tool.toolName);
-		const showArguments = hasArguments && this.openArguments.has(toolId);
-		if (hasArguments) routes.push({ kind: "arguments", id: toolId });
-		if (showArguments) {
-			const id = `${toolId}.arguments`;
-			try {
-				const json = JSON.stringify(tool.args, null, 2);
-				bodyChildren.unshift({
-					id,
-					k: "md",
-					p: { text: `\`\`\`json\n${json}\n\`\`\``, icons: true, head: "always" },
-				});
-			} catch {
-				bodyChildren.unshift({ id, k: "text", p: { text: "Cannot display arguments as JSON.", tone: "error" } });
-			}
-		}
 		const hasNestedDiff = bodyChildren.some((child) => child.k === "tool");
 		const title = TOOL_VERB_TITLES[tool.toolName] ?? tool.toolName;
 		const access = TOOL_ACCESS_KINDS[tool.toolName] ?? (hasNestedDiff ? "write" : undefined);
@@ -4685,15 +4697,8 @@ export class TspChatProjector {
 				name: tool.toolName,
 				title,
 				...(isBuiltInRead ? { role: "omp.tool.read", frame: "inline" } : {}),
-				...(hasArguments
-					? {
-							role: "mpi.tool.arguments",
-							mark: showArguments ? "open" : "closed",
-							tools: [{ id: "arguments", label: "{ }" }],
-						}
-					: {}),
 				...(access ? { access } : {}),
-				...(target ? { target, targetKind } : {}),
+				...(target !== undefined ? { target, targetKind } : {}),
 				...(diffMeta ? { meta: diffMeta } : {}),
 				...(command ? { command } : {}),
 				...(exitCode !== undefined && exitCode !== 0 ? { exit: exitCode } : {}),

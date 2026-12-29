@@ -1,3 +1,4 @@
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { normalizeTspCapabilities, type TspRenderContext } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import type { AgentSession } from "../../src/core/agent-session.ts";
@@ -61,6 +62,73 @@ describe("TspChatProjector tool summaries", () => {
 		expect(projector.project(input).nodes[0].c).toEqual(before.c);
 		projector.clearTab(input.tabId);
 		expect(projector.handleComponentEvent(input.tabId, event)).toBe(false);
+	});
+
+	it("opens complete arguments on built-in headers without replacing results or grouped Read sections", () => {
+		const projector = new TspChatProjector();
+		const sessionManager = SessionManager.inMemory();
+		const input = {
+			session: { sessionManager } as AgentSession,
+			tabId: "builtins",
+			toolOutputExpanded: false,
+			hideThinkingBlock: false,
+			context: makeContext(),
+		};
+		const bash = { command: `echo ${"x".repeat(200)}\nprintf 'end'`, timeout: 30 };
+		const reads = [{ path: "a.ts", offset: 2, limit: 3 }, { path: "b.ts" }] as const;
+		const edit = { path: "a.ts", edits: [{ oldText: "one", newText: "two" }] };
+		const grep = { pattern: "", glob: "*.ts", limit: 10 };
+		sessionManager.appendMessage(
+			fauxAssistantMessage(
+				[
+					fauxToolCall("bash", bash, { id: "shell" }),
+					...reads.map((args, index) => fauxToolCall("read", args, { id: `r${index}` })),
+					fauxToolCall("edit", edit, { id: "patch" }),
+					fauxToolCall("read", reads[0], { id: "single" }),
+					fauxToolCall("grep", grep, { id: "search" }),
+					fauxToolCall("ls", {}, { id: "empty" }),
+				],
+				{ stopReason: "toolUse" },
+			),
+		);
+		sessionManager.appendMessage({
+			role: "toolResult",
+			toolCallId: "shell",
+			toolName: "bash",
+			content: [{ type: "text", text: "output\n".repeat(201) }],
+			isError: false,
+			timestamp: Date.now(),
+		});
+		const tools = () => projector.project(input).nodes.filter((node) => node.k === "tool");
+		const before = tools();
+		expect(before[0].p?.target).toBe(bash.command.slice(0, 160));
+		expect(before[0].c?.[0].k).toBe("ansi");
+		expect(before[1].c?.map((child) => child.k)).toEqual(["section", "section"]);
+		expect(before[3].p?.role).toBe("omp.tool.read");
+		expect(before[5].p?.tools).toBeUndefined();
+		for (const [index, args] of [bash, reads, edit, reads[0], grep].entries()) {
+			const node = before[index];
+			expect(node.p?.tools).toEqual([{ id: "arguments", label: "{ }" }]);
+			const action = { ev: "action", act: "arguments", id: node.id } as const;
+			expect(projector.handleComponentEvent(input.tabId, action)).toBe(true);
+			const opened = tools()[index];
+			expect(opened.c?.[0].p?.text).toContain(JSON.stringify(args, null, 2));
+			if (index === 0) {
+				expect(opened.c?.[1]).toMatchObject(node.c![0]);
+				expect(opened.c?.[1].p?.max).toEqual({ h: "6lines" });
+			} else {
+				expect(opened.c?.slice(1)).toEqual(node.c ?? []);
+			}
+			expect(projector.handleComponentEvent(input.tabId, action)).toBe(true);
+			expect(tools()[index]).toEqual(node);
+		}
+
+		input.toolOutputExpanded = true;
+		const action = { ev: "action", act: "arguments", id: tools()[0].id } as const;
+		expect(projector.handleComponentEvent(input.tabId, action)).toBe(true);
+		expect(tools()[0].p?.mark).toBe("arguments-open");
+		input.toolOutputExpanded = false;
+		expect(tools()[0]).toEqual(before[0]);
 	});
 
 	it("preserves dedicated targets and their precedence", () => {
