@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type {
+	CtlCompactResult,
 	CtlLoadExtensionResult,
 	CtlMessageItem,
 	CtlRequest,
@@ -62,6 +63,8 @@ export interface CtlServerHost {
 		paths: readonly string[],
 		options?: { continuePrompt?: string },
 	): Promise<CtlLoadExtensionResult>;
+	/** Compact a tab's context (or queue until turn end when busy). */
+	compactTab?(tab: CtlTabHandle, options?: { args?: string; continuePrompt?: string }): Promise<CtlCompactResult>;
 	/** Create a new tab (background by default). */
 	createTab?(options: {
 		title?: string;
@@ -446,7 +449,40 @@ function tabMutationResponse(result: CtlTabMutationResult): CtlResponse {
 	};
 }
 
-export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost): Promise<CtlResponse> {
+function isCompactSlashCommand(text: string): boolean {
+	const trimmed = text.trimStart();
+	if (!trimmed.startsWith("/compact")) return false;
+	const next = trimmed[8];
+	return next === undefined || /\s/.test(next);
+}
+
+function assertSafeSendPromptCompact(
+	tab: CtlTabHandle,
+	request: Pick<CtlRequest, "fromTabTitle" | "fromPid">,
+	serverPid: number,
+): void {
+	const fromTitle = request.fromTabTitle?.trim();
+	const sameProcess = request.fromPid === undefined || request.fromPid === serverPid;
+	if (fromTitle && sameProcess && fromTitle === tab.title) {
+		throw new Error(
+			`Refusing send-prompt '/compact' to your own tab (${tab.title}): it aborts the active turn without resuming. ` +
+				`Use \`mpi ctl --tab "${tab.title}" compact [args...] --continue "<prompt>"\` and end your turn instead.`,
+		);
+	}
+	if (CTL_WAIT_BUSY.has(tab.status) || hasPendingCtlSubmit(tab.id)) {
+		throw new Error(
+			`Refusing send-prompt '/compact' on busy tab '${tab.title}' (status: ${tab.status}): it would abort the active turn without resuming. ` +
+				`Use \`mpi ctl --tab "${tab.title}" compact [args...] --continue "<prompt>"\` to queue after the turn, or \`mpi ctl abort-tab\` first to interrupt.`,
+		);
+	}
+}
+
+export async function handleCtlRequest(
+	request: CtlRequest,
+	host: CtlServerHost,
+	options?: { serverPid?: number },
+): Promise<CtlResponse> {
+	const serverPid = options?.serverPid ?? process.pid;
 	let resolvedMeta: { tab: string; session: string; reason?: string } | undefined;
 	try {
 		if (request.op === "create-tab") {
@@ -543,11 +579,6 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 			};
 		}
 
-		if (stealFocus && sessionId !== host.getActiveSurfaceId()) {
-			await host.focusSurface(sessionId);
-			host.requestRender();
-		}
-
 		if (sessionId !== HOME_TAB_ID) {
 			const target = findTabBySessionId(host.listTabs(), sessionId);
 			if (target?.status === "Not Ready") {
@@ -555,8 +586,36 @@ export async function handleCtlRequest(request: CtlRequest, host: CtlServerHost)
 			}
 		}
 
+		if (request.op === "send-prompt" && request.prompt !== undefined && isCompactSlashCommand(request.prompt)) {
+			const tab = requireTargetTab("Home has no agent run");
+			assertSafeSendPromptCompact(tab, request, serverPid);
+		}
+
+		if (stealFocus && sessionId !== host.getActiveSurfaceId()) {
+			await host.focusSurface(sessionId);
+			host.requestRender();
+		}
+
 		const wrap = (body: string, extras?: { time?: string; messages?: string }) =>
 			withPreamble(request, host, sessionId, body, extras);
+
+		if (request.op === "compact") {
+			const tab = requireTargetTab("Home has no agent session");
+			if (!host.compactTab) throw new Error("compact is not supported by this host");
+			const result = await host.compactTab(tab, {
+				args: request.compactArgs,
+				continuePrompt: request.continuePrompt,
+			});
+			return {
+				ok: true,
+				...resolvedMeta,
+				text: wrap(""),
+				data: {
+					kind: "compact",
+					...result,
+				},
+			};
+		}
 
 		if (request.op === "load-extension") {
 			if (!request.extensionPaths || request.extensionPaths.length === 0) {
@@ -788,7 +847,7 @@ export function startInstanceCtlServer(options: StartInstanceCtlServerOptions): 
 				reply({ ok: false, error: error instanceof Error ? error.message : String(error) });
 				return;
 			}
-			void handleCtlRequest(request, options.host).then(reply);
+			void handleCtlRequest(request, options.host, { serverPid: pid }).then(reply);
 		});
 	});
 	server.on("error", (error) => options.onError?.(error));

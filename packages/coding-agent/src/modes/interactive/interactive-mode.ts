@@ -7976,7 +7976,13 @@ export class InteractiveMode {
 			},
 			endInterruptArm: () => mode.endInterruptArm(),
 			checkShutdownRequested: () => mode.checkShutdownRequested(),
-			flushCompactionQueue: (options) => mode.flushCompactionQueue(options),
+			flushCompactionQueue: async (options) => {
+				await mode.flushCompactionQueue(options);
+				if (!options.willRetry) {
+					const tabId = mode.tabManager?.getActive()?.id;
+					if (tabId) queueMicrotask(() => mode.ctlHost?.drainTabIdle(tabId));
+				}
+			},
 		});
 		mode.turnController = controller;
 		for (const property of ["runStartLeafId", "runVisibleOutput"] as const) {
@@ -10590,7 +10596,9 @@ export class InteractiveMode {
 	 * session rather than reading the focused one.
 	 */
 	private flushParkedCompactionQueue(tabId: string, willRetry: boolean): void {
-		void this.flushCompactionQueue({ willRetry, tabId });
+		void this.flushCompactionQueue({ willRetry, tabId }).then(() => {
+			if (!willRetry) queueMicrotask(() => this.ctlHost?.drainTabIdle(tabId));
+		});
 	}
 
 	/**
@@ -10822,11 +10830,15 @@ export class InteractiveMode {
 				this.compactionQueues.delete(tabId);
 				this.promptHistory.delete(tabId);
 				this.tabExtensionLoader?.cancel(tabId);
+				this.ctlHost?.cancelTabWork(tabId);
 			},
 			onTabSettled: (tabId) => {
 				// The mounted subscription moves these blocks to chat. A parked tab will replay the recorded output.
 				if (this.activeTabIdForUi !== tabId || !this.unsubscribe) this.pendingBashComponents.delete(tabId);
-				queueMicrotask(() => this.tabExtensionLoader?.drainIfIdle(tabId));
+				queueMicrotask(() => {
+					this.tabExtensionLoader?.drainIfIdle(tabId);
+					this.ctlHost?.drainTabIdle(tabId);
+				});
 			},
 			// Ring the bell when a tab the user is not looking at finishes.
 			onBackgroundCompletion: () => this.ui.terminal.write("\x07"),
@@ -11272,6 +11284,18 @@ export class InteractiveMode {
 			renameTab: (targetTab, title) => renameCtlTab(ctlTabHost, targetTab, title),
 			abortTab: (targetTab) => abortCtlTab(ctlTabHost, targetTab),
 			loadExtensions: (tab, paths, options) => extensionLoader.load(tab, paths, options),
+			onCompactionClaimed: (tab, session, modelRef) => {
+				if (modelRef) this.compactionModelRefs.set(session, modelRef);
+				if (!this.homeSelection.active && this.activeTabIdForUi === tab.id) this.clearStatusIndicator();
+				if (!this.compactionClaimed) {
+					this.compactionClaimed = true;
+					this.compactionClaimedSession = session;
+				}
+			},
+			onCompactionReleased: (_tab, session) => {
+				InteractiveMode.releaseCompactionClaim(this, session);
+				this.compactionModelRefs.delete(session);
+			},
 			queueCompactionSteer: (tab, text) => this.queueCompactionMessage(text, "steer", tab),
 			recordPromptHistory: (tab, text) => this.recordPromptHistory(text, tab),
 			showTabToast: (tab, type, message) => {

@@ -34,6 +34,7 @@ import { parseStatusArgs } from "../../src/cli/mixcode/status.ts";
 import {
 	type CtlServerHost,
 	type CtlTabHandle,
+	handleCtlRequest,
 	IMPLIED_FOCUS_REASON,
 	startInstanceCtlServer,
 	wrapCtlSubmitText,
@@ -58,6 +59,7 @@ import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import { createChatViewport } from "../../src/modes/interactive/chat-viewport.ts";
 import { createInlineWidgetTabState } from "../../src/modes/interactive/components/mixcode/inline-widgets/inline-widgets.ts";
 import { createWidgetPanelTabState } from "../../src/modes/interactive/components/mixcode/widget-panel/widget-panel.ts";
+import { resolveCompactTargetArgs, TabCompactor } from "../../src/modes/interactive/mixcode/ctl/ctl-compact.ts";
 import {
 	dumpTabSurface,
 	dumpTspLiveSurface,
@@ -2725,6 +2727,459 @@ describe("ctl tab lifecycle commands (create-tab, close-tab, clone-tab)", () => 
 
 			expect(fake.focusHistory).toEqual([]);
 			expect(fake.getActiveSurfaceId()).toBe(main.sessionId);
+		} finally {
+			server.dispose();
+		}
+	});
+});
+
+describe("queued context compaction (mpi ctl compact, TabCompactor, and send-prompt /compact guard)", () => {
+	let tmpDir: string;
+
+	beforeEach(async () => {
+		tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-ctl-compact-"));
+	});
+
+	afterEach(async () => {
+		await fs.rm(tmpDir, { recursive: true, force: true });
+	});
+
+	it("parses compact CLI args and formats JSON and pretty output", () => {
+		const parsed = parseCtlArgs(
+			[
+				"--tab",
+				"Worker-01",
+				"compact",
+				"anthropic/claude-sonnet",
+				"Keep recent file paths.",
+				"--continue",
+				"Continue remaining steps.",
+				"--json",
+			],
+			tmpDir,
+		);
+		expect(parsed.op).toBe("compact");
+		expect(parsed.compactArgs).toBe("anthropic/claude-sonnet Keep recent file paths.");
+		expect(parsed.continuePrompt).toBe("Continue remaining steps.");
+		expect(parsed.json).toBe(true);
+		expect(shouldTruncateCtlOutput("compact")).toBe(false);
+
+		const bare = parseCtlArgs(["--tab", "Worker-01", "compact"], tmpDir);
+		expect(bare.op).toBe("compact");
+		expect(bare.compactArgs).toBeUndefined();
+		expect(bare.continuePrompt).toBeUndefined();
+
+		expect(() => parseCtlArgs(["compact", "--continue", "   "], tmpDir)).toThrow(/non-empty/);
+
+		const queuedJson = JSON.parse(
+			formatCtlJsonResponse(
+				{
+					ok: true,
+					tab: "Worker-01",
+					session: "sess-1",
+					data: {
+						kind: "compact",
+						status: "queued",
+						queued: true,
+						continued: true,
+						modelRef: "anthropic/claude-sonnet",
+					},
+				},
+				{ op: "compact", pid: 42 },
+			),
+		);
+		expect(queuedJson).toEqual({
+			ok: true,
+			op: "compact",
+			pid: 42,
+			tab: "Worker-01",
+			session: "sess-1",
+			status: "queued",
+			queued: true,
+			continued: true,
+			modelRef: "anthropic/claude-sonnet",
+		});
+
+		expect(
+			formatCtlPrettyText(
+				{
+					ok: true,
+					tab: "Worker-01",
+					session: "sess-1",
+					data: {
+						kind: "compact",
+						status: "queued",
+						queued: true,
+						continued: true,
+						modelRef: "anthropic/claude-sonnet",
+					},
+				},
+				{ op: "compact", color: false },
+			),
+		).toBe("QUEUED compact (after turn · anthropic/claude-sonnet) -> Worker-01 (sess-1) · continue");
+
+		expect(
+			formatCtlPrettyText(
+				{
+					ok: true,
+					tab: "Worker-01",
+					session: "sess-1",
+					data: {
+						kind: "compact",
+						status: "started",
+						queued: false,
+						continued: false,
+					},
+				},
+				{ op: "compact", color: false },
+			),
+		).toBe("OK compact (started) -> Worker-01 (sess-1)");
+	});
+
+	it("synchronously rejects send-prompt '/compact' targeting self or a busy tab before ACK, while allowing idle peer tabs", async () => {
+		const selfTab: FakeTab = {
+			id: "t1",
+			sessionId: "sess-1",
+			title: "Agent-01",
+			status: "idle",
+			draftInput: "",
+			messages: [],
+			waitingCount: 0,
+			overlays: [],
+		};
+		const busyPeer: FakeTab = {
+			id: "t2",
+			sessionId: "sess-2",
+			title: "Worker-Busy",
+			status: "running",
+			draftInput: "",
+			messages: [],
+			waitingCount: 0,
+			overlays: [],
+		};
+		const idlePeer: FakeTab = {
+			id: "t3",
+			sessionId: "sess-3",
+			title: "Worker-Idle",
+			status: "idle",
+			draftInput: "",
+			messages: [],
+			waitingCount: 0,
+			overlays: [],
+		};
+		const fake = createFakeHost([selfTab, busyPeer, idlePeer], selfTab.sessionId);
+
+		// Self-targeted send-prompt '/compact' is rejected even if status appears idle, and does not steal focus.
+		const selfRes = await handleCtlRequest(
+			{
+				op: "send-prompt",
+				tabTitle: "Agent-01",
+				focus: true,
+				prompt: "  /compact Keep recent context",
+				fromTabTitle: "Agent-01",
+				fromPid: 9001,
+			},
+			fake.host,
+			{ serverPid: 9001 },
+		);
+		expect(selfRes.ok).toBe(false);
+		expect(selfRes.error).toMatch(/Refusing send-prompt '\/compact' to your own tab/);
+		expect(selfRes.error).toMatch(/compact \[args\.\.\.\] --continue/);
+		expect(fake.submits).toEqual([]);
+		expect(fake.focusHistory).toEqual([]);
+
+		// Busy peer send-prompt '/compact' is rejected without calling submitToTab or stealing focus.
+		const busyRes = await handleCtlRequest(
+			{
+				op: "send-prompt",
+				tabTitle: "Worker-Busy",
+				focus: true,
+				prompt: "/compact",
+				fromTabTitle: "Agent-01",
+				fromPid: 9001,
+			},
+			fake.host,
+			{ serverPid: 9001 },
+		);
+		expect(busyRes.ok).toBe(false);
+		expect(busyRes.error).toMatch(/Refusing send-prompt '\/compact' on busy tab 'Worker-Busy'/);
+		expect(fake.submits).toEqual([]);
+		expect(fake.focusHistory).toEqual([]);
+
+		// Unrelated slash command prefix like '/compaction-status' is not blocked.
+		const otherSlash = await handleCtlRequest(
+			{
+				op: "send-prompt",
+				tabTitle: "Agent-01",
+				prompt: "/compaction-status",
+				fromTabTitle: "Agent-01",
+				fromPid: 9001,
+			},
+			fake.host,
+			{ serverPid: 9001 },
+		);
+		expect(otherSlash.ok).toBe(true);
+		expect(fake.submits).toHaveLength(1);
+
+		// Idle peer tab still allows send-prompt '/compact'.
+		const idlePeerRes = await handleCtlRequest(
+			{
+				op: "send-prompt",
+				tabTitle: "Worker-Idle",
+				prompt: "/compact keep summary",
+				fromTabTitle: "Agent-01",
+				fromPid: 9001,
+			},
+			fake.host,
+			{ serverPid: 9001 },
+		);
+		expect(idlePeerRes.ok).toBe(true);
+		expect(fake.submits).toHaveLength(2);
+
+		// Same tab title from a different mpi pid targeting an idle tab is not self.
+		const crossInstanceRes = await handleCtlRequest(
+			{
+				op: "send-prompt",
+				tabTitle: "Agent-01",
+				prompt: "/compact",
+				fromTabTitle: "Agent-01",
+				fromPid: 9999,
+			},
+			fake.host,
+			{ serverPid: 9001 },
+		);
+		expect(crossInstanceRes.ok).toBe(true);
+		expect(fake.submits).toHaveLength(3);
+	});
+
+	it("queues busy tabs until settle without aborting, starts idle tabs immediately, and triggers --continue after compaction", async () => {
+		let streaming = true;
+		let compacting = false;
+		let failNextCompact = false;
+		const compactCalls: Array<{ instructions?: string; modelId?: string }> = [];
+		const promptCalls: Array<{ text: string; streamingBehavior?: string }> = [];
+		const claims: string[] = [];
+		const toasts: Array<{ type: string; message: string }> = [];
+
+		const sonnetModel = { provider: "anthropic", id: "claude-sonnet" };
+		const fakeTab = {
+			id: "tab-1",
+			title: "Agent-01",
+			status: "running",
+			loading: false,
+			unread: false,
+			draftInput: "",
+			runtime: {
+				cwd: tmpDir,
+				session: {
+					sessionId: "sess-1",
+					get isStreaming() {
+						return streaming;
+					},
+					get isCompacting() {
+						return compacting;
+					},
+					modelRuntime: {
+						getAvailableSnapshot: () => [sonnetModel],
+						getProvider: (provider: string) => (provider === "anthropic" ? {} : undefined),
+					},
+					sessionManager: { getCwd: () => tmpDir, getBranch: () => [] },
+					compact: async (instructions?: string, model?: { id: string }) => {
+						compacting = true;
+						compactCalls.push({ instructions, modelId: model?.id });
+						await new Promise((resolve) => setTimeout(resolve, 10));
+						compacting = false;
+						if (failNextCompact) {
+							failNextCompact = false;
+							throw new Error("boom");
+						}
+						return { summary: "ok", firstKeptEntryId: "e1", tokensBefore: 1000 };
+					},
+					prompt: async (text: string, opts?: { streamingBehavior?: string }) => {
+						promptCalls.push({ text, streamingBehavior: opts?.streamingBehavior });
+					},
+				},
+			},
+		} as unknown as AgentTab;
+
+		const compactor = new TabCompactor({
+			findTabById: (id) => (id === fakeTab.id ? fakeTab : undefined),
+			ensureSessionBound: async () => {},
+			onCompactionClaimed: (_tab, _session, modelRef) => claims.push(`claim:${modelRef ?? ""}`),
+			onCompactionReleased: () => claims.push("release"),
+			showTabToast: (_tab, type, message) => toasts.push({ type, message }),
+			onSnapshotChanged: () => {},
+			requestRender: () => {},
+		});
+
+		// Unknown model on a known provider fails synchronously before queueing.
+		await expect(compactor.compact(fakeTab, { args: "anthropic/nonexistent keep X" })).rejects.toThrow(
+			/Unknown model: anthropic\/nonexistent/,
+		);
+
+		// Busy tab queues compaction instead of aborting the active turn.
+		const queued = await compactor.compact(fakeTab, {
+			args: "anthropic/claude-sonnet Keep open tasks",
+			continuePrompt: "Continue remaining work",
+		});
+		expect(queued).toEqual({
+			status: "queued",
+			queued: true,
+			continued: true,
+			modelRef: "anthropic/claude-sonnet",
+		});
+		expect(compactCalls).toEqual([]);
+		expect(compactor.hasActiveOrPending(fakeTab.id)).toBe(true);
+
+		// Draining while still streaming does nothing.
+		compactor.drainIfIdle(fakeTab.id);
+		expect(compactCalls).toEqual([]);
+
+		// Once settled, drain runs compaction with the resolved model/instructions and submits continuePrompt.
+		streaming = false;
+		compactor.drainIfIdle(fakeTab.id);
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(compactCalls).toEqual([{ instructions: "Keep open tasks", modelId: "claude-sonnet" }]);
+		expect(promptCalls).toEqual([{ text: "Continue remaining work", streamingBehavior: undefined }]);
+		expect(claims).toEqual(["claim:anthropic/claude-sonnet", "release"]);
+		expect(compactor.hasActiveOrPending(fakeTab.id)).toBe(false);
+
+		// Idle tab starts immediately; failure surfaces an error toast and skips continuePrompt.
+		failNextCompact = true;
+		const started = await compactor.compact(fakeTab, {
+			args: "Keep notes",
+			continuePrompt: "Should not fire on failure",
+		});
+		expect(started).toEqual({ status: "started", queued: false, continued: true });
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(promptCalls).toHaveLength(1);
+		expect(toasts.some((t) => t.type === "error" && t.message.includes("Compaction failed: boom"))).toBe(true);
+
+		// Closing a tab cancels its pending compaction.
+		streaming = true;
+		await compactor.compact(fakeTab, { args: "Cancelled on close", continuePrompt: "nope" });
+		compactor.cancel(fakeTab.id);
+		streaming = false;
+		compactor.drainIfIdle(fakeTab.id);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(compactCalls).toHaveLength(2);
+
+		// Background submitCtlPrompt '/compact' routes through resolveCompactTargetArgs/compactTab.
+		expect(resolveCompactTargetArgs(fakeTab.runtime!.session, "anthropic/claude-sonnet focus")).toEqual({
+			modelRef: "anthropic/claude-sonnet",
+			model: sonnetModel,
+			instructions: "focus",
+		});
+		await submitCtlPrompt(
+			{
+				ensureSessionBound: async () => {},
+				submitFocused: async () => {},
+				newBackgroundTab: async () => {},
+				compactTab: (tab, opts) => compactor.compact(tab, opts),
+				queueCompactionSteer: () => {},
+				recordPromptHistory: () => {},
+				showTabToast: () => {},
+				requestRender: () => {},
+			},
+			fakeTab,
+			"/compact anthropic/claude-sonnet via submit",
+			{ focus: false },
+		);
+		await new Promise((resolve) => setTimeout(resolve, 40));
+		expect(compactCalls.at(-1)).toEqual({ instructions: "via submit", modelId: "claude-sonnet" });
+	});
+
+	it("round-trips compact --continue and self send-prompt '/compact' rejection over the ctl Unix socket", async () => {
+		const tab: FakeTab = {
+			id: "t1",
+			sessionId: "sess-1",
+			title: "Agent-01",
+			status: "running",
+			draftInput: "",
+			messages: [],
+			waitingCount: 0,
+			overlays: [],
+		};
+		const fake = createFakeHost([tab], tab.sessionId);
+		const compactRequests: Array<{ args?: string; continuePrompt?: string }> = [];
+		fake.host.compactTab = async (_handle, options) => {
+			compactRequests.push({ args: options?.args, continuePrompt: options?.continuePrompt });
+			return {
+				status: "queued",
+				queued: true,
+				continued: Boolean(options?.continuePrompt),
+			};
+		};
+
+		const pid = process.pid;
+		await writeInstanceSnapshot(
+			tmpDir,
+			createInstanceSnapshot(
+				{
+					workdir: tmpDir,
+					activeTabId: tab.sessionId,
+					tabs: [
+						{
+							index: 0,
+							sessionId: tab.sessionId,
+							title: tab.title,
+							workdir: tmpDir,
+							status: tab.status,
+							unreadDone: false,
+							waitingForInputCount: 0,
+						},
+					],
+				},
+				{ pid },
+			),
+		);
+		const server = startInstanceCtlServer({ rootStateDir: tmpDir, pid, host: fake.host });
+		try {
+			const env = { MIXCODE_PID: String(pid), MIXCODE_TAB_TITLE: "Agent-01" };
+
+			let rejectedOut = "";
+			const rejectedCode = await runCtlCommand(
+				["--tab", "Agent-01", "send-prompt", "/compact Keep recent context", "--json"],
+				{
+					stateDir: tmpDir,
+					env,
+					stdout: (chunk) => {
+						rejectedOut += chunk;
+					},
+				},
+			);
+			expect(rejectedCode).toBe(1);
+			expect(JSON.parse(rejectedOut)).toMatchObject({
+				ok: false,
+				op: "send-prompt",
+				pid,
+			});
+			expect(JSON.parse(rejectedOut).error).toMatch(/Refusing send-prompt '\/compact' to your own tab/);
+			expect(fake.submits).toEqual([]);
+
+			let compactOut = "";
+			const compactCode = await runCtlCommand(
+				["--tab", "Agent-01", "compact", "Keep open tasks", "--continue", "Continue the task", "--json"],
+				{
+					stateDir: tmpDir,
+					env,
+					stdout: (chunk) => {
+						compactOut += chunk;
+					},
+				},
+			);
+			expect(compactCode).toBe(0);
+			expect(JSON.parse(compactOut)).toEqual({
+				ok: true,
+				op: "compact",
+				pid,
+				tab: "Agent-01",
+				session: "sess-1",
+				status: "queued",
+				queued: true,
+				continued: true,
+			});
+			expect(compactRequests).toEqual([{ args: "Keep open tasks", continuePrompt: "Continue the task" }]);
 		} finally {
 			server.dispose();
 		}

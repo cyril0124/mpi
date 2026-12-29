@@ -1,10 +1,11 @@
 import * as path from "node:path";
 import { isValidThinkingLevel } from "../../../../cli/args.ts";
-import type { CtlLoadExtensionResult } from "../../../../cli/mixcode/ctl.ts";
+import type { CtlCompactResult, CtlLoadExtensionResult } from "../../../../cli/mixcode/ctl.ts";
 import { applyContextLimitToSession, parseContextLimitValue } from "../../../../core/mixcode/context-limit.ts";
 import type { AgentTab } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { findExactModelReferenceMatch } from "../../../../core/model-resolver.ts";
 import { runInTabConsole } from "../interactive-helpers.ts";
+import { resolveCompactTargetArgs } from "./ctl-compact.ts";
 import { parseLoadExtensionArgs } from "./ctl-load-extension.ts";
 
 export interface CtlSubmitAdapter {
@@ -19,6 +20,8 @@ export interface CtlSubmitAdapter {
 		paths: readonly string[],
 		options?: { baseCwd?: string; continuePrompt?: string },
 	): Promise<CtlLoadExtensionResult>;
+	/** Compact a tab's context (or queue until turn end when busy). */
+	compactTab?(tab: AgentTab, options?: { args?: string; continuePrompt?: string }): Promise<CtlCompactResult>;
 	/** Queue a steer message while the target tab is compacting. */
 	queueCompactionSteer(tab: AgentTab, text: string): void;
 	/** Record submitted prompt into per-tab prompt history. */
@@ -61,7 +64,12 @@ async function runBackgroundSlashCommand(adapter: CtlSubmitAdapter, tab: AgentTa
 			return true;
 		}
 		case "compact": {
-			await runInTabConsole(tab, () => session.compact(rawArgs || undefined));
+			if (adapter.compactTab) {
+				await adapter.compactTab(tab, { args: rawArgs || undefined });
+				return true;
+			}
+			const { model, instructions } = resolveCompactTargetArgs(session, rawArgs);
+			await runInTabConsole(tab, () => session.compact(instructions, model));
 			return true;
 		}
 		case "model": {

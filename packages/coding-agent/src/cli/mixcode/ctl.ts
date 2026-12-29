@@ -22,6 +22,7 @@ const CTL_OPS = [
 	"dump-screen",
 	"send-keys",
 	"send-prompt",
+	"compact",
 	"load-extension",
 	"create-tab",
 	"close-tab",
@@ -76,7 +77,9 @@ export interface CtlRequest {
 	width?: number;
 	/** load-extension: local file or directory paths to add to the target tab and reload. */
 	extensionPaths?: string[];
-	/** load-extension: optional prompt submitted automatically after the reload completes. */
+	/** compact: optional model reference and instructions (same syntax as `/compact`). */
+	compactArgs?: string;
+	/** load-extension / compact: optional prompt submitted automatically after completion. */
 	continuePrompt?: string;
 	/** create-tab / clone-tab / rename-tab: title to assign to the tab. */
 	newTitle?: string;
@@ -111,6 +114,13 @@ export interface CtlLoadExtensionResult {
 	continued: boolean;
 }
 
+export interface CtlCompactResult {
+	status: "started" | "queued";
+	queued: boolean;
+	continued: boolean;
+	modelRef?: string;
+}
+
 export interface CtlTabMutationResult {
 	tab: string;
 	session: string;
@@ -124,6 +134,7 @@ export type CtlResponseData =
 	| { kind: "wait"; status: string; timeout: number; timedOut: boolean }
 	| { kind: "screen"; width: number; text: string }
 	| ({ kind: "load-extension" } & CtlLoadExtensionResult)
+	| ({ kind: "compact" } & CtlCompactResult)
 	| ({ kind: "tab" } & CtlTabMutationResult)
 	| { kind: "ack" };
 
@@ -156,6 +167,7 @@ export interface CtlArgs {
 	width?: number;
 	expectResponse?: boolean;
 	extensionPaths?: string[];
+	compactArgs?: string;
 	continuePrompt?: string;
 	newTitle?: string;
 	newWorkdir?: string;
@@ -173,6 +185,7 @@ Commands:
   dump-screen               Print the target tab/home surface as text
   send-keys [-l] [key...]   Inject tmux-style keys into the TUI or target tab
   send-prompt [text...]     Submit text to the target tab; no text reads stdin (heredoc/pipe)
+  compact [args...]         Compact target tab context (queues after turn if busy; supports --continue)
   load-extension <path...>  Load local extension path(s) into the target tab (queues if busy)
   create-tab [title]        Create a new background tab (supports --title, --cwd, --after-session, --focus)
   close-tab                 Close the targeted --tab / --session without stealing focus
@@ -197,7 +210,7 @@ Target:
   --ansi                  dump-screen: keep color/escape sequences (default strips them)
   --width <n>             dump-screen: render width (default: live TUI columns; overlay floor 100)
   --expect-response       send-prompt: ask the target to reply via mpi ctl (requires MIXCODE_TAB_TITLE)
-  --continue <prompt>     load-extension: submit prompt automatically after the tab reloads
+  --continue <prompt>     load-extension / compact: submit prompt automatically after completion
   --title <title>         create-tab / clone-tab / rename-tab: title to assign to the tab
   --cwd <path>            create-tab / clone-tab: working directory for the created tab
   --after-session <id>    create-tab / clone-tab: place the new tab after this session id
@@ -389,7 +402,12 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 	}
 	const acceptsTitle = createsTab || op === "rename-tab";
 	const acceptsPositionals =
-		acceptsTitle || op === "set-color" || op === "send-keys" || op === "send-prompt" || op === "load-extension";
+		acceptsTitle ||
+		op === "set-color" ||
+		op === "send-keys" ||
+		op === "send-prompt" ||
+		op === "compact" ||
+		op === "load-extension";
 	if (!acceptsPositionals && rest.length > 1) {
 		throw new Error(`Unexpected argument: ${rest[1]}`);
 	}
@@ -439,8 +457,8 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 	if (expectResponse && op !== "send-prompt") {
 		throw new Error("--expect-response only applies to send-prompt");
 	}
-	if (continuePrompt !== undefined && op !== "load-extension") {
-		throw new Error("--continue only applies to load-extension");
+	if (continuePrompt !== undefined && op !== "load-extension" && op !== "compact") {
+		throw new Error("--continue only applies to load-extension and compact");
 	}
 	if (op === "wait" && timeout === undefined) timeout = 60;
 	const keys = op === "send-keys" ? rest.slice(1).map((token) => encodeSendKeys([token], { literal })) : undefined;
@@ -448,6 +466,7 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 	const promptFromStdin =
 		op === "send-prompt" && (promptArgs.length === 0 || (promptArgs.length === 1 && promptArgs[0] === "-"));
 	const prompt = op === "send-prompt" && !promptFromStdin ? promptArgs.join(" ") : undefined;
+	const compactArgs = op === "compact" ? rest.slice(1).join(" ").trim() || undefined : undefined;
 	let extensionPaths: string[] | undefined;
 	if (op === "load-extension") {
 		const rawPaths = rest.slice(1);
@@ -489,6 +508,7 @@ export function parseCtlArgs(args: string[], fallbackWorkdir: string): CtlArgs {
 		width,
 		expectResponse: expectResponse || undefined,
 		extensionPaths,
+		compactArgs,
 		continuePrompt,
 		newTitle,
 		newWorkdir,
@@ -598,6 +618,7 @@ export function shouldTruncateCtlOutput(op: CtlOp): boolean {
 		op !== "send-keys" &&
 		op !== "send-prompt" &&
 		op !== "wait" &&
+		op !== "compact" &&
 		op !== "load-extension" &&
 		op !== "create-tab" &&
 		op !== "close-tab" &&
@@ -721,6 +742,12 @@ export function formatCtlJsonResponse(
 				payload.paths = response.data.paths;
 				payload.queued = response.data.queued;
 				payload.continued = response.data.continued;
+				break;
+			case "compact":
+				payload.status = response.data.status;
+				payload.queued = response.data.queued;
+				payload.continued = response.data.continued;
+				if (response.data.modelRef !== undefined) payload.modelRef = response.data.modelRef;
 				break;
 			case "tab":
 				payload.tab = response.data.tab;
@@ -873,6 +900,15 @@ export function formatCtlPrettyText(
 			const suffix = data.continued ? (c ? ` ${c.dim("· continue")}` : " · continue") : "";
 			return `${badge} load-extension (${detail}: ${names}) ${arrow} ${formatTargetHeader(response, { c })}${suffix}`;
 		}
+		case "compact": {
+			const badgeText = data.queued ? "QUEUED" : "OK";
+			const badge = c ? (data.queued ? c.yellow.bold(badgeText) : c.green.bold(badgeText)) : badgeText;
+			const arrow = c ? c.dim("->") : "->";
+			const details = [data.queued ? "after turn" : "started"];
+			if (data.modelRef) details.push(data.modelRef);
+			const suffix = data.continued ? (c ? ` ${c.dim("· continue")}` : " · continue") : "";
+			return `${badge} compact (${details.join(" · ")}) ${arrow} ${formatTargetHeader(response, { c })}${suffix}`;
+		}
 		case "tab": {
 			const badge = c ? c.green.bold("OK") : "OK";
 			const arrow = c ? c.dim("->") : "->";
@@ -952,6 +988,7 @@ export async function runCtlCommand(rawArgs: string[], options: RunCtlCommandOpt
 			timeout: parsed.timeout,
 			width: parsed.width,
 			extensionPaths: parsed.extensionPaths,
+			compactArgs: parsed.compactArgs,
 			continuePrompt: parsed.continuePrompt,
 			newTitle: parsed.newTitle,
 			newWorkdir: parsed.newWorkdir,

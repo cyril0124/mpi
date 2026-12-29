@@ -20,6 +20,7 @@ import { HOME_TAB_ID } from "../../../../core/mixcode/home/home-state.ts";
 import { mixcodeRootStateDir } from "../../../../core/mixcode/multi-tab/mixcode-state.ts";
 import { type AgentTab, tabSessionId, tabWorkdir } from "../../../../core/mixcode/multi-tab/tab-manager.ts";
 import { SessionManager } from "../../../../core/session-manager.ts";
+import { TabCompactor } from "./ctl-compact.ts";
 import { type CtlDumpAdapter, dumpTabSurface } from "./ctl-dump.ts";
 import { type CtlSubmitAdapter, submitCtlPrompt } from "./ctl-submit.ts";
 
@@ -36,6 +37,8 @@ export interface InteractiveCtlAdapter extends CtlDumpAdapter, CtlSubmitAdapter 
 	renderLiveTui(width: number): string[];
 	renderLiveOverlays(width: number): string[];
 	renderTabOverlays(tabId: string, width: number): string[];
+	onCompactionClaimed?(tab: AgentTab, session: AgentSession, modelRef?: string): void;
+	onCompactionReleased?(tab: AgentTab, session: AgentSession): void;
 	createTab?(options: {
 		title?: string;
 		workdir?: string;
@@ -147,7 +150,9 @@ function toCtlTabHandle(tab: AgentTab): CtlTabHandle {
 			return tab.title;
 		},
 		get status() {
-			return tab.loading ? "Not Ready" : tab.status;
+			if (tab.loading) return "Not Ready";
+			if (tab.runtime?.session.isCompacting) return "running";
+			return tab.status;
 		},
 		get draftInput() {
 			return tab.draftInput;
@@ -165,6 +170,7 @@ function toCtlTabHandle(tab: AgentTab): CtlTabHandle {
  */
 export class InteractiveCtlHost {
 	private readonly adapter: InteractiveCtlAdapter;
+	private readonly compactor: TabCompactor;
 	private readonly rootStateDir: string;
 	private readonly createdAt: string;
 	private server: InstanceCtlServer | undefined;
@@ -181,6 +187,25 @@ export class InteractiveCtlHost {
 		this.adapter = adapter;
 		this.rootStateDir = rootStateDir;
 		this.createdAt = new Date(Date.now() - process.uptime() * 1000).toISOString();
+		this.compactor = new TabCompactor({
+			findTabById: (tabId) => adapter.listTabs().find((candidate) => candidate.id === tabId),
+			ensureSessionBound: (tab) => adapter.ensureSessionBound(tab),
+			onCompactionClaimed: (tab, session, modelRef) => adapter.onCompactionClaimed?.(tab, session, modelRef),
+			onCompactionReleased: (tab, session) => adapter.onCompactionReleased?.(tab, session),
+			showTabToast: (tab, type, message) => adapter.showTabToast(tab, type, message),
+			onSnapshotChanged: () => this.scheduleSnapshotWrite(),
+			requestRender: () => adapter.requestRender(),
+		});
+	}
+
+	/** Drain queued ctl work (such as deferred `compact`) once `tabId` settles. */
+	drainTabIdle(tabId: string): void {
+		this.compactor.drainIfIdle(tabId);
+	}
+
+	/** Drop queued ctl work belonging to a closed tab. */
+	cancelTabWork(tabId: string): void {
+		this.compactor.cancel(tabId);
 	}
 
 	/** Start the ctl socket server, schedule stale cleanup, and begin 5s heartbeats. */
@@ -233,6 +258,12 @@ export class InteractiveCtlHost {
 			};
 		};
 		const loadExtensions = adapter.loadExtensions;
+		const runCompact = (tab: AgentTab, options?: { args?: string; continuePrompt?: string }) =>
+			adapter.compactTab ? adapter.compactTab(tab, options) : this.compactor.compact(tab, options);
+		const submitAdapter: CtlSubmitAdapter = {
+			...adapter,
+			compactTab: runCompact,
+		};
 		return {
 			getActiveSurfaceId: () => adapter.getActiveSurfaceId(),
 			listTabs: () => adapter.listTabs().map(toCtlTabHandle),
@@ -243,7 +274,7 @@ export class InteractiveCtlHost {
 			injectInput: (data) => adapter.injectInput(data),
 			submitToTab: async (handle, text, options) => {
 				try {
-					await submitCtlPrompt(adapter, resolveTab(handle), text, options);
+					await submitCtlPrompt(submitAdapter, resolveTab(handle), text, options);
 				} finally {
 					this.scheduleSnapshotWrite();
 				}
@@ -271,6 +302,13 @@ export class InteractiveCtlHost {
 						}
 					}
 				: undefined,
+			compactTab: async (handle, options) => {
+				try {
+					return await runCompact(resolveTab(handle), options);
+				} finally {
+					this.scheduleSnapshotWrite();
+				}
+			},
 			createTab: adapter.createTab
 				? async (options) => {
 						const result = await adapter.createTab!(options);

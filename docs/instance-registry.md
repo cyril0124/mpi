@@ -39,7 +39,8 @@ Commands:
 - `wait [--timeout <sec>]` (default 60s; `0` checks once)
 - `dump-screen [--ansi] [--width <n>]` (uses live TUI viewport for implied focus / `--focus`, and offscreen tab transcript + widgets or Home surface otherwise; overlays default to a 100-column minimum width)
 - `send-keys [-l|--literal] [key...]` (tmux-style keys; without `--focus`, drives a waiting tab dialog or appends `draftInput` + Enter)
-- `send-prompt [--expect-response] [text...]` (reads stdin when text is omitted or `-`; non-command prompts include sender origin when `MIXCODE_TAB_TITLE` is set)
+- `send-prompt [--expect-response] [text...]` (reads stdin when text is omitted or `-`; non-command prompts include sender origin when `MIXCODE_TAB_TITLE` is set; refuses `/compact` when targeting the sender's own tab or a busy tab so it cannot abort the active turn without resuming)
+- `compact [args...] [--continue <prompt>]` (compacts the target tab using the same optional `provider/modelId` and instructions syntax as `/compact` without stealing focus; starts immediately when idle, or returns `queued: true` when streaming/compacting and runs at the turn boundary followed by the optional `--continue` prompt)
 - `load-extension <path...> [--continue <prompt>]` (adds local file or directory extension paths to the target tab only without changing `settings.json`, then reloads that tab without stealing focus; when the tab is streaming or compacting, returns immediately with `queued: true` and runs the reload plus optional `--continue` prompt once the current turn settles; rolls back added paths if loading fails)
 - `create-tab [title] [--title <title>] [--cwd <path>] [--after-session <id>]` (creates a new tab in the background by default, or focused with `--focus`, with its own working directory and placement after `--after-session`)
 - `close-tab` (requires `--tab` or `--session`; closes the target tab without stealing focus and refuses to close the last tab or a busy tab)
@@ -52,7 +53,7 @@ These three commands preserve focus even with `--focus`.
 
 Output formats:
 - Text mode (default): outputs over 8192 bytes for `last-*` and `dump-screen` are truncated to a 4096-byte UTF-8 tail and written in full to `/tmp/mpi-ctl-<pid>-<command>-<ms>.txt` (`mode 0600`).
-- JSON mode (`--json`): supported on all `ctl` commands. Emits complete, untruncated JSON on stdout (`{ ok, op, pid, tab, session, ... }`, with `role` and `messages[]` for `last-message`, `tools[]` for `last-tool`, `status`/`timeout`/`timedOut` for `wait`, `width`/`text` for `dump-screen`, `status`/`paths`/`queued`/`continued` for `load-extension`, and `workdir` for `create-tab`/`close-tab`/`clone-tab`/`set-color`/`rename-tab`). `close-tab` also returns `closed`. `abort-tab` returns an acknowledgement. On errors, emits `{ ok: false, ..., error }` to stdout and exits with status `1`.
+- JSON mode (`--json`): supported on all `ctl` commands. Emits complete, untruncated JSON on stdout (`{ ok, op, pid, tab, session, ... }`, with `role` and `messages[]` for `last-message`, `tools[]` for `last-tool`, `status`/`timeout`/`timedOut` for `wait`, `width`/`text` for `dump-screen`, `status`/`queued`/`continued` (plus optional `modelRef`) for `compact`, `status`/`paths`/`queued`/`continued` for `load-extension`, and `workdir` for `create-tab`/`close-tab`/`clone-tab`/`set-color`/`rename-tab`). `close-tab` also returns `closed`. `abort-tab` returns an acknowledgement. On errors, emits `{ ok: false, ..., error }` to stdout and exits with status `1`.
 
 ## Per-Tab Bash Environment
 
