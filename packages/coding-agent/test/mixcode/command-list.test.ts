@@ -109,7 +109,18 @@ describe("builtin argument completions", () => {
 
 	it("leaves commands without candidates alone", async () => {
 		expect(await values("/bug ")).toBeNull();
-		expect(await values("/rename ")).toBeNull();
+	});
+
+	it("completes /rename with the live tab title without rebuilding commands", () => {
+		let title: string | undefined = "Agent-01";
+		const commands = collectSlashCommands({ ...makeSource(), activeTabTitle: () => title });
+		const rename = commands.find((command) => command.name === "rename")!;
+		expect(rename.getArgumentCompletions!("")).toEqual([{ value: "Agent-01", label: "Agent-01" }]);
+		title = "Fix tab";
+		expect(rename.getArgumentCompletions!("fix")).toEqual([{ value: "Fix tab", label: "Fix tab" }]);
+		expect(rename.getArgumentCompletions!("agent")).toBeNull();
+		title = undefined;
+		expect(rename.getArgumentCompletions!("")).toBeNull();
 	});
 
 	it("drops tab completions when multi-tab is unavailable", async () => {

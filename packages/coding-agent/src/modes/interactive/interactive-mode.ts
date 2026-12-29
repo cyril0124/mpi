@@ -8421,6 +8421,7 @@ export class InteractiveMode {
 			describe: (description, sourceInfo) => mode.prefixAutocompleteDescription(description, sourceInfo),
 			loginProviders: () => mode.getLoginProviderOptions(),
 			tabArguments: () => mode.getTabArgumentOptions(),
+			activeTabTitle: () => mode.tabManager?.activeTab()?.title,
 			widgetKeys: () => mode.getWidgetKeys(),
 			savedTabLayouts: () => listSavedTabLayouts(defaultTabLayoutsDir(mode.tabsWorkdir)),
 			homeLauncher: isHomeLauncherActive(mode.homeSelection),

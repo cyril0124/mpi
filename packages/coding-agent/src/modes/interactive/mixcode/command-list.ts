@@ -28,6 +28,7 @@ export type CommandSource = {
 	loginProviders(): AuthSelectorProvider[];
 	/** Open agent tabs offered as `/tab` argument completions; empty without multi-tab. */
 	tabArguments(): TabArgumentOption[];
+	activeTabTitle?(): string | undefined;
 	/** Widget keys of the active tab, offered as `/widgets` argument completions. */
 	widgetKeys(): string[];
 	/** Saved tab layout files in `<workdir>/.pi/`, offered as `/load-tabs` argument completions. */
@@ -278,6 +279,10 @@ export function collectSlashCommands(source: CommandSource): SlashCommand[] {
 		};
 	}
 
+	attachValueCompletions(slashCommands, ["rename"], () => {
+		const title = source.activeTabTitle?.();
+		return title ? [title] : [];
+	});
 	attachValueCompletions(slashCommands, ["color"], () => [...TAB_COLOR_NAMES, "clear"]);
 	attachValueCompletions(slashCommands, ["keep-alive"], () => ["on", "off", "list"]);
 	attachValueCompletions(slashCommands, ["close-session"], () => ["yes", "y"]);
