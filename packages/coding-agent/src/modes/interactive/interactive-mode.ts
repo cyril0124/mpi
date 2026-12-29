@@ -3803,6 +3803,9 @@ export class InteractiveMode {
 				break;
 
 			case "agent_settled":
+				if (this.activeStatusIndicator?.kind === "working" && !this.session.isCompacting) {
+					this.clearStatusIndicator();
+				}
 				// The session records deferred user bash results at settle.
 				this.flushPendingBashComponents();
 				this.ui.requestRender();

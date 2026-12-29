@@ -38,6 +38,11 @@ async function fixture(expandedTab?: number) {
 						pi.on("user_bash", ({ command }) => ({
 							result: { output: `BASH-OUTPUT-${command}`, exitCode: 0, cancelled: false, truncated: false },
 						}));
+						pi.on("agent_before_settle", async () => {
+							const key = `settle:${index}`;
+							started.get(key)?.resolve();
+							await gates.get(key)?.promise;
+						});
 						pi.on("session_start", async (_event, ctx) => {
 							trace.push(`bind:${index}`);
 							started.get(String(index))?.resolve();
@@ -187,6 +192,35 @@ function recordLongBashOutput(session: Harness["session"], label: string): void 
 }
 
 describe("InteractiveMode tab handover integration", () => {
+	test("clears Working when a tab is reattached between agent_end and agent_settled", async () => {
+		const host = await fixture();
+		const started = deferred();
+		const release = deferred();
+		host.started.set("settle:0", started);
+		host.gates.set("settle:0", release);
+		try {
+			const a = host.manager.getActive();
+			await host.rebind();
+			const b = await host.manager.createTab({ title: "B" });
+			await host.bind(b);
+			await host.activate(a);
+			const harness = host.harnesses[0];
+			harness.setResponses([fauxAssistantMessage("DONE")]);
+			const run = harness.session.prompt("Check the example");
+			await started.promise;
+			await host.activate(b);
+			await host.activate(a);
+			expect(await host.capture()).toContain("Working");
+			release.resolve();
+			await run;
+			expect(await host.capture()).not.toContain("Working");
+			expect(Reflect.get(host.mode, "activeStatusIndicator")).toBeUndefined();
+		} finally {
+			release.resolve();
+			await host.dispose();
+		}
+	});
+
 	for (const completesInBackground of [false, true]) {
 		test(`compaction survives a tab round trip (background completion: ${completesInBackground})`, async () => {
 			const host = await fixture();

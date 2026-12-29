@@ -27,6 +27,7 @@ point `## [Unreleased]` at the new tag.
 
 ### Fixed
 
+- Switching back to a tab as a turn finishes no longer leaves `Working` visible after the session settles.
 - MixCode draws Home before binding extensions for restored tabs, so a slow extension cannot delay the first Home frame.
 - Long queued messages in Tern stay within the dock and leave Edit visible. Cross-tab previews show the sending tab instead of the routing instructions.
 - TSP input accepts events larger than 2 MiB. Unknown verbs and the tails of oversized messages no longer reach the keyboard handler.

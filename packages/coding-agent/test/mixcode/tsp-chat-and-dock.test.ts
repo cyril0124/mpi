@@ -1522,7 +1522,10 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 			expect(switched.ops).toContainEqual(["add", switched.elapsed?.id, "mpi.dock.working", null, switched.elapsed]);
 
 			mode.session.isStreaming = false;
-			expect(render().elapsed).toBeUndefined();
+			const settled = render();
+			expect(settled.elapsed).toBeUndefined();
+			expect(settled.ops).toContainEqual(["del", "mpi.dock.activity"]);
+			expect(settled.ops).toContainEqual(["del", TSP_STOP_BTN_ID]);
 			mode.session.isStreaming = true;
 			expect(render().elapsed?.id).not.toBe(switched.elapsed?.id);
 
