@@ -454,6 +454,8 @@ ${TAB_COLOR_VAR_RULES}
 	box-shadow: inset 0 0 0 1px var(--l2);
 }
 [data-role="omp.queue"] > [data-role="omp.queue.item"] {
+	box-sizing: border-box;
+	width: 100%;
 	align-items: center;
 	min-width: 0;
 	min-height: 25px;

@@ -15,7 +15,7 @@ import { panel } from "../panel.ts";
 const MAX_QUEUE_PREVIEW = 5;
 
 /** Prefix added by `followUpPreviewMessages`, dimmed so the prompt text stands out. */
-const FOLLOW_UP_META_PREFIX = /^((?:Round \d+ · (?:(?:command|next) · )?)|SDK · )(.*)$/;
+const FOLLOW_UP_META_PREFIX = /^(?:Round \d+ · (?:(?:command|next) · )?|SDK · )/;
 
 export interface QueuePreviewData {
 	/** Steer texts: parked (compaction) texts first, SDK-mirrored texts last. */
@@ -111,19 +111,32 @@ function renderOneQueueBox(options: {
 	const body = [
 		theme.fg("dim", shortcuts),
 		...(options.statusHint ? [theme.fg("warning", options.statusHint)] : []),
-		...shown.map((message) => formatQueueEntry(normalizePendingMessage(message), options.dimMetaPrefix === true)),
+		...shown.map((message) => formatQueueEntry(message, options.dimMetaPrefix === true)),
 	];
 	return panel(title, body, options.width, { rounded: true, borderColor: options.borderColor });
+}
+
+const TAB_ORIGIN = /^This prompt came from another MixCode tab \(([^\r\n]+)\) via `mpi ctl`, not from the human user\./;
+const REPLY_INSTRUCTIONS = "\nWhen finished, send your result back with `mpi ctl`:\n";
+
+export function queuedTabPreview(message: string): { sender: string; body: string } | undefined {
+	const origin = TAB_ORIGIN.exec(message);
+	if (!origin) return undefined;
+	const rest = message.slice(origin[0].length);
+	const end = rest.indexOf("\n\n");
+	if (end < 0 || (end > 0 && !rest.startsWith(REPLY_INSTRUCTIONS))) return undefined;
+	const body = rest.slice(end + 2).replace(/^\[Swarm "([^"\n]+)" · (Board Message #\d+)\]\s+/, "[$1] $2 · ");
+	return { sender: `[${origin[1]}]`, body };
 }
 
 /** Paint the leading arrow and optional follow-up round prefix dim so the prompt text leads. */
 function formatQueueEntry(message: string, dimMetaPrefix: boolean): string {
 	const arrow = theme.fg("dim", "↳");
-	if (dimMetaPrefix) {
-		const match = FOLLOW_UP_META_PREFIX.exec(message);
-		if (match) return `${arrow} ${theme.fg("dim", match[1]!)}${match[2]!}`;
-	}
-	return `${arrow} ${message}`;
+	const prefix = dimMetaPrefix ? FOLLOW_UP_META_PREFIX.exec(message)?.[0] : undefined;
+	const content = prefix ? message.slice(prefix.length) : message;
+	const tab = queuedTabPreview(content);
+	const preview = tab ? `${theme.fg("accent", tab.sender)} ${tab.body}` : content;
+	return `${arrow} ${prefix ? theme.fg("dim", prefix) : ""}${normalizePendingMessage(preview)}`;
 }
 
 /** Collapse line breaks and runs of spaces; the panel clips the row to its width. */

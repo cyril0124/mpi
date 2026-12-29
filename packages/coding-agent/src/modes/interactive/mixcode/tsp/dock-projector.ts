@@ -18,6 +18,7 @@ import { isWorkingStatus } from "../../../../core/mixcode/multi-tab/types.ts";
 import { stripAnsi } from "../../../../utils/ansi.ts";
 import { formatCwdForFooter, formatTokens } from "../../components/footer.ts";
 import { formatKeyText, keyDisplayText } from "../../components/keybinding-hints.ts";
+import { queuedTabPreview } from "../../components/mixcode/follow-up/queue-preview.ts";
 import { singleLinePreview } from "../../components/mixcode/home/home-model.ts";
 import type { InlineWidgetTabState } from "../../components/mixcode/inline-widgets/inline-widgets.ts";
 import { MixcodePromptEditor } from "../../components/mixcode/input-dock/prompt-editor.ts";
@@ -1858,6 +1859,8 @@ function buildQueue(messages: readonly DockQueueItem[], collapsed: boolean, comp
 	for (let index = 0; index < count; index++) {
 		const { kind, text } = messages[index]!;
 		const label = QUEUE_LABELS[kind];
+		const tab = queuedTabPreview(text);
+		const preview = (tab?.body ?? text).replace(/[\r\n\t]+/g, " ");
 		const id = `mpi.dock.queue.${index}`;
 		const parts: TspNode[] = [];
 		if (!compact) parts.push({ id: `${id}.ic`, k: "icon", p: { name: label.icon } });
@@ -1866,7 +1869,13 @@ function buildQueue(messages: readonly DockQueueItem[], collapsed: boolean, comp
 			{
 				id: `${id}.t`,
 				k: "text",
-				p: { role: "mpi.queue.preview", text: text.replace(/[\r\n\t]+/g, " "), title: text, wrap: "none" },
+				p: {
+					role: "mpi.queue.preview",
+					...(tab ? { spans: [{ t: tab.sender, s: "accent" }, { t: ` ${preview}` }] } : { text: preview }),
+					title: text,
+					wrap: "none",
+					truncate: "end",
+				},
 			},
 		);
 		if (messages.length === 1) parts.push(edit);

@@ -30,6 +30,7 @@ import type { AgentSession } from "../../src/core/agent-session.ts";
 import type { EntryRenderer, MessageRenderer } from "../../src/core/extensions/types.ts";
 import type { ReadonlyFooterDataProvider } from "../../src/core/footer-data-provider.ts";
 import { KeybindingsManager } from "../../src/core/keybindings.ts";
+import { wrapCtlSubmitText } from "../../src/core/mixcode/ctl/instance-ctl-server.ts";
 import { type CustomEntry, SessionManager } from "../../src/core/session-manager.ts";
 import { SettingsManager } from "../../src/core/settings-manager.ts";
 import { AssistantMessageComponent } from "../../src/modes/interactive/components/assistant-message.ts";
@@ -1577,6 +1578,38 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 		expect(meter(false)).toBe(0.2);
 		expect(meter(false)).toBe(0.2);
 		expect(getContextUsage).toHaveBeenCalledTimes(5);
+	});
+
+	it("keeps the full cross-tab prompt behind a single-line queue preview and a separate Edit action", () => {
+		const input = makeDockInput();
+		const projector = new TspDockProjector();
+		const request = "Review the pending changes. ".repeat(40);
+		const body = `[Swarm "Swarm #2" · Board Message #9]\n${request}`;
+		const text = wrapCtlSubmitText(body, "S:review");
+		const render = (message: string, cols: number) =>
+			projector
+				.project({
+					...input,
+					context: { ...input.context, cols },
+					pendingMessages: [{ kind: "steer", text: message }],
+				})
+				.dockNodes.find((node) => node.id === "mpi.dock.queue")!.c![0]!.c!;
+
+		for (const cols of [36, 160]) {
+			const parts = render(text, cols);
+			expect(parts.find((node) => node.p?.role === "mpi.queue.preview")?.p).toMatchObject({
+				spans: [{ t: "[S:review]", s: "accent" }, { t: ` [Swarm #2] Board Message #9 · ${request}` }],
+				title: text,
+				truncate: "end",
+			});
+			expect(parts.at(-1)?.p).toMatchObject({ role: "omp.queue.edit", actions: { click: "edit-queue" } });
+		}
+		const literal = `Example: ${text}`;
+		expect(render(literal, 36).find((node) => node.p?.role === "mpi.queue.preview")?.p).toMatchObject({
+			text: literal.replace(/\n+/g, " "),
+			title: literal,
+			truncate: "end",
+		});
 	});
 
 	it("folds long queues per tab, keeps Edit separate and preserves original message text", () => {

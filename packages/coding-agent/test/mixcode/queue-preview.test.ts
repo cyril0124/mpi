@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
+import { wrapCtlSubmitText } from "../../src/core/mixcode/ctl/instance-ctl-server.ts";
 import {
 	followUpPreviewMessages,
 	type QueuePreviewData,
@@ -72,6 +73,13 @@ describe("renderQueuePreview", () => {
 		expect(lines[2]).toContain("↳ fix this");
 		expect(raw[0]).toContain(theme.fg("borderAccent", "╭"));
 		expect(lines).toHaveLength(4);
+	});
+
+	it("shows the sending tab and request instead of routing instructions in both queues", () => {
+		const text = wrapCtlSubmitText("Check the build\nlogs", "Review (UI)", true, 1234);
+		const lines = plain(renderQueuePreview(data({ steer: [text], sdkFollowUps: [text] }), 72, HINTS));
+		expect(lines[2]).toContain("↳ [Review (UI), pid 1234] Check the build logs");
+		expect(lines[6]).toContain("↳ SDK · [Review (UI), pid 1234] Check the build logs");
 	});
 
 	it("drops the send-now hint while compaction owns the queue", () => {

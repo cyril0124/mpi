@@ -45,7 +45,7 @@
 | Follow-up 输入（`alt+enter`） | 排入 SDK follow-up 队列，由 agent 在运行结束后投递 | 改为宿主侧的轮次：`/follow-up <message>` 产生独占轮次，`alt+enter` 与 `/follow-up --batch <message>` 产生合并轮次，空闲时每轮投递一次，失败时暂停直到 `/follow-up` 恢复；可排队的本地命令会先挂到它所属的标签页再执行，因为它经过共享输入框执行 | follow-up 轮次需要暂停/恢复、批量合并，以及可排队的本地命令 |
 | 跨标签页压缩 | 只有一个会话，状态提示与完成处理始终挂载 | 切换标签页后保留压缩原因与摘要模型标签，压缩期间显示忙碌圆点；持久化摘要显示在保留消息之后、后续轮次之前 | 后台完成的摘要必须在原标签页可见 |
 | 手动压缩模型 | `/compact` 只接受自定义指令并使用当前模型 | `/compact [provider/modelId] [instructions]` 仅为摘要请求使用指定模型，会话模型与 thinking 等级保持不变，并在工作状态中显示指定模型；只有模型目录能解析、或其 provider 已知时，首个词才算模型引用，因此 `src/auth.ts` 这类路径仍留在指令里；压缩原因分别使用 accent/warning/error 颜色 | 手动摘要有时需要使用另一个模型，临时状态需要区分手动、阈值和溢出压缩 |
-| 排队消息显示 | 对话区下方的平铺 `Steering:`/`Follow-up:` 行 | 带边框的 `Steer (n)`/`Follow-up (n)` 预览，含轮次编号（`Round k · next/command ·`）、`SDK ·` 伴随标记、只显示最近五条、暂停提示，以及 `Esc→send now`/编辑提示 | 队列现在是有序轮次列表，而不是文本堆 |
+| 排队消息显示 | 对话区下方的平铺 `Steering:`/`Follow-up:` 行 | 带边框的 `Steer (n)`/`Follow-up (n)` 预览，含轮次编号（`Round k · next/command ·`）、`SDK ·` 伴随标记、只显示最近五条、暂停提示，以及 `Esc→send now`/编辑提示。跨标签消息用发送方的标签名代替路由说明。Tern 会截断过长的预览，为 Edit 留出空间，悬停可查看原文。 | 预览显示发送顺序，编辑和投递时仍使用完整消息。 |
 | Markdown 的 `diff` 代码块 | `diff` 或 `patch` 代码块整行标红标绿 | 新增行紧跟在删除行之后时，两段按词比对，变化的词加上主题的 `toolSuccessBg` 或 `toolErrorBg` 背景色，主题没有这两个颜色时改用反色；保留下来的字母和数字不到三分之一的行、超过 20,000 字符的改动段、纯新增和纯删除仍是纯红绿 | 不标出来就得自己对照两段去找改了哪个词 |
 | Esc 时有排队的 steer 文本 | 把每一条排队消息还原到输入框并中止 | 中止，然后把 steer 队列作为一次立即轮次发送；follow-up 轮次保持排队（暂停） | `Esc→send now` 不应把 follow-up 轮次一并发出 |
 | settle 时残留的 steer 文本 | 留在 SDK steering 队列里，直到下一次提交启动一次运行 | 在没有 compaction 或 resume 接管会话时，于 `agent_settled` 把它作为一个轮次发出（`scheduleSteerSettleFlush`）；settle 之后的交接留给接管方 | 上一轮结束时入队的文本此前没有任何东西会把它发出去（`flushCompactionQueue` 的剩余 steer 文本就是这样入队的） |
