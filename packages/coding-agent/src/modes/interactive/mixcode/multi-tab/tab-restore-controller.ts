@@ -358,6 +358,7 @@ export class TabRestoreController {
 			}
 			await this.host.activateHome();
 			enteredHome = true;
+			if (!startupAlreadyInLayout) this.host.ui.renderNow();
 			// Awaited: the loader is what settles the layout, and peer sync must not
 			// start before it, or the poll opens a second tab for every session the
 			// loader has not reached yet. Home is already on screen, so the first
