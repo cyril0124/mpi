@@ -31,6 +31,38 @@ function liveTool(args: unknown) {
 }
 
 describe("TspChatProjector tool summaries", () => {
+	it("opens full arguments only for the selected tool and keeps its result on close", () => {
+		const projector = new TspChatProjector();
+		const args = { brief: "a".repeat(300), workers: [{ task: "show \n``` and 中文" }] };
+		const tool = { toolCallId: "one", toolName: "custom", args, isPartial: true, resultText: "Added" };
+		const input = {
+			session: { sessionManager: SessionManager.inMemory() } as AgentSession,
+			tabId: "summary",
+			activeTools: new Map([
+				["one", tool],
+				["two", { ...tool, toolCallId: "two" }],
+			]),
+			toolOutputExpanded: false,
+			hideThinkingBlock: false,
+			context: makeContext(),
+		};
+		const [before] = projector.project(input).nodes;
+		expect(before.p?.tools).toEqual([{ id: "arguments", label: "{ }" }]);
+		expect(before.c).toHaveLength(1);
+		const event = { ev: "action", act: "arguments", id: before.id } as const;
+		expect(projector.handleComponentEvent("other", event)).toBe(false);
+		expect(projector.handleComponentEvent(input.tabId, event)).toBe(true);
+		const [opened, other] = projector.project(input).nodes;
+		expect(opened.p?.collapsed).toBe(false);
+		expect(opened.c?.[0].p?.text).toContain(JSON.stringify(args, null, 2));
+		expect(opened.c?.[1]).toEqual(before.c?.[0]);
+		expect(other.c).toHaveLength(1);
+		expect(projector.handleComponentEvent(input.tabId, event)).toBe(true);
+		expect(projector.project(input).nodes[0].c).toEqual(before.c);
+		projector.clearTab(input.tabId);
+		expect(projector.handleComponentEvent(input.tabId, event)).toBe(false);
+	});
+
 	it("preserves dedicated targets and their precedence", () => {
 		const command = "x".repeat(200);
 		expect(liveTool({ command, path: "a" })()).toMatchObject({

@@ -12,6 +12,13 @@ export const MPI_VIM_PIN_STYLESHEET_NAME = "mpi-vim-pin";
 export const MPI_CLICK_STYLESHEET_NAME = "mpi-click";
 
 export const MPI_CLICK_STYLESHEET = compactTspCss(`
+[data-role="mpi.tool.arguments"] > .sf-tool-head .sf-tool-acts { display: inline-flex !important; opacity: 1; pointer-events: auto; }
+[data-role="mpi.tool.arguments"].sf-work-open { position: relative; }
+[data-role="mpi.tool.arguments"].sf-work-open > .sf-tool-head { display: flex !important; position: absolute; top: -25px; right: 0; z-index: 2; padding: 0 !important; margin: 0 !important; min-height: 24px !important; height: 24px; }
+[data-role="mpi.tool.arguments"].sf-work-open > .sf-tool-head > :not(.sf-tool-acts) { display: none; }
+.sf-work-line:has(+ [data-role="mpi.tool.arguments"].sf-work-open) { padding-right: 48px; }
+[data-role="mpi.tool.arguments"] > .sf-tool-head .sf-tool-act { display: inline-flex !important; align-items: center; font-family: var(--mono); color: var(--t3); min-height: 24px; }
+[data-role="mpi.tool.arguments"][data-mark="open"] > .sf-tool-head .sf-tool-act { color: var(--accent); background: var(--fill-2); }
 :is([data-role="mpi.component.click"], [data-role="mpi.widget.line"], [data-role="mpi.widget.rows.line"], [data-role="mpi.widget.ansi.line"]).sf-act { cursor: pointer; }
 [data-role="mpi.component.rows"] > .sf-rows { width: 100%; min-width: 0; }
 [data-role="mpi.component.click"].sf-act { border-radius: var(--r-chip); }

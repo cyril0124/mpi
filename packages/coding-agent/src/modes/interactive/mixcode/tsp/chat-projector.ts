@@ -338,7 +338,7 @@ function allocateToolId(
 }
 
 interface AssistantProjection {
-	readonly routes: readonly ChatComponentRoute[];
+	readonly routes: readonly ChatRoute[];
 	readonly nodes: readonly TspNode[];
 	readonly scrollTargets: readonly ChatScrollTarget[];
 }
@@ -411,7 +411,10 @@ function sameOptionalValues<T>(
 
 export { namespaceTspNode };
 
+type ChatRoute = ChatComponentRoute | { kind: "arguments"; id: string; dirty?: boolean };
+
 interface ChatComponentRoute {
+	readonly kind: "component";
 	readonly component: Component;
 	readonly adapter: TspRenderable;
 	readonly prefix: string;
@@ -420,9 +423,14 @@ interface ChatComponentRoute {
 }
 
 class ChatComponentRoutes {
-	readonly byId = new Map<string, ChatComponentRoute>();
+	readonly byId = new Map<string, ChatRoute>();
 
-	add(route: ChatComponentRoute, nodes = route.nodes): void {
+	add(route: ChatRoute, nodes?: readonly TspNode[]): void {
+		if (route.kind === "arguments") {
+			this.byId.set(route.id, route);
+			return;
+		}
+		nodes ??= route.nodes;
 		for (const node of nodes) {
 			this.byId.set(node.id, route);
 			if (node.c) this.add(route, node.c);
@@ -443,7 +451,8 @@ function projectChatComponent(
 	const nodes = Array.isArray(rendered)
 		? rendered.map((child) => namespaceTspNode(child, prefix))
 		: [namespaceTspNode(rendered as TspNode, prefix)];
-	const route = adapter?.handleTspEvent && nodes.length ? { component, adapter, prefix, nodes } : undefined;
+	const route: ChatComponentRoute | undefined =
+		adapter?.handleTspEvent && nodes.length ? { kind: "component", component, adapter, prefix, nodes } : undefined;
 	return { nodes, route };
 }
 
@@ -2355,6 +2364,7 @@ class TabComponentState {
 export class TspChatProjector {
 	/** User-toggled fold overrides per node id (`true` = collapsed). */
 	private readonly foldOverrides = new Map<string, boolean>();
+	private readonly openArguments = new Set<string>();
 	/** Last known anchor node id per tab for `reveal` on tab switch. */
 	private readonly tabAnchors = new Map<string, string>();
 	/** Last observed per-tab global fold flags so switching tabs never wipes overrides. */
@@ -2415,7 +2425,14 @@ export class TspChatProjector {
 		if (!state || !event.id) return false;
 		const live = state.live.byId.get(event.id);
 		const route = live ?? state.settled.byId.get(event.id);
-		if (!route || !dispatchScopedTspEvent(route.adapter, event, route.prefix)) return false;
+		if (!route) return false;
+		if (route.kind === "arguments") {
+			if (event.ev !== "action" || event.act !== "arguments") return false;
+			if (!this.openArguments.delete(route.id)) {
+				this.openArguments.add(route.id);
+				this.handleToggle(route.id, false);
+			}
+		} else if (!dispatchScopedTspEvent(route.adapter, event, route.prefix)) return false;
 		if (!live) {
 			route.dirty = true;
 			this.settledProjectionCache.delete(tabId);
@@ -2424,6 +2441,7 @@ export class TspChatProjector {
 	}
 
 	handleToggle(nodeId: string, collapsed: boolean): void {
+		if (collapsed) this.openArguments.delete(nodeId);
 		if (this.foldOverrides.get(nodeId) === collapsed) return;
 		this.foldOverrides.set(nodeId, collapsed);
 		this.foldRevision += 1;
@@ -2464,6 +2482,9 @@ export class TspChatProjector {
 		this.settledProjectionCache.delete(tabId);
 		this.activeStreamByTab.delete(tabId);
 		const tabPrefix = `t.${tabId}.`;
+		for (const id of this.openArguments) {
+			if (id.startsWith(tabPrefix)) this.openArguments.delete(id);
+		}
 		let removed = false;
 		for (const key of [...this.foldOverrides.keys()]) {
 			if (key.startsWith(tabPrefix)) {
@@ -2649,6 +2670,7 @@ export class TspChatProjector {
 		if (prevTool !== undefined && prevTool !== toolOutputExpanded) {
 			for (const key of [...this.foldOverrides.keys()]) {
 				if (key.startsWith(tabPrefix) && key.includes(".tool.")) {
+					this.openArguments.delete(key);
 					this.foldOverrides.delete(key);
 					changed = true;
 				}
@@ -3869,7 +3891,7 @@ export class TspChatProjector {
 				const toolId = allocateToolId(toolIdAllocator, prefix, prefix, callId, unattachedIdx++);
 				const stableStart = this.resolveStableToolStartedAt(toolId, active.startedAtMs);
 				const snapshot = stableStart !== active.startedAtMs ? { ...active, startedAtMs: stableStart } : active;
-				const routes: ChatComponentRoute[] = [];
+				const routes: ChatRoute[] = [];
 				const toolNode = this.projectToolNode(
 					toolId,
 					routes,
@@ -4161,7 +4183,7 @@ export class TspChatProjector {
 		toolIdAllocator: ToolIdAllocator,
 		renderedCallIds?: Set<string>,
 	): AssistantProjection {
-		const routes: ChatComponentRoute[] = [];
+		const routes: ChatRoute[] = [];
 		const nodes: TspNode[] = [];
 		const scrollTargets: ChatScrollTarget[] = [];
 		let children: TspNode[] = [];
@@ -4476,7 +4498,7 @@ export class TspChatProjector {
 
 	private projectToolNode(
 		toolId: string,
-		routes: ChatComponentRoute[],
+		routes: ChatRoute[],
 		tool: ActiveToolSnapshot,
 		toolOutputExpanded: boolean,
 		context: TspRenderContext,
@@ -4621,6 +4643,22 @@ export class TspChatProjector {
 				: isShell && tool.isError
 					? parseShellExitCode(tool.resultText)
 					: undefined;
+		const hasArguments = target !== undefined && !Object.hasOwn(TOOL_VERB_TITLES, tool.toolName);
+		const showArguments = hasArguments && this.openArguments.has(toolId);
+		if (hasArguments) routes.push({ kind: "arguments", id: toolId });
+		if (showArguments) {
+			const id = `${toolId}.arguments`;
+			try {
+				const json = JSON.stringify(tool.args, null, 2);
+				bodyChildren.unshift({
+					id,
+					k: "md",
+					p: { text: `\`\`\`json\n${json}\n\`\`\``, icons: true, head: "always" },
+				});
+			} catch {
+				bodyChildren.unshift({ id, k: "text", p: { text: "Cannot display arguments as JSON.", tone: "error" } });
+			}
+		}
 		const hasNestedDiff = bodyChildren.some((child) => child.k === "tool");
 		const title = TOOL_VERB_TITLES[tool.toolName] ?? tool.toolName;
 		const access = TOOL_ACCESS_KINDS[tool.toolName] ?? (hasNestedDiff ? "write" : undefined);
@@ -4647,6 +4685,13 @@ export class TspChatProjector {
 				name: tool.toolName,
 				title,
 				...(isBuiltInRead ? { role: "omp.tool.read", frame: "inline" } : {}),
+				...(hasArguments
+					? {
+							role: "mpi.tool.arguments",
+							mark: showArguments ? "open" : "closed",
+							tools: [{ id: "arguments", label: "{ }" }],
+						}
+					: {}),
 				...(access ? { access } : {}),
 				...(target ? { target, targetKind } : {}),
 				...(diffMeta ? { meta: diffMeta } : {}),
