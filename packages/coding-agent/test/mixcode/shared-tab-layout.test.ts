@@ -264,6 +264,22 @@ describe("shared tab runtime integration", () => {
 		expect([...peer.errors, ...local.errors]).toEqual([]);
 	});
 
+	it("saves multi-step moves without swapping skipped tabs or wrapping at the edge", async () => {
+		const { manager } = await createClient();
+		const moving = manager.getActive();
+		await manager.createTab({ title: "Research" });
+		await manager.createTab({ title: "Audit" });
+		await manager.createTab({ title: "Review" });
+		const [first, second, third, last] = ids(manager);
+		manager.activate(moving.id);
+		expect(manager.moveActiveTab(2)).toBe(true);
+		expect(storedIds()).toEqual([second, third, first, last]);
+		expect(manager.moveActiveTab(-99)).toBe(true);
+		expect(storedIds()).toEqual([first, second, third, last]);
+		expect(manager.moveActiveTab(-2)).toBe(false);
+		expect(manager.getActive()).toBe(moving);
+	});
+
 	it("publishes adjacent moves without changing the focused tab or its draft", async () => {
 		const local = await createClient();
 		const first = local.manager.getActive();

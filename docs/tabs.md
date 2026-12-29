@@ -42,7 +42,7 @@ start-up instructions do not name the toggle, and `/hotkeys` reports it with a n
 | `/tab <index\|title>` | Focus an open tab. |
 | `/save-tabs [path]` | Save the current tab layout (order, active tab, workdirs, titles, colors) to a `.tabs.json` file. Without an argument, prompts for a filename and saves to `<workdir>/.pi/<name>.tabs.json`. |
 | `/load-tabs [path\|name]` | Restore a saved tab layout from a `.tabs.json` file (or explicit path), reusing open sessions, deferring non-active tabs, and closing extra idle tabs without deleting their session files. Without an argument, opens a centered layout picker rooted at `<workdir>/.pi/`. |
-| `/move-tab-left`, `/move-tab-right` | Move the active agent tab one position in the given direction and save the new order. Focus stays on the moved tab. At either end, the order stays the same. |
+| `/move-tab-left [steps]`, `/move-tab-right [steps]` | Move the active tab by a positive number of positions (default: 1). For example, `/move-tab-left 3` moves it three places left, stopping at the first tab. Focus stays on the tab and the new order is saved. |
 | `/move-tab-head`, `/move-tab-tail` | Move the active tab just after MixCode Home or to the far right, respectively. The new order is saved. Focus stays on the moved tab, and the other tabs keep their relative order. |
 | `/jump` | Open the Tab Jump switcher. An argument reports `Usage: /jump`. |
 | `/workdir [path]` | Move the current tab onto another working directory. With a path the move happens at once; without one a directory picker opens. See [Workdir](#workdir). |

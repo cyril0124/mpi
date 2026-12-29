@@ -115,6 +115,30 @@ function commandHost(manager?: ForkCommandHost["routing"]["manager"]) {
 	};
 }
 
+describe("tab movement", () => {
+	it("dispatches one signed offset per move", () => {
+		const moveActiveTab = vi.fn(() => false);
+		const manager = { list: () => [], moveActiveTab };
+		const { commands } = commandHost(manager as unknown as ForkCommandHost["routing"]["manager"]);
+		commands.dispatch("/move-tab-left 3");
+		commands.dispatch("/move-tab-right 2");
+		commands.dispatch("/move-tab-left");
+		expect(moveActiveTab.mock.calls).toEqual([[-3], [2], [-1]]);
+	});
+
+	it.each(["left 0", "right -2", "left 1.5", "right 2 3", "left 2x", "head 2", "tail 3"])(
+		"rejects /move-tab-%s without clearing the composer",
+		(args) => {
+			const { commands, editor, errors } = commandHost();
+			const text = `/move-tab-${args}`;
+			editor.setText(text);
+			expect(commands.dispatch(text)).toBe(true);
+			expect(errors).toHaveLength(1);
+			expect(editor.getText()).toBe(text);
+		},
+	);
+});
+
 describe("/keep-alive", () => {
 	function setup() {
 		const active = { id: "A", title: "Editor", keepAlive: false };

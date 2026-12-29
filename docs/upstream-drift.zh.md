@@ -13,7 +13,7 @@
 | 发行名称 | 应用是 `pi`；`ENV_AGENT_DIR` / `ENV_SESSION_DIR` 由 `APP_NAME` 推导，调试日志为 `pi-debug.log` | `piConfig.name` 设为 `mpi`，因此 `--help`、包管理子命令帮助、终端标题与运行时报错都显示 `mpi`；`PI_CODING_AGENT_DIR` / `PI_CODING_AGENT_SESSION_DIR` 在 `config.ts` 里固定为上游名字，不支持的 `update` 命令也不再列在 `--help` | 本 fork 以 `mpi` 安装与分发（见 `install.sh`），同时不移动用户的 agent 目录环境变量与共用的 `.pi` 目录 |
 | `app.thinking.cycle` 默认键 | `shift+tab` | `alt+t` | `shift+tab` 改作 `app.tab.previous` |
 | Agent 标签页 | 一个终端一个会话 | 多个并发标签页，各自持有 `AgentSessionRuntime`；回复生成期间切回时，用已保存历史与当前流式消息重建对话区 | 切换标签后，正在生成的回答必须继续显示与更新；见 [Agent 标签页](tabs.zh.md) |
-| 标签页手动排序 | 无 agent 标签页 | 将当前标签页移动一格，或直接移到首尾 | 共享布局保存调整后的顺序，见 [Agent 标签页](tabs.zh.md) |
+| 标签页手动排序 | 无 agent 标签页 | 将当前标签页向左或向右移动一格或多格，也可直接移到首尾 | 共享布局保存调整后的顺序，见 [Agent 标签页](tabs.zh.md) |
 | 历史压缩次数提示 | 加载会话历史时显示 `Session compacted N times` | 每个会话在进程内显示一次：启动、首次进入该标签页、切换分支时显示；不参与状态行的复用，后续状态不会覆盖它；离开过的标签页再次返回时不再显示 | 切换标签页不会压缩会话 |
 | 标签页标题同步 | 无 agent 标签页 | 普通标签页跟随之后的会话改名，包括扩展发起的改名；batch 锁定的标题保留指定名字 | 已有名字的标签页也必须反映成功的会话改名；见[标题](tabs.zh.md#标题) |
 | 启动时恢复标签页 | 不适用（一个终端一个会话） | 普通交互启动时，MixCode 先加载上次聚焦的标签页，再在后台加载[常驻标签页](tabs.zh.md#常驻标签页)。其他标签页按需加载。等待 `session_start` 弹窗答复的标签页在 Home 显示 `[input]`，不影响其他标签页加载。 | Home 可以先显示，不必等后台标签页加载完。见 [Agent 标签页](tabs.zh.md#启动恢复)。 |

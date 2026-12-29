@@ -277,9 +277,21 @@ export class ForkCommands {
 		const moveTabMatch = text.match(/^(\/move-tab-(left|right|head|tail))(?:\s|$)/);
 		if (moveTabMatch) {
 			const [, command, direction] = moveTabMatch;
-			if (text !== command) {
-				this.host.actions.error(`Usage: ${command}`);
-				return true;
+			const args = text.slice(command.length).trim();
+			let target: number | "head" | "tail";
+			if (direction === "head" || direction === "tail") {
+				if (args) {
+					this.host.actions.error(`Usage: ${command}`);
+					return true;
+				}
+				target = direction;
+			} else {
+				const steps = args ? Number(args) : 1;
+				if (args && (!/^\d+$/.test(args) || !Number.isSafeInteger(steps) || steps < 1)) {
+					this.host.actions.error(`Usage: ${command} [steps] (positive integer)`);
+					return true;
+				}
+				target = direction === "left" ? -steps : steps;
 			}
 			this.consumeCommandText();
 
@@ -287,12 +299,6 @@ export class ForkCommands {
 			if (!manager) return true;
 			// A reorder changes which tab owns the selected index.
 			const selectedTabId = manager.list()[homeSelection.selectedIndex]?.id;
-			let target: -1 | 1 | "head" | "tail";
-			if (direction === "head" || direction === "tail") {
-				target = direction;
-			} else {
-				target = direction === "left" ? -1 : 1;
-			}
 			if (manager.moveActiveTab(target)) {
 				selectHomeTabById(homeSelection, manager.list(), selectedTabId);
 			}

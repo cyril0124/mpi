@@ -1014,23 +1014,21 @@ export class TabManager {
 	}
 
 	/** Move the active tab without changing focus. Returns whether it moved. */
-	moveActiveTab(target: -1 | 1 | "head" | "tail"): boolean {
+	moveActiveTab(target: number | "head" | "tail"): boolean {
 		const index = this.tabs.findIndex((tab) => tab.id === this.activeId);
 		const tab = this.tabs[index];
 		if (!tab) return false;
 
+		const last = this.tabs.length - 1;
+		let destination: number;
 		if (target === "head" || target === "tail") {
-			const destination = target === "head" ? 0 : this.tabs.length - 1;
-			if (index === destination) return false;
-			this.tabs.splice(index, 1);
-			this.tabs.splice(destination, 0, tab);
+			destination = target === "head" ? 0 : last;
 		} else {
-			const neighborIndex = index + target;
-			const neighbor = this.tabs[neighborIndex];
-			if (!neighbor) return false;
-			this.tabs[index] = neighbor;
-			this.tabs[neighborIndex] = tab;
+			destination = Math.max(0, Math.min(last, index + target));
 		}
+		if (index === destination) return false;
+		this.tabs.splice(index, 1);
+		this.tabs.splice(destination, 0, tab);
 		this.notifyLayoutChanged();
 		this.onTabsChanged();
 		return true;

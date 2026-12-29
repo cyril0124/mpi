@@ -17,6 +17,7 @@ point `## [Unreleased]` at the new tag.
 
 ### Changed
 
+- `/move-tab-left` and `/move-tab-right` accept an optional step count so you can move several positions in one command.
 - On local Tern TSP connections, MixCode requests Keep pane awake so idle extension timers can run.
 - In Tern 1.0.6, each viewer lays out the Agents board to fit its own window. Replies and Markdown components show native code block icons.
 - In Tern, `/tree` can fold branches, grouped reads link to line ranges, and the Send and External editor buttons show configured shortcuts.
