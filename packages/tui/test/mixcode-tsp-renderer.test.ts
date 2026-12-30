@@ -898,6 +898,100 @@ describe("TuiTspRenderer incremental diff, flow control, and lifecycle", () => {
 		assert.deepEqual(parseFrames(inner.written.slice(lost)), []);
 	});
 
+	it("restores independent inline reading offsets without overriding explicit jumps or blocking a lost report", (t) => {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const inner = new MockTerminal();
+		const adapter = new TspTerminalAdapter(inner, {
+			capabilities: normalizeTspCapabilities({
+				r: "hello",
+				v: 1,
+				kinds: ["scroll", "el"],
+				features: ["styles", "adopt", "scroll"],
+				credits: 2,
+			}),
+		});
+		const renderer = new TuiTspRenderer(adapter, false, undefined, { surfaceId: "a" });
+		const history: TspNode[] = Array.from({ length: 50 }, (_, i) => ({
+			id: `reply.${i}`,
+			k: "md",
+			p: { text: "A long reply" },
+		}));
+		let status = "running";
+		renderer.setSurfaceProvider({
+			buildInlineDocument: () => ({
+				main: history,
+				layer: [],
+				dock: [{ id: "status", k: "text", p: { text: status } }],
+			}),
+		});
+		renderer.start();
+		t.after(() => renderer.stop());
+		const send = (event: Record<string, unknown>) => inner.onInput?.(`\x1b_tsp;e;${JSON.stringify(event)}\x1b\\`);
+		const frames = () => parseFrames(inner.written.splice(0));
+		const ack = () => send({ ev: "ack", sf: renderer.getInlineSurfaceId(), s: renderer.getInlineSurfaceSeq() });
+		const leave = (next: string, blockedSeq?: number) => {
+			const sf = renderer.getInlineSurfaceId();
+			renderer.switchInlineSurface(next);
+			renderer.renderNow();
+			if (blockedSeq !== undefined) {
+				assert.deepEqual(frames(), []);
+				send({ ev: "ack", sf, s: blockedSeq - 1 });
+				send({ ev: "ack", sf, s: blockedSeq });
+			}
+			const outgoing = frames();
+			assert.equal(outgoing.length, 1);
+			assert.equal(outgoing[0]?.body.sf, sf);
+			const op = (outgoing[0]?.body.ops as TspFrameOp[])[0];
+			assert.equal(op?.[0], "scroll");
+			return (top: number | "end") => {
+				const view = top === "end" ? { w: 10, h: 5000 } : { w: 5, h: top + 10 };
+				send({ ev: "scroll", sf, id: op[1], value: { view } });
+				renderer.renderNow();
+			};
+		};
+		renderer.renderNow();
+		ack();
+		frames();
+		for (status of ["streaming.1", "streaming.2"]) renderer.renderNow();
+		assert.equal(frames().length, 2);
+		const reportA = leave("b", renderer.getInlineSurfaceSeq());
+		reportA(915);
+		ack();
+		renderer.renderNow();
+		frames();
+		const reportB = leave("a");
+		reportA(123);
+		assert.deepEqual(frames(), []);
+		reportB(475);
+		const restored = frames();
+		assert.ok(restored.some(({ body }) => body.adopt === true && body.id === "a"));
+		assert.ok(restored.some(({ body }) => String(body.css).includes("915px")));
+		// Tern may acknowledge the activation and a streaming update in a single draw.
+		status = "finished";
+		renderer.renderNow();
+		ack();
+		renderer.renderNow();
+		const reveal = frames().flatMap(({ body }) => (body.ops as TspFrameOp[]) ?? []);
+		assert.ok(reveal.some((op) => op[0] === "reveal" && op[2] === "start"));
+		ack();
+		renderer.renderNow();
+		frames();
+		const pinned = leave("b");
+		renderer.revealNode("reply.20");
+		pinned("end");
+		assert.deepEqual(
+			frames().flatMap(({ body }) => ((body.ops as TspFrameOp[]) ?? []).filter((op) => op[0] === "reveal")),
+			[["reveal", "reply.20", "start"]],
+		);
+		ack();
+		leave("a");
+		t.mock.timers.tick(1000);
+		renderer.renderNow();
+		const fallback = frames();
+		assert.ok(fallback.some(({ body }) => body.id === "a" && body.adopt === true));
+		assert.ok(!fallback.some(({ body }) => String(body.css).includes("915px")));
+	});
+
 	it("switches inline surfaces with adopt:true without resending main and recovers cleanly on gone", () => {
 		const inner = new MockTerminal();
 		const adapter = new TspTerminalAdapter(inner, {

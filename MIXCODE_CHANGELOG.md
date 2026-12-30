@@ -33,6 +33,7 @@ point `## [Unreleased]` at the new tag.
 
 ### Fixed
 
+- Tern chat tabs remember where you scrolled until you close the tab. Tabs at the bottom keep following new messages.
 - Switching back to a tab as a turn finishes no longer leaves `Working` visible after the session settles.
 - MixCode draws Home before binding extensions for restored tabs, so a slow extension cannot delay the first Home frame.
 - Long queued messages in Tern stay within the dock and leave Edit visible. Cross-tab previews show the sending tab instead of the routing instructions.

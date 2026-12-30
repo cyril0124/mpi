@@ -12,6 +12,7 @@ import * as path from "node:path";
 import type { Component, OverlayOptions, TUI, TuiMode, TuiStopOptions } from "../../tui.ts";
 import { TuiBase } from "../../tui.ts";
 import { TspDocumentDiffer } from "./diff.ts";
+import { INLINE_SCROLL_SHEET, InlineScrollMemory } from "./inline-scroll.ts";
 import {
 	encodeTspBlobsQuery,
 	encodeTspCloseSurface,
@@ -119,6 +120,7 @@ export class TuiTspRenderer extends TuiBase {
 
 	private provider: TspSurfaceProvider | undefined;
 	private readonly inlineSurfaces = new Map<string, InlineSurfaceState>();
+	private readonly scrollMemory?: InlineScrollMemory;
 	private activeInline: InlineSurfaceState;
 	/** Inline surface id currently live on Tern, distinct from `activeInline` while a switch waits for its first frame. */
 	private liveInlineSurfaceId: string | undefined;
@@ -157,6 +159,17 @@ export class TuiTspRenderer extends TuiBase {
 		this.screenSurfaceId = options.screenSurfaceId ?? "mpi-screen";
 		this.surfaceTitle = options.title ?? "mpi";
 		this.surfaceChat = options.chat ?? true;
+		const { features, kinds } = terminal.capabilities;
+		if (
+			this.surfaceChat &&
+			features.has("adopt") &&
+			features.has("styles") &&
+			features.has("scroll") &&
+			kinds.has("scroll") &&
+			kinds.has("el")
+		) {
+			this.scrollMemory = new InlineScrollMemory();
+		}
 		this.surfaceFont = options.font ?? "sans";
 		this.recordPath = options.recordPath ?? process.env.TERN_TSP_RECORD;
 		this.blobQueryFallbackMs = options.blobQueryFallbackMs ?? DEFAULT_BLOB_QUERY_FALLBACK_MS;
@@ -278,8 +291,20 @@ export class TuiTspRenderer extends TuiBase {
 			next = this.createInlineSurfaceState(surfaceId);
 			this.inlineSurfaces.set(surfaceId, next);
 		}
+		const outgoing = this.activeInline;
 		this.touchInlineSurface(next);
 		this.activeInline = next;
+		if (
+			this.scrollMemory &&
+			!this.scrollMemory.measuring &&
+			this.liveInlineSurfaceId === outgoing.surfaceId &&
+			!this.screenLiveOnTern &&
+			!this.suspended &&
+			outgoing.dynamicStyles.has(INLINE_SCROLL_SHEET)
+		) {
+			this.scrollMemory.capture(outgoing.surfaceId, () => this.requestRender());
+			this.flushScrollMeasurement(outgoing);
+		}
 
 		// Evict oldest background surfaces beyond the retention cap so Tern's 64 MiB pane
 		// surface budget is not consumed by abandoned tabs.
@@ -310,11 +335,18 @@ export class TuiTspRenderer extends TuiBase {
 	 * or evicted when newer tabs take its slot; we never disturb the live surface here.
 	 */
 	disposeInlineSurface(surfaceId: string): void {
+		this.scrollMemory?.forget(surfaceId);
 		if (surfaceId === this.activeInline.surfaceId) {
 			this.activeInline.adoptable = false;
 			return;
 		}
 		this.inlineSurfaces.delete(surfaceId);
+	}
+
+	private flushScrollMeasurement(state: InlineSurfaceState): void {
+		if (this.suspended || this.screenLiveOnTern || this.getInlineInFlight(state) >= this.capabilities.credits) return;
+		const measure = this.scrollMemory?.takeMeasurement(state.surfaceId);
+		if (measure) this.writeFrameNow(state.surfaceId, ++state.seq, [measure]);
 	}
 
 	private touchInlineSurface(state: InlineSurfaceState): void {
@@ -629,6 +661,7 @@ export class TuiTspRenderer extends TuiBase {
 	}
 
 	private closeAllSurfaces(keepInline: boolean): void {
+		this.scrollMemory?.clear();
 		if (this.screenOpen || this.screenLiveOnTern) {
 			this.screenOpen = false;
 			this.screenLiveOnTern = false;
@@ -697,6 +730,10 @@ export class TuiTspRenderer extends TuiBase {
 
 	private handleIncomingEvent(event: TspEvent): void {
 		this.recordMessage("in", "e", {}, event);
+		if (this.scrollMemory?.receive(event)) {
+			this.requestRender();
+			return;
+		}
 
 		if (event.ev === "error" && process.env.PI_TSP_DEBUG === "1") {
 			try {
@@ -717,7 +754,10 @@ export class TuiTspRenderer extends TuiBase {
 				} else {
 					state.lastAckedSeq = Math.min(state.seq, state.lastAckedSeq + 1);
 				}
-				if (state.lastAckedSeq > previousAck) state.pendingAdopt = false;
+				if (state.lastAckedSeq > previousAck) {
+					state.pendingAdopt = false;
+					if (this.scrollMemory?.ack(state.surfaceId, state.lastAckedSeq)) this.requestRender();
+				}
 				if (state.pendingFlush && this.getInlineInFlight(state) < maxCredits) {
 					state.pendingFlush = false;
 					this.flushInlineFrame();
@@ -742,6 +782,10 @@ export class TuiTspRenderer extends TuiBase {
 						bg.lastAckedSeq = Math.min(bg.seq, bg.lastAckedSeq + 1);
 					}
 				}
+			}
+			if (this.scrollMemory?.measuring && this.liveInlineSurfaceId && event.sf === this.liveInlineSurfaceId) {
+				const outgoing = this.inlineSurfaces.get(this.liveInlineSurfaceId);
+				if (outgoing) this.flushScrollMeasurement(outgoing);
 			}
 			if (this.suspendAckWaiters.length > 0 && typeof event.sf === "string") {
 				const waiterSeq = ackSeq ?? Number.POSITIVE_INFINITY;
@@ -931,7 +975,7 @@ export class TuiTspRenderer extends TuiBase {
 
 	private flushInlineFrame(): void {
 		// A delayed inline ack can release a queued flush after Home has opened.
-		if (this.stopped || !this.inlineOpen || this.screenOpen || this.suspended) return;
+		if (this.stopped || !this.inlineOpen || this.screenOpen || this.suspended || this.scrollMemory?.measuring) return;
 		const maxCredits = Math.max(1, this.capabilities.credits);
 		const initialNeedsActivate = this.liveInlineSurfaceId !== this.activeInline.surfaceId;
 		if (!initialNeedsActivate && this.getInlineInFlight(this.activeInline) >= maxCredits) {
@@ -940,7 +984,7 @@ export class TuiTspRenderer extends TuiBase {
 		}
 		const context = this.createRenderContext();
 		const visibleOverlays = this.getVisibleTrackedOverlays(context);
-		const doc = this.provider
+		let doc = this.provider
 			? this.provider.buildInlineDocument(context, visibleOverlays)
 			: this.buildDefaultInlineDocument(context);
 		const state = this.activeInline;
@@ -948,6 +992,9 @@ export class TuiTspRenderer extends TuiBase {
 		if (!needsActivate && this.getInlineInFlight(state) >= maxCredits) {
 			state.pendingFlush = true;
 			return;
+		}
+		if (this.scrollMemory) {
+			doc = this.scrollMemory.project(doc, state.surfaceId, state.seq + 1, needsActivate, state.pendingExtraOps);
 		}
 		const ops = state.differ.diff(doc);
 		if (state.pendingExtraOps.length > 0) {
