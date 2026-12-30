@@ -821,7 +821,47 @@ export function buildTabBar(
 
 type Activity = "working" | "thinking" | "shell" | "compacting" | "retry";
 
+const CONTEXT_BAR_ID = "mpi.composer.context.bar";
+const tokenCount = new Intl.NumberFormat("en-US");
+const CONTEXT_WARNING_PERCENT = 85;
+
+function contextMeter(
+	session: AgentSession,
+	usage: NonNullable<ReturnType<AgentSession["getContextUsage"]>>,
+	percent: number | undefined,
+	trackPx: number,
+) {
+	const { tokens, contextWindow } = usage;
+	const label = percent === undefined ? "?" : `${Math.round(percent)}%`;
+	const used = tokens === null ? "?" : tokenCount.format(tokens);
+	const total = formatTokens(contextWindow).toUpperCase();
+	// Tern suppresses the separate total near the end of the track.
+	const combined = percent !== undefined && percent >= CONTEXT_WARNING_PERCENT;
+	let title = `Context: ${used} / ${tokenCount.format(contextWindow)} tokens · ${label}`;
+	const marks = [];
+	if (session.autoCompactionEnabled) {
+		const threshold = Math.max(0, contextWindow - session.settingsManager.getCompactionReserveTokens(session.model));
+		const at = threshold / contextWindow;
+		const detail = `Auto-compact above ${tokenCount.format(threshold)} tokens · ${Number((at * 100).toFixed(1))}%`;
+		title += `\n${detail}`;
+		// Keep the mark clear of the 32px usage label and the right-aligned capacity.
+		const labelX = Math.max(16, Math.min(trackPx - 56, ((percent ?? 0) / 100) * trackPx));
+		const endClearance = combined ? 88 : 42;
+		if ((1 - at) * trackPx >= endClearance && Math.abs(at * trackPx - labelX) >= 25) {
+			marks.push({ at, icon: "context.compaction", title: detail });
+		}
+	}
+	return {
+		...(combined ? { label: `${label} · ${total}`, mark: "combined" } : { label, total }),
+		title,
+		aria: title,
+		actions: { click: "toggle-context" },
+		...(marks.length ? { marks } : {}),
+	};
+}
+
 export interface ComposerSectionInput {
+	readonly meter?: ReturnType<typeof contextMeter>;
 	readonly activity?: Activity;
 	readonly editor: EditorComponent;
 	readonly editorNodeId: string;
@@ -1133,7 +1173,7 @@ export function buildComposerSection(input: ComposerSectionInput): ComposerSecti
 		});
 	}
 
-	if (usageLabel) {
+	if (usageLabel && !(snap && input.meter)) {
 		const percentage = usagePercent === undefined ? "?" : `${Math.round(usagePercent)}%`;
 		const warning = usageError ? "Near limit" : usageWarning ? "High usage" : undefined;
 		const title = warning ? `Context: ${usageLabel} · ${warning}` : `Context: ${usageLabel}`;
@@ -1279,17 +1319,17 @@ export function buildComposerSection(input: ComposerSectionInput): ComposerSecti
 	});
 
 	const composerChildren: TspNode[] = [];
-	if (context.capabilities.kinds.has("meter") && (usageLabel !== undefined || isStreaming)) {
+	if (input.meter || (isStreaming && context.capabilities.kinds.has("meter"))) {
 		const contextRatio = usagePercent !== undefined ? Math.max(0, Math.min(1, usagePercent / 100)) : undefined;
 		composerChildren.push({
-			id: "mpi.composer.context.bar",
+			id: CONTEXT_BAR_ID,
 			k: "meter",
 			p: {
 				role: "omp.composer.context",
 				style: "bar",
 				...(contextRatio !== undefined ? { value: contextRatio } : {}),
 				tone: usageError ? "error" : usageWarning ? "warning" : "accent",
-				title: usageLabel ? `Context: ${usageLabel}` : "Context usage",
+				...(input.meter ?? { title: "Context usage" }),
 			},
 		});
 	}
@@ -1906,6 +1946,7 @@ export class TspDockProjector {
 	private readonly queueCollapsedByTab = new Map<string, boolean>();
 	private visibleQueue: { tabId: string; collapsed: boolean } | undefined;
 	private lastViewportMobile = false;
+	private visibleContext: { tabId: string; sessionId: string; open: boolean } | undefined;
 	private activeWorkingRun:
 		| {
 				readonly session: AgentSession;
@@ -2119,7 +2160,17 @@ export class TspDockProjector {
 				context: usageLabel ?? preview?.context,
 			};
 		});
+		const viewportPx = estimateTspViewportPx(context);
+		const trackPx = Math.min(
+			680,
+			viewportPx * Math.min(1, (availableDockCols ?? context.cols) / Math.max(1, context.cols)) - 56,
+		);
+		const meter =
+			usage && usage.contextWindow > 0 && context.capabilities.kinds.has("meter")
+				? contextMeter(session, usage, rawPercent, trackPx)
+				: undefined;
 		const composerResult = buildComposerSection({
+			meter,
 			editor,
 			editorNodeId: TSP_EDITOR_NODE_ID,
 			modelLabel: shortModel ?? "Choose model",
@@ -2128,7 +2179,7 @@ export class TspDockProjector {
 			thinkingLevel: showThinking ? thinking || "off" : undefined,
 			usageLabel,
 			usagePercent: rawPercent,
-			usageWarning: rawPercent !== undefined && rawPercent >= 85,
+			usageWarning: rawPercent !== undefined && rawPercent >= CONTEXT_WARNING_PERCENT,
 			usageError: rawPercent !== undefined && rawPercent >= 95,
 			isStreaming: busy,
 			activity: status.activity,
@@ -2140,12 +2191,32 @@ export class TspDockProjector {
 			sendableOverride,
 			context,
 		});
+		const sessionId = session.sessionManager.getSessionId();
+		if (!meter || composerResult.node.id !== "mpi.composer") {
+			this.visibleContext = undefined;
+		} else if (this.visibleContext?.tabId !== tabId || this.visibleContext.sessionId !== sessionId) {
+			this.visibleContext = { tabId, sessionId, open: false };
+		}
+		if (this.visibleContext?.open && meter) {
+			dockNodes.push({
+				id: "mpi.dock.context.details",
+				k: "row",
+				p: { role: "mpi.context.details", gap: "sm", align: "center" },
+				c: [
+					{ id: "mpi.context.counts", k: "text", p: { text: meter.title, wrap: "word" } },
+					{
+						id: "mpi.context.close",
+						k: "button",
+						p: { text: "Close", variant: "quiet", actions: { click: "toggle-context" } },
+					},
+				],
+			});
+		}
 		dockNodes.push(composerResult.node);
 		if (composerResult.barNode) {
 			dockNodes.push(composerResult.barNode);
 		}
 
-		const viewportPx = estimateTspViewportPx(context);
 		this.lastViewportMobile = viewportPx <= TSP_MOBILE_MAX_PX;
 		dockNodes.push(
 			buildFooterStatusNode(
@@ -2211,6 +2282,14 @@ export class TspDockProjector {
 			}
 			if (event.act === "open-model") {
 				handlers.onOpenModelPicker?.();
+				return true;
+			}
+			if (
+				event.act === "toggle-context" &&
+				this.visibleContext &&
+				(event.id === CONTEXT_BAR_ID || event.id === "mpi.context.close")
+			) {
+				this.visibleContext.open = event.id === CONTEXT_BAR_ID && !this.visibleContext.open;
 				return true;
 			}
 			if (event.act === "open-thinking") {

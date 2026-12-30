@@ -570,6 +570,22 @@ describe("TuiTspRenderer incremental diff, flow control, and lifecycle", () => {
 		}
 	});
 
+	it("clears the previous meter value and marks when context becomes unknown with compaction off", () => {
+		const differ = new TspDocumentDiffer("s1");
+		const meter = { id: "context", k: "meter", p: { total: "200K", label: "?" } };
+		differ.diff({
+			main: [],
+			dock: [
+				{
+					...meter,
+					p: { ...meter.p, value: 0.12, label: "12%", marks: [{ at: 0.92, icon: "context.compaction" }] },
+				},
+			],
+		});
+		const ops = differ.diff({ main: [], dock: [meter] });
+		assert.deepEqual(ops, [["set", "context", { value: null, marks: null, label: "?" }]]);
+	});
+
 	it("differ handles doc text ops, cross-region del-before-add, settle invalidation, and gone regions", () => {
 		const differ = new TspDocumentDiffer("s1");
 

@@ -1581,6 +1581,51 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 		}
 	});
 
+	it("shows the live compaction boundary, exact counts on tap and no stale details across tabs", () => {
+		const input = makeDockInput();
+		const settingsManager = SettingsManager.inMemory({ compaction: { reserveTokens: 16_384 } });
+		const session = Object.assign(input.session, { settingsManager });
+		Object.defineProperty(session, "autoCompactionEnabled", { get: () => settingsManager.getCompactionEnabled() });
+		const projector = new TspDockProjector();
+		const render = (tabId = "a") => projector.project({ ...input, session, tabId }).dockNodes;
+		const meter = () =>
+			render()
+				.find((n) => n.id === "mpi.composer")
+				?.c?.find((n) => n.k === "meter");
+		const bar = meter()!;
+		expect(bar.p).toMatchObject({
+			label: "12%",
+			total: "200K",
+			value: 0.12,
+			marks: [{ at: 183616 / 200000, icon: "context.compaction" }],
+			actions: { click: "toggle-context" },
+		});
+		expect(bar.p?.title).toContain("24,000 / 200,000 tokens");
+		const tap = () =>
+			projector.handleEvent({ ev: "action", sf: "mpi-main", id: bar.id, act: "toggle-context" }, input.editor, {
+				onSelectTab: vi.fn(),
+				onSendPrompt: vi.fn(),
+			});
+		expect(tap()).toBe(true);
+		expect(render().find((n) => n.id === "mpi.dock.context.details")?.c?.[0]?.p?.text).toContain("183,616");
+		expect(render("b").find((n) => n.id === "mpi.dock.context.details")).toBeUndefined();
+		input.context.cols = 46;
+		expect(meter()?.p?.marks).toBeUndefined();
+		expect(meter()?.p?.title).toContain("183,616");
+		input.context.cols = 120;
+		const usage = vi.spyOn(session, "getContextUsage");
+		usage.mockReturnValue({ tokens: 180_000, percent: 90, contextWindow: 200_000 });
+		session.sessionManager.appendMessage({ role: "user", content: "Near limit", timestamp: 14 });
+		expect(meter()?.p).toMatchObject({ label: "90% · 200K", value: 0.9 });
+		expect(meter()?.p?.marks).toBeUndefined();
+		settingsManager.setCompactionEnabled(false);
+		expect(meter()?.p?.title).not.toContain("Auto-compact");
+		usage.mockReturnValue({ tokens: null, percent: null, contextWindow: 200_000 });
+		session.sessionManager.appendMessage({ role: "user", content: "After compaction", timestamp: 15 });
+		expect(meter()?.p?.label).toBe("?");
+		expect(meter()?.p?.value).toBeUndefined();
+	});
+
 	it("refreshes usage for busy transitions, persisted entries and routed limits, not animation frames", () => {
 		const input = makeDockInput();
 		let tokens = 100;
@@ -1729,7 +1774,8 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 		const composer = dock.find((n) => n.id === "mpi.composer");
 		expect(composer?.p).toMatchObject({ tone: "pending", mark: "retry" });
 		const bar = composer?.c?.find((n) => n.id === "mpi.composer.bar");
-		expect(bar?.c?.find((n) => n.id === "mpi.composer.usage")?.c?.[0]?.p?.text).toBe("12%");
+		expect(bar?.c?.find((n) => n.id === "mpi.composer.usage")).toBeUndefined();
+		expect(composer?.c?.find((n) => n.k === "meter")?.p).toMatchObject({ label: "12%", total: "200K" });
 		expect(bar?.c?.find((n) => n.id === TSP_STOP_BTN_ID)?.p?.actions).toEqual({ click: "stop-turn" });
 		const idle = projector.project(input).dockNodes.find((n) => n.id === "mpi.composer");
 		expect(idle?.p?.tone).toBeUndefined();

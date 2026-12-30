@@ -11,6 +11,7 @@ point `## [Unreleased]` at the new tag.
 
 ### Added
 
+- In Tern, the top edge of the prompt shows context usage, capacity and the auto-compaction threshold when space permits. Click or tap the meter for the full token estimate.
 - In Tern Vim mode, press Enter to expand or collapse a highlighted long user message. Message jumps keep the first line below the tab bar.
 - In Tern, click `{ }` beside a tool with arguments to inspect and copy its full JSON arguments without losing sight of the result.
 - `/keep-alive [on|off|list]`, the tab menu and the Agents board can mark open tabs for background startup. Their extensions start without a visit, so session timers can run while Home stays in focus.

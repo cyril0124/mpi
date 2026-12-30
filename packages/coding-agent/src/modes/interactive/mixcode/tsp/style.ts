@@ -132,6 +132,7 @@ export function buildDrawerInsetStylesheet(widthPct: number): string {
 	[data-role="omp.hud.activity"],
 	[data-role="omp.queue"],
 	[data-role="mpi.dock.widgets"],
+	[data-role="mpi.context.details"],
 	[data-role="mpi.vim.bar"],
 	[data-role="omp.status"]
 ) {
@@ -517,7 +518,7 @@ ${TAB_COLOR_VAR_RULES}
 	flex: 1 1 0;
 	color: var(--t3);
 }
-[data-role="mpi.dock.widgets"] {
+[data-role="mpi.dock.widgets"], [data-role="mpi.context.details"] {
 	flex: none;
 	box-sizing: border-box;
 	align-self: flex-start;
@@ -2047,6 +2048,39 @@ ${VIM_SCROLL_PIN_PERCENT_RULES}
 `);
 
 export const MPI_DRAFT_STYLESHEET = compactTspCss(`
+[data-id="mpi.composer.context.bar"][data-mark="combined"] .sf-mt-lbl {
+	left: auto !important;
+	right: 0;
+	width: auto;
+	white-space: nowrap;
+}
+[data-id="mpi.composer.context.bar"] .sf-mt-lbl {
+	left: clamp(16px, calc(var(--sf-meter, 0) * 100%), calc(100% - 56px)) !important;
+}
+@media (max-width: 600px) {
+	[data-id="mpi.composer.context.bar"] {
+		top: -18px !important;
+		bottom: auto !important;
+		height: 23px !important;
+	}
+	[data-id="mpi.composer.context.bar"] .sf-mt-track { top: 18px !important; }
+	[data-id="mpi.composer.context.bar"] :is(.sf-mt-lbl, .sf-mt-total) { top: 4px !important; }
+}
+[data-role="omp.hud.activity"]:has(+ [data-id="mpi.composer"] > [data-id="mpi.composer.context.bar"]) {
+	padding-bottom: 6px;
+}
+[data-role="mpi.context.details"] {
+	border: 1px solid var(--l1);
+	border-radius: 12px;
+	padding: 8px 12px;
+	margin-bottom: 18px;
+	background: var(--fill-1);
+	color: var(--t2);
+	font: 12px/1.5 var(--sans);
+	font-variant-numeric: tabular-nums;
+}
+[data-id="mpi.context.counts"] { flex: 1 1 0; min-width: 0; }
+[data-id="mpi.context.close"] { flex: none; }
 [data-role="omp.composer.bar"]:not(:has([data-role="mpi.composer.usage"])) > [data-id="mpi.composer.expand"] {
 	margin-left: auto;
 }
