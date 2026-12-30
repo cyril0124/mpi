@@ -312,6 +312,12 @@ describe("ctl CLI parsing and helpers", () => {
 	});
 
 	it("wraps send-prompt sender origin and --expect-response reply instructions", () => {
+		expect(wrapCtlSubmitText("check tests")).toBe(
+			"This prompt came via `mpi ctl`, not from the human user.\n\ncheck tests",
+		);
+		expect(wrapCtlSubmitText("  !pwd")).toBe("  !pwd");
+		expect(wrapCtlSubmitText("/model x")).toBe("/model x");
+		expect(wrapCtlSubmitText("  ")).toBe("  ");
 		const plain = wrapCtlSubmitText("check tests", "Agent-01", false, 1234);
 		expect(plain).toContain("Agent-01, pid 1234");
 		expect(plain).toContain("check tests");
@@ -3179,7 +3185,9 @@ describe("queued context compaction (mpi ctl compact, TabCompactor, and send-pro
 				queued: true,
 				continued: true,
 			});
-			expect(compactRequests).toEqual([{ args: "Keep open tasks", continuePrompt: "Continue the task" }]);
+			expect(compactRequests).toEqual([
+				{ args: "Keep open tasks", continuePrompt: wrapCtlSubmitText("Continue the task") },
+			]);
 		} finally {
 			server.dispose();
 		}

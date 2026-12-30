@@ -55,6 +55,8 @@ mpi ctl [--pid <n> | --workdir <path>] [--tab <title> | --session <id>] [--focus
 - 纯文本模式（默认）：`last-*` 与 `dump-screen` 输出超过 8192 字节时，标准输出保留末尾 4096 字节（不截断 UTF-8 字符），完整内容写入 `/tmp/mpi-ctl-<pid>-<command>-<ms>.txt`（权限 `0600`）。
 - JSON 模式（`--json`）：所有 `ctl` 命令都支持。标准输出直接返回完整 JSON，不做 8KB 截断：`last-message` 带 `role` 与 `messages[]`，`last-tool` 带 `tools[]`，`wait` 带 `status`、`timeout`、`timedOut`，`dump-screen` 带 `width`、`text`，`compact` 带 `status`、`queued`、`continued`（及可选 `modelRef`），`load-extension` 带 `status`、`paths`、`queued`、`continued`，`create-tab`/`close-tab`/`clone-tab`/`set-color`/`rename-tab` 带 `workdir`（`close-tab` 另带 `closed`），`abort-tab` 只返回确认信息。命令失败时在标准输出返回 `{ ok: false, ..., error }`，退出码为 `1`。
 
+`send-prompt` 未指定发送方标题时，以及用 `--continue` 续发普通消息时，提示词的第一行是 ``This prompt came via `mpi ctl`, not from the human user.``。以 `/` 或 `!` 开头的命令不加这行声明。
+
 ## 标签页级 Bash 环境变量
 
 Agent 执行 `bash` 工具（内置或扩展覆写版本）时，子进程会看到 `MIXCODE_PID`、`MIXCODE_TAB_TITLE` 与 `MIXCODE_FOCUSED_TAB_TITLE`（焦点在 Home 时省略）。两个标题变量通过同步 bracket 注入，不会泄漏给用户的 `!` 命令或并发执行的其他标签页。

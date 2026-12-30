@@ -82,6 +82,7 @@
 | Tern Surface Protocol（TSP）原生渲染 | 交互模式仅通过 `TuiMainScreen` 或 `TuiAltScreen` 绘制终端字符网格 | 在响应 TSP `hello` 握手且未设置 `TERN_TSP=0` 的终端里，通过外置 `TspTerminalAdapter` 与 `TuiTspRenderer` 启用 `inline`（`chat: true`）表面：`main` 投影原生语义消息与工具/Diff 节点，`dock` 顶行承载多标签 `tabs` 栏及原生 `editor`（`edit`/`undo`/`send`）与页脚 `status`，MixCode Home 以 `screen` over `inline` 覆盖渲染，WidgetPanel 默认 `dock` 内联并支持 `layer` 右侧抽屉，命令面板/Tab Jump/模型/会话/树/设置走原生 `picker`/`prefs`。聊天、组件栏和浮层共用一套 Pi 组件投影逻辑。扩展提供 `renderTsp()` 时优先使用它；采用标准布局的容器按子组件分别渲染，无法识别的内容保留终端原貌。鼠标点击和触摸由对应组件处理。终端行只能定位到行，Pi 按行中点计算点击列。弹窗重绘时保留输入焦点。快速切换标签页或调整窗口大小后，如果 Tern 的 `gone` 事件列出了当前 `inline` 表面的 ID，渲染器会重建该表面并恢复输出。已打开的 Home 或 Agents 仍显示在上层 | 通过在共享组件上保留薄 TSP 快照与事件适配接口，让 `mpi` 在 Tern 中原生渲染，并在普通终端零损耗回退 |
 | `mpi ctl` 标签页生命周期原语 | 无实例控制套接字与多标签页生命周期 IPC | `mpi ctl` 新增 `create-tab`、`close-tab` 与 `clone-tab`，由独立模块 `modes/interactive/mixcode/ctl/ctl-tabs.ts` 与 `TabManager.cloneTab` 可选参数承接 | 让 `mpi-swarm` 等外部插件能驱动带独立工作目录的后台原生标签页，同时将全部群聊与编排逻辑留在 fork 之外 |
 | 后台标签页控制与用量统计 | 无实例注册表 | `set-color`、`rename-tab`、`abort-tab` 和各标签页的用量统计 | 脚本无需切换焦点即可管理标签页、查看用量 |
+| `mpi ctl` 消息来源 | 无控制套接字 | 即使没有发送方标题，或通过 `--continue` 续发，普通消息也带有来源声明 | 历史插件可以识别并隐藏自动发送的提示词 |
 | `mpi ctl compact` 与 `/compact` 拦截 | 无实例控制套接字与排队压缩 IPC | `mpi ctl compact [args...] [--continue <prompt>]`（由 `InteractiveCtlHost` 内置的 `modes/interactive/mixcode/ctl/ctl-compact.ts` 承接）在目标空闲时立即压缩，运行中时排队到回合结束后压缩并自动提交 `--continue`；向自身或运行中的标签页发送 `send-prompt '/compact ...'` 会在 ACK 前同步拒绝 | 避免运行中的 agent 给自己发送 `/compact` 导致当前回合中止且无法续跑 |
 
 每条运行时诊断只在所属标签页显示一次。查看其他标签页或 Home 时收到的扩展错误，在切回对应会话时显示。

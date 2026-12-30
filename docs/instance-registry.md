@@ -55,6 +55,8 @@ Output formats:
 - Text mode (default): outputs over 8192 bytes for `last-*` and `dump-screen` are truncated to a 4096-byte UTF-8 tail and written in full to `/tmp/mpi-ctl-<pid>-<command>-<ms>.txt` (`mode 0600`).
 - JSON mode (`--json`): supported on all `ctl` commands. Emits complete, untruncated JSON on stdout (`{ ok, op, pid, tab, session, ... }`, with `role` and `messages[]` for `last-message`, `tools[]` for `last-tool`, `status`/`timeout`/`timedOut` for `wait`, `width`/`text` for `dump-screen`, `status`/`queued`/`continued` (plus optional `modelRef`) for `compact`, `status`/`paths`/`queued`/`continued` for `load-extension`, and `workdir` for `create-tab`/`close-tab`/`clone-tab`/`set-color`/`rename-tab`). `close-tab` also returns `closed`. `abort-tab` returns an acknowledgement. On errors, emits `{ ok: false, ..., error }` to stdout and exits with status `1`.
 
+For `send-prompt` without a sender title and for `--continue`, the first line of a plain prompt is ``This prompt came via `mpi ctl`, not from the human user.`` Commands starting with `/` or `!` receive no header.
+
 ## Per-Tab Bash Environment
 
 Agent `bash` tool invocations (built-in or extension overrides) receive `MIXCODE_PID`, `MIXCODE_TAB_TITLE`, and `MIXCODE_FOCUSED_TAB_TITLE` (omitted when Home is focused). The per-tab titles are bracketed synchronously around `bash` tool dispatch and never leak to user `!` shells or concurrent tabs.

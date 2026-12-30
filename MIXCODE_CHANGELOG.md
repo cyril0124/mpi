@@ -19,6 +19,7 @@ point `## [Unreleased]` at the new tag.
 
 ### Changed
 
+- `mpi ctl` marks plain prompts without a sender title and plain `--continue` messages so history plugins can distinguish them from human input.
 - Tern Home lists outdated extensions by name without requiring a hover. Click the update command to copy it.
 - `/move-tab-left` and `/move-tab-right` accept an optional step count so you can move several positions in one command.
 - On local Tern TSP connections, MixCode requests Keep pane awake so idle extension timers can run.

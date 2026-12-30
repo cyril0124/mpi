@@ -212,7 +212,8 @@ export function wrapCtlSubmitText(
 		if (!title) throw new Error("send-prompt --expect-response requires MIXCODE_TAB_TITLE");
 		if (isCommand) throw new Error("send-prompt --expect-response does not apply to / or ! lines");
 	}
-	if (!title || isCommand) return text;
+	if (!trimmed || isCommand) return text;
+	if (!title) return `This prompt came via \`mpi ctl\`, not from the human user.\n\n${text}`;
 	const senderLabel = fromPid ? `${title}, pid ${fromPid}` : title;
 	const origin = `This prompt came from another MixCode tab (${senderLabel}) via \`mpi ctl\`, not from the human user.`;
 	if (!expectResponse) return `${origin}\n\n${text}`;
@@ -604,7 +605,7 @@ export async function handleCtlRequest(
 			if (!host.compactTab) throw new Error("compact is not supported by this host");
 			const result = await host.compactTab(tab, {
 				args: request.compactArgs,
-				continuePrompt: request.continuePrompt,
+				continuePrompt: request.continuePrompt && wrapCtlSubmitText(request.continuePrompt),
 			});
 			return {
 				ok: true,
@@ -626,7 +627,7 @@ export async function handleCtlRequest(
 			if (!tab) throw new Error(`Unknown session: ${sessionId}`);
 			if (!host.loadExtensions) throw new Error("load-extension is not supported by this host");
 			const result = await host.loadExtensions(tab, request.extensionPaths, {
-				continuePrompt: request.continuePrompt,
+				continuePrompt: request.continuePrompt && wrapCtlSubmitText(request.continuePrompt),
 			});
 			return {
 				ok: true,
