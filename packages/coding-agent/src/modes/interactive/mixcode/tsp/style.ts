@@ -2621,6 +2621,32 @@ export const MPI_MOBILE_STYLESHEET = compactTspCss(`
 	background: var(--fill-2);
 	color: var(--t1);
 }
+.sf-work[data-role^="omp.notice."]:not(.sf-folded) { margin-top: calc(16px - var(--sf-work-gap)) !important; }
+[data-role^="omp.notice."] + .sf-work[data-role^="omp.notice."]:not(.sf-folded) { margin-top: calc(8px - var(--sf-work-gap)) !important; }
+[data-role^="omp.notice."].bare > .sf-card-head {
+	justify-content: flex-start;
+	min-height: 24px !important;
+}
+[data-role^="omp.notice."].bare > .sf-card-head > .sf-head {
+	flex: 0 1 auto;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	font-weight: 500;
+}
+[data-role^="omp.notice."].bare > .sf-card-head > .sf-card-meta {
+	flex: none;
+	order: 1;
+}
+[data-role^="omp.notice."].bare:not(.collapsed) > .sf-card-head > .sf-card-meta { display: none; }
+@media (max-width: 600px) {
+	[data-role^="omp.notice."].bare > .sf-card-head { min-height: 36px !important; }
+}
+[data-role^="omp.notice."].bare > .sf-card-body {
+	padding: 4px 0 0 24px !important;
+	overflow-wrap: anywhere;
+}
+[data-role="omp.notice.warning"] :is(.sf-card-ic, .sf-head, .sf-icon) { color: var(--warn-ink, var(--warn)) !important; }
+[data-role="omp.notice.error"] :is(.sf-card-ic, .sf-head, .sf-icon) { color: var(--bad) !important; }
 [data-role="mpi.custom-message"] {
 	position: relative;
 	flex: none;

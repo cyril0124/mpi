@@ -40,6 +40,7 @@ import { CompactionSummaryMessageComponent } from "../../src/modes/interactive/c
 import { CustomEntryComponent } from "../../src/modes/interactive/components/custom-entry.ts";
 import { MixcodePromptEditor } from "../../src/modes/interactive/components/mixcode/input-dock/prompt-editor.ts";
 import { TAB_BAR_MORE_ID, type TabBarModel } from "../../src/modes/interactive/components/mixcode/multi-tab/tab-bar.ts";
+import { ThemedText } from "../../src/modes/interactive/components/themed-text.ts";
 import { ToolExecutionComponent } from "../../src/modes/interactive/components/tool-execution.ts";
 import { UserMessageComponent } from "../../src/modes/interactive/components/user-message.ts";
 import {
@@ -1919,6 +1920,50 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 		const customNode = dock.dockNodes.find((n) => n.id === "mpi.composer.custom");
 		expect(customNode?.k).toBe("rows");
 		expect(customNode?.p?.lines).toEqual(["[custom-editor-box]"]);
+	});
+
+	it("folds notice details by logical line and keeps toggles across resizes without hiding errors", () => {
+		const projector = new TspChatProjector();
+		const status = "Restored 5 tabs from the previous workspace in the project directory.";
+		const details = "  reports: could not resolve the configured authorization header.\nRun /mcp to fix.";
+		const input = {
+			session: makeFakeSession(SessionManager.inMemory("/tmp/demo")),
+			tabId: "notices",
+			chatContainerChildren: [
+				new ThemedText(() => status, 1, 0),
+				new Spacer(1),
+				new ThemedText(() => `\x1b[33mWarning: MCP servers need attention:\n${details}\x1b[0m`, 1, 0),
+				new Text("Saved workspace\n3 tabs", 1, 1),
+				new ThemedText(() => "Error: Restore failed\nMissing session file", 1, 0),
+			],
+			toolOutputExpanded: false,
+			hideThinkingBlock: false,
+		};
+		const notices = (cols: number) =>
+			projector
+				.project({ ...input, context: { ...makeContext(), cols } })
+				.nodes.filter((n) => n.p?.chatPart === "notice");
+		const [single, warning, info, error] = notices(36);
+		expect(single?.k).toBe("row");
+		expect(single?.c?.[1]?.p?.text).toBe(status);
+		expect(warning).toMatchObject({
+			k: "card",
+			p: {
+				role: "omp.notice.warning",
+				variant: "bare",
+				head: "Warning: MCP servers need attention:",
+				meta: "2 more lines",
+				collapsible: true,
+				collapsed: true,
+			},
+		});
+		expect(warning?.c?.[0]?.p?.text).toBe(details);
+		expect(info?.p).toMatchObject({ collapsed: true, meta: "1 more line" });
+		expect(error?.p).toMatchObject({ role: "omp.notice.error", collapsed: false });
+		projector.handleToggle(warning!.id, false);
+		expect(notices(120)[1]).toMatchObject({ id: warning!.id, p: { collapsed: false } });
+		projector.handleToggle(warning!.id, true);
+		expect(notices(36)[1]?.p?.collapsed).toBe(true);
 	});
 
 	it("projects live/pending bash commands as standalone omp.jobs.run cards, bash composer bud, windowed tabs, and monospace notices", () => {

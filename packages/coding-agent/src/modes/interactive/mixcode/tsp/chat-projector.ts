@@ -22,6 +22,7 @@ import {
 	Marked,
 	namespaceTspNode,
 	projectTspComponent,
+	Text,
 } from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../../core/agent-session.ts";
 import { bashTruncationNote, createCustomMessage } from "../../../../core/messages.ts";
@@ -41,6 +42,7 @@ import { formatCwdForFooter } from "../../components/footer.ts";
 import { keyHint, keyText } from "../../components/keybinding-hints.ts";
 import { compactWorkdir } from "../../components/mixcode/layout-text.ts";
 import { SkillInvocationMessageComponent } from "../../components/skill-invocation-message.ts";
+import { ThemedText } from "../../components/themed-text.ts";
 import { ToolExecutionComponent } from "../../components/tool-execution.ts";
 import { UserMessageComponent } from "../../components/user-message.ts";
 import { theme } from "../../theme/theme.ts";
@@ -865,9 +867,10 @@ function inferNoticeLevel(plain: string, rawAnsi: string): "info" | "warning" | 
 	return "info";
 }
 
-function buildNoticeNode(id: string, renderedLines: readonly string[]): TspNode | undefined {
-	const rawJoined = renderedLines.join("\n");
-	const strippedLines = renderedLines.map((line) => stripAnsi(line).trimEnd());
+function buildNoticeNode(id: string, rawJoined: string, collapsed: boolean | undefined): TspNode | undefined {
+	const strippedLines = stripAnsi(rawJoined)
+		.split("\n")
+		.map((line) => line.trimEnd());
 	while (strippedLines.length > 0 && strippedLines[0]!.trim().length === 0) strippedLines.shift();
 	while (strippedLines.length > 0 && strippedLines[strippedLines.length - 1]!.trim().length === 0) strippedLines.pop();
 	if (strippedLines.length === 0) return undefined;
@@ -886,9 +889,27 @@ function buildNoticeNode(id: string, renderedLines: readonly string[]): TspNode 
 		};
 	}
 
-	const cleanText = strippedLines.map((line) => line.trim()).join("\n");
-	const level = inferNoticeLevel(cleanText, rawJoined);
+	const level = inferNoticeLevel(joined, rawJoined);
 	const iconName = level === "error" ? "x-circle" : level === "warning" ? "warn" : "info";
+	const head = strippedLines[0]!.trimStart();
+	const more = strippedLines.length - 1;
+	if (more > 0) {
+		return {
+			id,
+			k: "card",
+			p: {
+				role: `omp.notice.${level}`,
+				chatPart: "notice",
+				variant: "bare",
+				icon: iconName,
+				head,
+				meta: `${more} more line${more === 1 ? "" : "s"}`,
+				collapsible: true,
+				collapsed: collapsed ?? level !== "error",
+			},
+			c: [{ id: `${id}.t`, k: "text", p: { text: strippedLines.slice(1).join("\n") } }],
+		};
+	}
 	return {
 		id,
 		k: "row",
@@ -899,7 +920,7 @@ function buildNoticeNode(id: string, renderedLines: readonly string[]): TspNode 
 		},
 		c: [
 			{ id: `${id}.ic`, k: "icon", p: { name: iconName } },
-			{ id: `${id}.t`, k: "text", p: { text: cleanText } },
+			{ id: `${id}.t`, k: "text", p: { text: head } },
 		],
 	};
 }
@@ -3102,8 +3123,14 @@ export class TspChatProjector {
 					}
 					continue;
 				}
+				// ThemedText builds its snapshot on render. Count source lines, not soft wraps at noticeCols.
 				const rendered = comp.render(noticeCols);
-				const noticeNode = buildNoticeNode(`${prefix}.notice.${this.getNoticeId(comp)}`, rendered);
+				const text =
+					comp instanceof ThemedText || (comp instanceof Text && comp.render === Text.prototype.render)
+						? comp.getTspTextSnapshot().text.replace(/\t/g, "   ")
+						: rendered.join("\n");
+				const id = `${prefix}.notice.${this.getNoticeId(comp)}`;
+				const noticeNode = buildNoticeNode(id, text, this.foldOverrides.get(id));
 				if (!noticeNode) continue;
 
 				if (!seenAnyTranscriptComp) {
