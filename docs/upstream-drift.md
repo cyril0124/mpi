@@ -271,6 +271,7 @@ Each one is a potential conflict point, so edits are kept down to the wiring tha
 - `packages/tui/src/mixcode/tsp/input-demux.ts` keeps a local 24 MiB limit for TSP input and 2 MiB per OSC 5522 packet. Unknown TSP verbs and oversized payloads stay out of the keyboard stream.
 - `packages/coding-agent/src/modes/interactive/mixcode/tsp/chat-projector.ts` adds a `{ }` action to built-in and custom tools with arguments. Grouped reads show an array in call order. It formats the full arguments as JSON only when opened. `style.ts` keeps the action accessible when Tern replaces the tool header with a work summary.
 - Tern chat folds multiline notices after the first line. Errors open by default, and tables keep their fixed-width layout.
+- Tern Vim mode keeps highlighted user messages below the tab bar and lets the confirm key toggle long messages.
 - `packages/coding-agent/src/modes/interactive/mixcode/tsp/keep-awake.ts`: after a local Tern TSP connection, MixCode requests `keep-awake` for the current pane so extension timers can run. On normal exit it releases only an exemption it enabled. SSH and tmux sessions are excluded.
 - `packages/tui/src/components/{image,loader,markdown,settings-list,text}.ts`: snapshots for generic TSP projection. The settings snapshot also exposes the existing actions. `mixcode/tsp/` owns popup state and keyboard routing; classic rendering and key handlers do not depend on this state.
 - `packages/coding-agent/src/modes/interactive/interactive-mode.ts`, `packages/coding-agent/src/modes/interactive/tui-renderer.ts`:

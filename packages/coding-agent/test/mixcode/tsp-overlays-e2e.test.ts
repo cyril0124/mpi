@@ -19,6 +19,7 @@ import type { AgentSession } from "../../src/core/agent-session.ts";
 import type { ReadonlyFooterDataProvider } from "../../src/core/footer-data-provider.ts";
 import { KeybindingsManager } from "../../src/core/keybindings.ts";
 import { HOME_TAB_ID } from "../../src/core/mixcode/home/home-state.ts";
+import { handleVimKey } from "../../src/core/mixcode/vim/vim-mode.ts";
 import { type SessionInfo, type SessionListProgress, SessionManager } from "../../src/core/session-manager.ts";
 import { LlamaView } from "../../src/extensions/llama/ui.ts";
 import { McpManagerView } from "../../src/extensions/mcp/ui.ts";
@@ -414,7 +415,8 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 	it("drives Vim transcript navigation: k scrolls from top-visible target, focus releases in vim, user-message jumps reveal + highlight", () => {
 		const sm = SessionManager.inMemory("/tmp/vim-e2e");
 		for (let i = 1; i <= 5; i++) {
-			sm.appendMessage({ role: "user", content: `Prompt #${i}`, timestamp: 1000 + i * 10 });
+			const content = i === 5 ? `Prompt #5${"\nLong message".repeat(35)}` : `Prompt #${i}`;
+			sm.appendMessage({ role: "user", content, timestamp: 1000 + i * 10 });
 			const paragraphs = Array.from({ length: 4 }, (_, p) =>
 				Array.from({ length: 5 }, (_, k) => `Reply #${i} para ${p + 1} line ${k + 1} with enough content.`).join(
 					"\n",
@@ -482,12 +484,23 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 			getContextUsage: () => undefined,
 		} as unknown as AgentSession;
 
+		let tabCount = 1;
 		const bridge = new TspInteractiveBridge({
 			getUi: () => renderer,
 			getSession: () => session,
 			getFooterData: () => footerData,
 			getActiveTabId: () => "tab-vim",
-			getTabBarModel: () => undefined,
+			getTabBarModel: () => ({
+				activeId: "tab-vim",
+				maxRows: 2,
+				tabs: Array.from({ length: tabCount }, (_, i) => ({
+					id: i === 0 ? "tab-vim" : `tab-${i}`,
+					title: `Review workspace ${i}`,
+					status: "idle" as const,
+					unread: false,
+					recentRank: -1,
+				})),
+			}),
 			getEditor: () => editor,
 			getStreamingMessage: () => undefined,
 			getWorkingMessage: () => undefined,
@@ -551,8 +564,37 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 		const jumpOps = lastFrameOps();
 		expect(jumpOps.some((op) => op[0] === "reveal" && op[2] === "start")).toBe(true);
 		expect(JSON.stringify(jumpOps)).toContain('"mark":"vim-target"');
+		const promptInset = () =>
+			peer.frames.findLast((frame) => frame.verb === "s" && frame.body.name === "mpi-vim-pin")?.body.css;
+		expect(jumpOps).toContainEqual(["reveal", "t.tab-vim.vim.pin", "start"]);
+		expect(promptInset()).toContain("top:-46px");
 		expect(previews.length).toBe(1);
 		expect(previews[0]?.selectedIndex).toBe(4);
+
+		const keybindings = new KeybindingsManager();
+		editor.onVimKey = (data) => handleVimKey(vimState, data, { keybindings, controller: ctrl!, notify: () => {} });
+		const submitted: string[] = [];
+		editor.onSubmit = (text) => submitted.push(text);
+		const enter = () => {
+			const start = peer.frames.length;
+			editor.handleInput("\r");
+			renderer.renderNow();
+			return JSON.stringify(peer.frames.slice(start));
+		};
+		expect(enter()).toContain("Show less");
+		tabCount = 12;
+		renderer.renderNow();
+		expect(enter()).toContain("Show more");
+		expect(promptInset()).toContain("top:-76px");
+		ctrl!.scrollLines(-3);
+		renderer.renderNow();
+		expect(promptInset()).toBe("");
+		expect(enter()).not.toContain("Show less");
+		expect(ctrl!.jumpUserMessage(-1)).toBe(true);
+		renderer.renderNow();
+		expect(enter()).not.toContain("Show less");
+		expect(submitted).toEqual([]);
+		expect(editor.getText()).toBe("Draft before entering vim");
 
 		// Clicking the `q Exit` chip invokes `onExitVimMode`, clears `vim-target`, and restores composer focus.
 		peer.onInput?.(

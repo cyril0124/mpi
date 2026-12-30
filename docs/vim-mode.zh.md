@@ -42,6 +42,7 @@ Vim 模式开启期间输入框被锁定：边框改用强调色、不显示光�
 | `app.vim.bottom` | `end`、`shift+g` | 跳到最新一行并跟随新输出 |
 | `app.vim.nextUserMessage` | `right` | 跳到下一条用户消息；已是最后一条时跳到最新输出；同时弹出用户消息面板 |
 | `app.vim.previousUserMessage` | `shift+right` | 跳到上一条用户消息；同时弹出用户消息面板 |
+| `tui.select.confirm` | `enter` | 在 Tern 中展开或折叠高亮的用户长消息，不会提交草稿 |
 | `app.vim.exit` | `q` | 退出 Vim 模式 |
 | `app.vim.enter` | `ctrl+u` | 无排队消息时预备进入 |
 | `app.vim.enterConfirm` | `u` | 确认预备进入 |

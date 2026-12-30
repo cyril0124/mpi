@@ -56,6 +56,7 @@ export interface VimTranscriptController {
 	scrollToNewest(): void;
 	/** False when no further user message exists in that direction. */
 	jumpUserMessage(direction: -1 | 1): boolean;
+	toggleUserMessage?(): void;
 }
 
 /**
@@ -161,6 +162,9 @@ export function handleVimKey(state: VimTabState, data: string, host: VimKeyHost)
 	if (keys.matches(data, "app.vim.previousUserMessage")) {
 		handleUserMessageJump(state, host, -1);
 		return true;
+	}
+	if (host.controller.toggleUserMessage && keys.matches(data, "tui.select.confirm")) {
+		host.controller.toggleUserMessage();
 	}
 
 	// Modal surface: swallow anything unbound so it cannot reach the editor.

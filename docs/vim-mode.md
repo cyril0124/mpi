@@ -47,6 +47,7 @@ Every key below is a configurable action: override it in `keybindings.json` unde
 | `app.vim.bottom` | `end`, `shift+g` | Jump to the newest row and follow new output |
 | `app.vim.nextUserMessage` | `right` | Jump to the next user message, or past the last one to the newest output; paints the user-message panel |
 | `app.vim.previousUserMessage` | `shift+right` | Jump to the previous user message; paints the user-message panel |
+| `tui.select.confirm` | `enter` | In Tern, expand or collapse the highlighted long user message without submitting the draft |
 | `app.vim.exit` | `q` | Leave vim mode |
 | `app.vim.enter` | `ctrl+u` | Arm keyboard entry while no message is queued |
 | `app.vim.enterConfirm` | `u` | Confirm the armed keyboard entry |

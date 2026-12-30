@@ -2467,6 +2467,13 @@ export class TspChatProjector {
 		return true;
 	}
 
+	toggleUserMessage(tabId: string, nodeId: string): boolean {
+		const route = this.componentsByTab.get(tabId)?.settled.byId.get(`${nodeId}.prompt`);
+		if (route?.kind !== "prompt") return false;
+		this.handleToggle(route.id, !this.isCollapsed(route.id, true));
+		return true;
+	}
+
 	handleToggle(nodeId: string, collapsed: boolean): void {
 		const closedArguments = collapsed && this.openArguments.delete(nodeId);
 		if (!closedArguments && this.foldOverrides.get(nodeId) === collapsed) return;

@@ -957,6 +957,15 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 		const renderer = this.boundRenderer;
 		const tabKey = () => this.host.getActiveTabId();
 		const segmentsForTab = (key = tabKey()) => this.lastScrollSegmentsByTab.get(key) ?? [];
+		const revealPrompt = (key: string, nodeId: string) => {
+			if (!this.lastTopClearanceNodeIdByTab.has(key)) {
+				renderer.revealNode(nodeId, "start");
+				return;
+			}
+			this.activePinSettle = undefined;
+			this.pendingPinReveal = { tabId: key, pinId: `t.${key}.vim.pin`, needsSettleFollowUp: true };
+			renderer.requestRender(true);
+		};
 
 		return {
 			available: () => this.isActive,
@@ -1259,6 +1268,13 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 				this.vimCursorByTab.delete(key);
 				this.requestBottomSnap(key);
 			},
+			toggleUserMessage: () => {
+				const key = tabKey();
+				const nodeId = this.vimHighlightByTab.get(key);
+				if (nodeId && this.chatProjector.toggleUserMessage(key, nodeId)) {
+					revealPrompt(key, nodeId);
+				}
+			},
 			jumpUserMessage: (direction: -1 | 1) => {
 				const key = tabKey();
 				const prompts = this.lastUserMessagesByTab.get(key) ?? [];
@@ -1290,7 +1306,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 						pinPct: 0,
 					});
 				}
-				renderer.revealNode(nodeId, "start");
+				revealPrompt(key, nodeId);
 				return true;
 			},
 		};
@@ -1674,6 +1690,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			context,
 		});
 
+		const highlightedPromptId = inVimMode ? this.vimHighlightByTab.get(tabId) : undefined;
 		const chat = this.chatProjector.project({
 			session,
 			tabId,
@@ -1687,7 +1704,7 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			pendingBashComponents: this.host.getPendingBashComponents?.(),
 			toolOutputExpanded: this.host.getToolOutputExpanded(),
 			hideThinkingBlock: this.host.getHideThinkingBlock(),
-			highlightedPromptId: inVimMode ? this.vimHighlightByTab.get(tabId) : undefined,
+			highlightedPromptId,
 			hasTabBar: dockResult.tabBarRows > 0,
 			tabBarRows: dockResult.tabBarRows,
 			context,
@@ -1722,7 +1739,11 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			this.pendingTabRevealId = undefined;
 			const remembered = inVimMode ? this.chatProjector.getTabAnchor(tabId) : undefined;
 			if (remembered && safeScrollTargets.some((target) => target.id === remembered)) {
-				this.boundRenderer?.revealNode(remembered, "start", false);
+				if (remembered === highlightedPromptId && dockResult.tabBarRows > 0) {
+					this.pendingPinReveal = { tabId, pinId: `t.${tabId}.vim.pin`, needsSettleFollowUp: true };
+				} else {
+					this.boundRenderer?.revealNode(remembered, "start", false);
+				}
 			}
 		}
 
@@ -1733,7 +1754,26 @@ export class TspInteractiveBridge implements TspSurfaceProvider {
 			mainNodes.every((node) => node.p?.role === "omp.welcome" || node.p?.role === "mpi.tabbar.clearance");
 
 		// Mount the single transient scroll pin inside the active Vim target when scrolled inside a block or work-fold gap.
-		const activeVimCursor = inVimMode ? this.vimCursorByTab.get(tabId) : undefined;
+		let activeVimCursor = inVimMode ? this.vimCursorByTab.get(tabId) : undefined;
+		const promptInset = dockResult.tabBarRows > 0 ? dockResult.tabBarRows * 30 + 16 : undefined;
+		if (
+			highlightedPromptId &&
+			(activeVimCursor?.segmentId !== highlightedPromptId || activeVimCursor.pinGapOffsetPx !== promptInset)
+		) {
+			const segmentIndex = scrollSegments.findIndex((segment) => segment.id === highlightedPromptId);
+			if (segmentIndex >= 0) {
+				activeVimCursor = {
+					segmentIndex,
+					segmentId: highlightedPromptId,
+					rowOffset: 0,
+					pinPct: 0,
+					pinParentId: highlightedPromptId,
+					pinGapOffsetPx: promptInset,
+				};
+				this.vimCursorByTab.set(tabId, activeVimCursor);
+				if (promptInset) this.pendingPinReveal = { tabId, pinId: `t.${tabId}.vim.pin`, needsSettleFollowUp: true };
+			}
+		}
 		const wantsPinReveal = this.pendingPinReveal?.tabId === tabId ? this.pendingPinReveal : undefined;
 		if (wantsPinReveal) this.pendingPinReveal = undefined;
 		let vimPinStylesheet: { readonly name: string; readonly css: string } | undefined;
