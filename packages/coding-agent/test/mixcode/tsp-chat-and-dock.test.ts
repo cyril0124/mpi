@@ -821,6 +821,40 @@ describe("TSP tab previews", () => {
 });
 
 describe("TspChatProjector", () => {
+	it("folds long prompts independently without losing Markdown across streams and tab switches", () => {
+		const sm = SessionManager.inMemory("/tmp/project");
+		const source = `**Review**\n\n${"检查这个长段落，保留原文。".repeat(100)}`;
+		sm.appendMessage({ role: "user", content: "Short prompt", timestamp: 1 });
+		sm.appendMessage({ role: "user", content: source, timestamp: 2 });
+		sm.appendMessage({ role: "user", content: "line\n".repeat(30), timestamp: 3 });
+		const projector = new TspChatProjector();
+		const input = {
+			session: makeFakeSession(sm),
+			context: makeContext(),
+			tabId: "prompts",
+			toolOutputExpanded: false,
+			hideThinkingBlock: false,
+		};
+		const initial = projector.project(input);
+		expect(initial.nodes[0]?.c).toHaveLength(1);
+		const prompt = initial.nodes[1]!;
+		expect(prompt.c?.[0]?.p).toMatchObject({ text: source, role: "mpi.prompt.preview" });
+		const button = prompt.c![1]!;
+		expect(button.p?.text).toBe("Show more");
+		const action = { ev: "action", sf: "mpi-main", id: button.id, act: "toggle-prompt" } as const;
+		expect(projector.handleComponentEvent(input.tabId, action)).toBe(true);
+		projector.project({ ...input, tabId: "other" });
+		expect(projector.handleComponentEvent("other", action)).toBe(false);
+		const expanded = projector.project({ ...input, streamingMessage: fauxAssistantMessage("Checking") });
+		expect(expanded.nodes[1]?.c?.[0]?.p?.text).toBe(source);
+		expect(expanded.nodes[1]?.c?.[0]?.p?.role).not.toBe("mpi.prompt.preview");
+		expect(expanded.nodes[1]?.c?.[1]?.p?.text).toBe("Show less");
+		expect(expanded.nodes[2]?.c?.[1]?.p?.text).toBe("Show more");
+		expect(expanded.scrollTargets[1]!.approxLines).toBeGreaterThan(initial.scrollTargets[1]!.approxLines);
+		expect(projector.handleComponentEvent(input.tabId, action)).toBe(true);
+		expect(projector.project(input).nodes[1]?.c?.[0]?.p?.role).toBe("mpi.prompt.preview");
+	});
+
 	it("applies the link URL setting to cached and streaming Markdown without changing code or stored text", () => {
 		const sm = SessionManager.inMemory("/tmp/project");
 		const link = "[docs](README.md)";

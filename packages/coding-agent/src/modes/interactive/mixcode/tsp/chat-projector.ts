@@ -358,6 +358,7 @@ interface CachedEntryProjection {
 	readonly outputPad?: 0 | 1;
 	readonly entryRenderer?: unknown;
 	readonly route?: ChatComponentRoute;
+	readonly promptRoute?: PromptRoute;
 	readonly customToolComponents?: readonly (Component | undefined)[];
 	readonly settledToolResults?: readonly (SettledToolResult | undefined)[];
 	readonly nestedToolEdits?: readonly (readonly NestedToolEditSnapshot[] | undefined)[];
@@ -411,6 +412,8 @@ function sameOptionalValues<T>(
 
 export { namespaceTspNode };
 
+type PromptRoute = { kind: "prompt"; id: string };
+
 type ChatRoute = ChatComponentRoute | { kind: "arguments"; id: string; dirty?: boolean };
 
 interface ChatComponentRoute {
@@ -423,10 +426,10 @@ interface ChatComponentRoute {
 }
 
 class ChatComponentRoutes {
-	readonly byId = new Map<string, ChatRoute>();
+	readonly byId = new Map<string, ChatRoute | PromptRoute>();
 
-	add(route: ChatRoute, nodes?: readonly TspNode[]): void {
-		if (route.kind === "arguments") {
+	add(route: ChatRoute | PromptRoute, nodes?: readonly TspNode[]): void {
+		if (route.kind !== "component") {
 			this.byId.set(route.id, route);
 			return;
 		}
@@ -2080,6 +2083,7 @@ function estimateNodeRows(node: TspNode, metrics: TspScrollMetrics = DEFAULT_SCR
 	const codeWrapCols = Math.max(24, metrics.wrapCols - 4);
 	switch (node.k) {
 		case "md": {
+			if (p.role === "mpi.prompt.preview") return 4;
 			const mdCwd = typeof p.cwd === "string" && p.cwd.length > 0 ? p.cwd : undefined;
 			const mdMetrics = mdCwd && mdCwd !== metrics.cwd ? { ...metrics, cwd: mdCwd } : metrics;
 			return estimateMarkdownRows(typeof p.text === "string" ? p.text : "", mdMetrics);
@@ -2426,6 +2430,11 @@ export class TspChatProjector {
 		const live = state.live.byId.get(event.id);
 		const route = live ?? state.settled.byId.get(event.id);
 		if (!route) return false;
+		if (route.kind === "prompt") {
+			if (event.ev !== "action" || event.act !== "toggle-prompt") return false;
+			this.handleToggle(route.id, !this.isCollapsed(route.id, true));
+			return true;
+		}
 		if (route.kind === "arguments") {
 			if (event.ev !== "action" || event.act !== "arguments") return false;
 			if (!this.openArguments.delete(route.id)) this.openArguments.add(route.id);
@@ -3571,6 +3580,7 @@ export class TspChatProjector {
 				if (msg.role === "user") {
 					const cached = getCached();
 					if (cached?.node) {
+						if (cached.promptRoute) settled.add(cached.promptRoute);
 						nodes.push(cached.node);
 						settleIds.push(baseId);
 						scrollTargets.push(...cached.scrollTargets);
@@ -3579,9 +3589,34 @@ export class TspChatProjector {
 					}
 					const text = extractUserText(msg.content);
 					const images = extractImages(msg.content);
+					const foldable = estimateTextRows(text, Math.floor(scrollMetrics.wrapCols * 0.75)) > 8;
+					const buttonId = `${baseId}.prompt`;
+					const collapsed = foldable && this.isCollapsed(buttonId, true);
 					const userChildren: TspNode[] = [
-						{ id: `${baseId}.md`, k: "md", p: { text: formatMarkdown(text), ...(cwd ? { cwd } : {}) } },
+						{
+							id: `${baseId}.md`,
+							k: "md",
+							p: {
+								text: formatMarkdown(text),
+								...(cwd ? { cwd } : {}),
+								...(collapsed ? { role: "mpi.prompt.preview" } : {}),
+							},
+						},
 					];
+					let promptRoute: PromptRoute | undefined;
+					if (foldable) {
+						promptRoute = { kind: "prompt", id: buttonId };
+						settled.add(promptRoute);
+						userChildren.push({
+							id: buttonId,
+							k: "button",
+							p: {
+								role: "mpi.prompt.toggle",
+								text: collapsed ? "Show more" : "Show less",
+								actions: { click: "toggle-prompt" },
+							},
+						});
+					}
 					if (images.length > 0) {
 						userChildren.push({
 							id: `${baseId}.imgs`,
@@ -3630,6 +3665,7 @@ export class TspChatProjector {
 						scrollWrapCols: scrollMetrics.wrapCols,
 						node,
 						scrollTargets: entryTargets,
+						promptRoute,
 						userMessage,
 					});
 					nodes.push(node);

@@ -12,6 +12,36 @@ export const MPI_VIM_PIN_STYLESHEET_NAME = "mpi-vim-pin";
 export const MPI_CLICK_STYLESHEET_NAME = "mpi-click";
 
 export const MPI_CLICK_STYLESHEET = compactTspCss(`
+[data-role="mpi.prompt.preview"] {
+	max-height: calc(4 * var(--sf-lh, 1.55em));
+	overflow: clip;
+	mask-image: linear-gradient(#000 70%, transparent);
+}
+.sf-button[data-role="mpi.prompt.toggle"] {
+	display: flex;
+	align-self: center;
+	width: fit-content;
+	margin: 0 auto;
+	border-radius: 999px;
+	padding: 6px 15px;
+	background: var(--bg-3);
+	color: var(--t1);
+	box-shadow: 0 2px 6px #0002;
+}
+[data-role="mpi.prompt.preview"] + [data-role="mpi.prompt.toggle"] { margin-top: -0.6lh; position: relative; }
+@media (max-width: 600px) {
+	.sf-button[data-role="mpi.prompt.toggle"] { min-height: 40px; }
+}
+.sf-button[data-role="mpi.prompt.toggle"]:hover { background: var(--bg-4); }
+[data-role="mpi.prompt.toggle"]::after {
+	content: "";
+	width: 6px;
+	height: 6px;
+	border: solid currentColor;
+	border-width: 0 1.5px 1.5px 0;
+	transform: translateY(2px) rotate(225deg);
+}
+[data-role="mpi.prompt.preview"] + [data-role="mpi.prompt.toggle"]::after { transform: translateY(-1px) rotate(45deg); }
 [data-mark^="arguments-"] > .sf-tool-head .sf-tool-acts { display: inline-flex !important; opacity: 1; pointer-events: auto; }
 [data-mark^="arguments-"].sf-work-open { position: relative; }
 [data-mark^="arguments-"].sf-work-open > .sf-tool-head { display: flex !important; position: absolute; top: -25px; right: 0; z-index: 2; padding: 0 !important; margin: 0 !important; min-height: 24px !important; height: 24px; }
