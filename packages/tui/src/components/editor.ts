@@ -973,7 +973,7 @@ export class Editor implements Component, Focusable {
 
 		// Arrow key navigation (with history support)
 		if (kb.matches(data, "tui.editor.cursorUp")) {
-			// A recalled entry keeps its caret at the end, so browsing steps to the older
+			// MIXCODE: A recalled entry keeps its caret at the end, so browsing steps to the older
 			// entry from any visual line; the caret moves within the text only outside a
 			// browse.
 			const browsingHistory = this.historyIndex > -1;
@@ -2626,6 +2626,7 @@ export class Editor implements Component, Focusable {
 
 	public applyTspRangeEdit(from: number, to: number, text: string, cursor?: number, expectedLen?: number): boolean {
 		const full = this.state.lines.join("\n");
+		// MIXCODE: A stale Tern range can overwrite a newer draft if its offsets still fit.
 		if (expectedLen !== undefined && expectedLen !== full.length) {
 			return false;
 		}

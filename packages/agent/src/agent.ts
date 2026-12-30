@@ -162,6 +162,7 @@ class PendingMessageQueue {
 
 	/** Remove the last message whose joined text blocks equal `text`; returns it with its pre-splice index for restore. */
 	spliceLastMatch(text: string): { index: number; message: AgentMessage } | undefined {
+		// MIXCODE: Popping a duplicate must retract the newest copy, just as the session's text queue does.
 		for (let index = this.messages.length - 1; index >= 0; index -= 1) {
 			const message = this.messages[index]!;
 			if (queuedUserText(message) === text) {

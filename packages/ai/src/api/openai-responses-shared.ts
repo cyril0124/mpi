@@ -716,6 +716,7 @@ export async function processResponsesStream<TApi extends Api>(
 	for await (const event of openaiStream) {
 		await options?.onProviderStreamEvent?.(event, model);
 		if (event.type === "response.created") {
+			// MIXCODE: This model is a fallback. A terminal event, even response.failed, can correct it.
 			recordResponseModel(output, event.response.model, model.id, { overwrite: true });
 			output.responseId = event.response.id;
 		} else if (event.type === "response.output_item.added") {

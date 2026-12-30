@@ -201,7 +201,7 @@ export async function createAgentSessionServices(
 		}
 	}
 	extensionsResult.runtime.pendingVirtualModelRegistrations = [];
-	// `ModelRuntime.create` already runs an offline refresh; skip repeating it when no extension
+	// MIXCODE: `ModelRuntime.create` already runs an offline refresh; skip repeating it when no extension
 	// registered providers and either we just created the runtime or the caller shared a fresh one.
 	const needsRefresh =
 		registeredRuntimeExtensions || (options.modelRuntime !== undefined && !options.skipModelRuntimeRefresh);

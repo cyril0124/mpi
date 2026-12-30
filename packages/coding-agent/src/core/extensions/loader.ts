@@ -55,7 +55,7 @@ const isNodeSeaBinary =
 	("sea" in process.features && process.features.sea === true) ||
 	process.getBuiltinModule("node:sea")?.isSea() === true;
 const isTypeScriptSourceRuntime = !isBunBinary && path.extname(fileURLToPath(import.meta.url)) === ".ts";
-// bun executing the built dist: bun natively imports TypeScript extensions, so
+// MIXCODE: When Bun runs the built dist, it imports TypeScript extensions natively, so
 // jiti's tryNative path bypasses aliases and extension imports resolve against
 // ambient node_modules, which may not belong to the running host. virtualModules
 // pins the ids it lists to the host's own instances, matching the compiled

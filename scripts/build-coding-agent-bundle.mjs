@@ -18,6 +18,7 @@ const banner = {
 const allowedExternalPackages = new Set([
 	"@silvia-odwyer/photon-node",
 	"jiti",
+	// MIXCODE: The batch runner loads fengari only for Lua scripts. Keep this entry paired with external below.
 	"fengari",
 	// Optional native accelerators. Their callers fall back to JavaScript when absent.
 	"bufferutil",

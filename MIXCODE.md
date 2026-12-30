@@ -18,6 +18,12 @@ Match the upstream release tag for all content unrelated to MixCode, including d
 by earlier merges. In `git diff <tag> HEAD`, every remaining change must serve a specific MixCode
 feature or record the sync. Keep edits in shared files to the integration that MixCode requires.
 
+In shared files, use `// MIXCODE:` only where the code leaves a fork constraint unclear.
+Explain why it matters or what would break without it. Prefer prefixing an existing fork
+comment. Otherwise, place the comment next to the relevant line, within an existing fork
+diff hunk when possible. Never edit an upstream line just to add a marker. Avoid begin/end
+markers. Move, update or remove the comment with the behavior it describes.
+
 Put feature code in the affected area's `mixcode/` directory. Shared helpers go directly
 under `mixcode/`. Put feature tests in `packages/<package>/test/mixcode/`, one file per module.
 The TUI runner reads flat test paths, so use `packages/tui/test/mixcode-<module>.test.ts` there.

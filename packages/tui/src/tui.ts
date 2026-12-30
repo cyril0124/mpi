@@ -1640,6 +1640,7 @@ export abstract class TuiBase extends Container implements TUI {
 				return;
 			}
 			component.handleInput(data);
+			// MIXCODE: Search keystrokes must not force a full transcript render just to update the overlay.
 			if (this.focusedInputChangesContent(component)) this.contentChanged = true;
 			// Keyboard input is latency-sensitive. Avoid the throttled timer path,
 			// where even setTimeout(0) can take a full 16 ms tick on Windows.

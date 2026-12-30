@@ -220,6 +220,7 @@ export class SettingsList implements Component {
 
 		const rowOffset = this.searchEnabled ? 2 : 0;
 		const { startIndex, endIndex } = this.getVisibleRange(displayItems);
+		// MIXCODE: Section headings and gaps occupy screen rows but must not count as selectable items.
 		const row = settingsListRows(displayItems, startIndex, endIndex, this.sectionHeadersVisible())[
 			event.y - rowOffset
 		];

@@ -134,6 +134,7 @@ export class ExtensionEditorComponent extends Container implements Focusable {
 	private async handleOpenExternalEditor(): Promise<void> {
 		const content = this.editor.getText();
 		const tspRenderer = isTspRenderer(this.tui) ? this.tui : undefined;
+		// MIXCODE: If another surface already suspended TSP, only that owner may resume it.
 		const didSuspendTsp = tspRenderer !== undefined && !tspRenderer.isSuspended();
 		if (didSuspendTsp) await tspRenderer.suspendSurfaceAndDrain();
 		try {

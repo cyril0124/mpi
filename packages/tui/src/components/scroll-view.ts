@@ -269,7 +269,7 @@ export class ScrollView extends Container {
 		}
 		if (moved !== 0) this.markScrollbarActivity();
 		if (moved !== 0 || this.followingEnd !== wasFollowingEnd) this.requestRenderCallback?.();
-		// Accumulate the requested rows for the next frame's content-anchored placement.
+		// MIXCODE: Accumulate the requested rows for the next frame's content-anchored placement.
 		// A request clamped to a standstill when nothing is pending never happened on
 		// screen, so it must not leak into the next move; once a move is already pending,
 		// keep accumulating so batched key repeats past an estimated bound stay anchored

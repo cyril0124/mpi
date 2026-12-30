@@ -742,7 +742,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 		const lineCount = provider.lineCount();
 		let lines: readonly string[];
 		if (provider.materialize) {
-			// A content render can replace rows without changing their count. View-only
+			// MIXCODE: A content render can replace rows without changing their count. View-only
 			// renders can reuse the snapshot and skip searching if the query is unchanged.
 			if (contentChanged || search.lines === undefined || search.lineCount !== lineCount) {
 				search.lines = provider.materialize();
@@ -905,7 +905,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			}
 		}
 		if (this.shouldDeferViewportInput()) return undefined;
-		// A modal surface keeps the two page keys for its own fixed-distance page and nothing
+		// MIXCODE: A modal surface keeps the two page keys for its own fixed-distance page and nothing
 		// else: the label this screen paints for the content end goes on naming `ctrl+end`
 		// while the surface owns input, so the remaining commands have to keep answering here.
 		const modalOwnsPageKey =
@@ -1087,7 +1087,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 	 */
 	private releaseSelectionScrollPin(action: "keep" | "resume" | "resume-silently"): void {
 		const pinned = this.selectionPinnedScrollView;
-		// Read before the suspension drops: `setFollowSuspended(false)` also clears the
+		// MIXCODE: Read before the suspension drops: `setFollowSuspended(false)` also clears the
 		// gesture flags these two getters report, and the answer is "did it move while
 		// suspended".
 		const staysPut = pinned?.wasScrolledWhileSuspended === true || pinned?.grewPastViewportWhileSuspended === true;
@@ -1498,7 +1498,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 
 	private getSelectionSourceLine(point: SelectionPoint): string {
 		if (point.scrollView && this.currentLayout) {
-			// Selection rows belong to the displayed window's estimated coordinates. Measuring the
+			// MIXCODE: Selection rows belong to the displayed window's estimated coordinates. Measuring the
 			// whole history here would move those rows while the pointer still refers to this frame.
 			const provider = getScrollLineProvider(this.currentLayout, point.scrollView);
 			if (provider) return provider.getLines(point.row, 1)[0] ?? "";
@@ -1662,7 +1662,7 @@ export class TuiAltScreen extends TuiBase implements ViewportTUI {
 			this.selectionPressActive = false;
 			this.stopSelectionAutoScroll();
 			if (!this.selectionAnchor) return;
-			// A drag already set its endpoint on the last motion event, and a press that scrolled the
+			// MIXCODE: A drag already set its endpoint on the last motion event, and a press that scrolled the
 			// view has an endpoint that no longer means the same row. Deriving it again from this
 			// event's screen row would copy rows the user never dragged over.
 			if (!this.selectionDragged && this.selectionPinnedScrollView?.movedWhileSuspended !== true) {

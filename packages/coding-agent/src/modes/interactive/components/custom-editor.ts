@@ -218,7 +218,7 @@ export class CustomEditor extends Editor {
 			// Fall through to editor handling for delete-char-forward when not empty
 		}
 
-		// Tab cycles agent tabs, but autocomplete keeps Tab while its popup is open.
+		// MIXCODE: Tab cycles agent tabs, but autocomplete keeps Tab while its popup is open.
 		if (
 			this.isShowingAutocomplete() &&
 			(this.keybindings.matches(data, "app.tab.next") || this.keybindings.matches(data, "app.tab.previous"))
@@ -242,7 +242,7 @@ export class CustomEditor extends Editor {
 		// key, so the editor below still sees it.
 		for (const [action, handler] of this.actionHandlers) {
 			if (action !== "app.interrupt" && action !== "app.exit" && this.keybindings.matches(data, action)) {
-				// A file or argument completion fills the draft. A slash command name can be queued.
+				// MIXCODE: A file or argument completion fills the draft. A slash command name can be queued.
 				if (action === "app.message.followUp" && this.confirmAutocomplete() === "applied") return;
 				if (handler(data) === false) continue;
 				return;

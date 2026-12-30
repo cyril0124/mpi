@@ -839,6 +839,7 @@ export class SessionSelectorComponent extends Container implements Focusable {
 
 		// Handle session deletion
 		this.sessionList.onDeleteSession = async (sessionPath: string) => {
+			// MIXCODE: A background tab can start a turn while the deletion prompt is open.
 			const busy = this.sessionList.sessionDeleteGuard?.(sessionPath);
 			if (busy) {
 				this.header.setStatusMessage({ type: "error", message: busy }, 3000);

@@ -209,7 +209,7 @@ function layoutComponent(
 				relativeDelta,
 			);
 			const scrollView = node.state as ScrollView;
-			// The measured total is authoritative before applying a resize anchor. Applying
+			// MIXCODE: The measured total is authoritative before applying a resize anchor. Applying
 			// the old clamp first can discard a valid reflow-adjusted offset.
 			node.state.updateLayout(renderedWindow.total, viewportHeight, context.requestRender);
 			if (renderedWindow.scrollTop !== scrollView.scrollTop) scrollView.scrollTo(renderedWindow.scrollTop);
@@ -291,7 +291,7 @@ function layoutComponent(
 		typeof entry.basis === "number" ? entry.basis : measureWidth(context, entry.component, safeWidth),
 	);
 	const widths = allocateStackSizes(entries, intrinsicWidths, safeWidth, node.gap);
-	// A stretched child is given the full height, so its own height is never read. Measuring
+	// MIXCODE: A stretched child is given the full height, so its own height is never read. Measuring
 	// it anyway renders the child whole, which costs a windowed child (a scroll view that
 	// paints only its window) the entire document on every frame.
 	const needsIntrinsicHeights = height === undefined || node.align !== "stretch";

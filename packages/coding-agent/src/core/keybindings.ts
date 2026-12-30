@@ -27,7 +27,7 @@ const APP_KEYBINDINGS = {
 	"app.interrupt": { defaultKeys: "escape", description: "Cancel or abort" },
 	"app.clear": { defaultKeys: "ctrl+c", description: "Clear editor" },
 	"app.exit": { defaultKeys: "ctrl+d", description: "Exit when editor is empty" },
-	// Ctrl+Q asks before leaving. Windows/WSL keeps Ctrl+Q for app.message.followUp,
+	// MIXCODE: Ctrl+Q asks before leaving. Windows/WSL keeps Ctrl+Q for app.message.followUp,
 	// the only follow-up chord those terminals deliver.
 	"app.quit": { defaultKeys: windowsKeybindings ? "ctrl+shift+q" : "ctrl+q", description: "Quit" },
 	"app.palette": { defaultKeys: "ctrl+p", description: "Open command palette" },
@@ -54,7 +54,7 @@ const APP_KEYBINDINGS = {
 		description: "Save thinking level",
 	},
 	"app.model.cycleForward": {
-		// Ctrl+P opens the command palette; model cycling keeps no default key.
+		// MIXCODE: Ctrl+P opens the command palette; model cycling keeps no default key.
 		defaultKeys: [],
 		description: "Cycle to next model",
 	},
@@ -117,7 +117,7 @@ const APP_KEYBINDINGS = {
 	"app.tab.previous": { defaultKeys: ["shift+tab", "ctrl+shift+left"], description: "Previous agent tab" },
 	"app.tab.new": { defaultKeys: [], description: "Open a new agent tab" },
 	"app.tab.close": { defaultKeys: [], description: "Close the current agent tab" },
-	// Ctrl+T opens Tab Jump; `app.thinking.toggle` keeps its own ctrl+t default, and the
+	// MIXCODE: Ctrl+T opens Tab Jump; `app.thinking.toggle` keeps its own ctrl+t default, and the
 	// composer registers this handler first, so the chord reaches Tab Jump.
 	"app.tab.jump": { defaultKeys: "ctrl+t", description: "Open tab jump overlay" },
 	// The terminal sends ctrl+j as the byte Enter carries, so the movement chords are answered

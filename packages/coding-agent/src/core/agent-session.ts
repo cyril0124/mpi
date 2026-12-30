@@ -3113,7 +3113,7 @@ export class AgentSession {
 	 * @param modelOverride Model used only for this summary; leaves the session model and thinking level unchanged
 	 */
 	async compact(customInstructions?: string, modelOverride?: Model<Api>): Promise<CompactionResult> {
-		// Claim before abort(): abort() awaits the running turn, and a submission in
+		// MIXCODE: Claim before abort(): abort() awaits the running turn, and a submission in
 		// that window must queue here instead of starting a competing run.
 		this._manualCompactionClaimed = true;
 		try {
@@ -3921,6 +3921,7 @@ export class AgentSession {
 		for (const tool of wrappedExtensionTools as AgentTool[]) {
 			toolRegistry.set(tool.name, tool);
 		}
+		// MIXCODE: Wrap bash after extension overrides so a replacement tool also gets the originating tab's title.
 		applyBashTabEnv(this, toolRegistry);
 		this._toolRegistry = toolRegistry;
 

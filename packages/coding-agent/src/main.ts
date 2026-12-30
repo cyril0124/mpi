@@ -648,6 +648,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	// Commands and startup selectors can load user-authored themes before runtime creation.
 	setThemeJsonValidator(validateThemeJson);
 	const extensionFactories = [...builtInExtensions, ...(options?.extensionFactories ?? [])];
+	// MIXCODE: A batch script can take its own --offline flag after -- without putting the host offline.
 	const optionEnd = args.indexOf("--");
 	const optionArgs = optionEnd === -1 ? args : args.slice(0, optionEnd);
 	const offlineMode = optionArgs.includes("--offline") || isTruthyEnvFlag(process.env.PI_OFFLINE);
@@ -746,7 +747,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 	if (shouldTakeOverStdout) {
 		takeOverStdout();
 	}
-	// Interactive mode paints its own frames onto stdout, so console output has to
+	// MIXCODE: Interactive mode paints its own frames onto stdout, so console output has to
 	// be relocated onto that surface. Install here, before the runtime loads any
 	// extension, so an extension's first log line does not land on the raw tty.
 	if (appMode === "interactive" && !printsRuntimeMetadata(parsed)) {
@@ -789,7 +790,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		(parsed.sessionDir ? normalizePath(parsed.sessionDir) : undefined) ??
 		(envSessionDir ? expandTildePath(envSessionDir) : undefined) ??
 		startupSettingsManager.getSessionDir();
-	// Boot directly into the active persisted tab on plain interactive startup so
+	// MIXCODE: Boot directly into the active persisted tab on plain interactive startup so
 	// MixCode does not construct and discard a transient tab #0.
 	const preloadedRestore = await resolveStartupRestoreSession({ cwd, sessionDir, parsed, appMode });
 	const startupRestore = preloadedRestore?.startupRestore;
@@ -872,8 +873,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			? false
 			: (cachedProjectTrust ?? parsed.projectTrustOverride ?? trustStore.get(cwd) ?? !hasTrustRequiringResources);
 		const runtimeSettingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted });
-		// One bus per tab, handed to the loader so every extension's `pi.events` is
-		// this bus, then registered for process-wide host signals.
+		// MIXCODE: Keep extension events local to each tab. Only host signals should reach every tab.
 		const eventBus = createEventBus();
 		const services = await createAgentSessionServices({
 			cwd,

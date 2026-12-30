@@ -137,7 +137,7 @@ export class AssistantMessageComponent extends Container {
 		const languageCount = getHighlightLanguageCount();
 		const themeChanged = this.renderedTheme !== currentTheme;
 		if (themeChanged || this.renderedLanguageCount !== languageCount) {
-			// Markdown keeps styled blocks across setText(), so flushing only the outer lines is insufficient.
+			// MIXCODE: Markdown keeps styled blocks across setText(), so flushing only the outer lines is insufficient.
 			super.invalidate();
 			this.renderedLines = undefined;
 			if (themeChanged && this.renderedWidth >= 0 && this.lastMessage) this.updateContent(this.lastMessage);

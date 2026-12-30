@@ -265,7 +265,7 @@ export class ToolExecutionComponent extends Container {
 			super.invalidate();
 			this.rebuildPending = true;
 		}
-		// Pending work must run before the outer memo can return a same-width card.
+		// MIXCODE: Pending work must run before the outer memo can return a same-width card.
 		if (this.argsPending || this.rebuildPending) this.updateDisplay();
 		if (!this.renderedLines || this.renderedWidth !== width) {
 			this.renderedLines = this.renderCard(width);

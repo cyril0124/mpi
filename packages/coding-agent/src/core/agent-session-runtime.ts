@@ -208,7 +208,8 @@ export class AgentSessionRuntime {
 		this._services = result.services;
 		this._diagnostics = result.diagnostics;
 		this._modelFallbackMessage = result.modelFallbackMessage;
-		// MixCode acquires a share even on same-runtime replacements. Other factories retire only a changed runtime.
+		// MIXCODE: Even a replacement that reuses the model runtime acquires a new share. Skipping release leaks the old one.
+		// Other factories retire only a changed runtime.
 		const settling =
 			releaseSharedModelRuntime(previous) ??
 			(result.services.modelRuntime !== previous.modelRuntime ? previous.modelRuntime.dispose() : undefined);
@@ -464,6 +465,7 @@ export class AgentSessionRuntime {
 		});
 		this.beforeSessionInvalidate?.();
 		this.session.dispose();
+		// MIXCODE: Closing one tab must leave the shared model runtime usable until its last owner exits.
 		const settling = releaseSharedModelRuntime(this.services) ?? this.services.modelRuntime.settleCredentialWrites();
 		await Promise.all([settling, ...this.retiredCredentialWrites]);
 	}

@@ -424,6 +424,7 @@ export class Input implements Component, Focusable {
 
 	/** Apply a Tern native editing range replacement against UTF-16 offsets. */
 	applyTspRangeEdit(from: number, to: number, text: string, cursor?: number, expectedLen?: number): boolean {
+		// MIXCODE: A stale Tern range can still fit after the input changes length, just as in Editor.
 		if (expectedLen !== undefined && expectedLen !== this.value.length) {
 			return false;
 		}

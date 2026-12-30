@@ -5009,7 +5009,7 @@ export class InteractiveMode {
 	 */
 	private async flushCompactionQueue(options?: { willRetry?: boolean; tabId?: string }): Promise<void> {
 		const ownerTabId = options?.tabId;
-		// Flushing can outlive a tab switch, so the owner and the array this call started with are
+		// MIXCODE: Flushing can outlive a tab switch, so the owner and the array this call started with are
 		// resolved once, before the first await. Without `tabId` the owner is the focused tab, read
 		// from `this`, which is the shape a harness driving this one method on a hand-built `this`
 		// uses.
@@ -5919,7 +5919,7 @@ export class InteractiveMode {
 		const tree = this.sessionManager.getTree();
 		const realLeafId = this.sessionManager.getLeafId();
 		const initialFilterMode = this.settingsManager.getTreeFilterMode();
-		// A branch summary runs while the tab it belongs to can leave the screen, so the tab that owns
+		// MIXCODE: A branch summary runs while the tab it belongs to can leave the screen, so the tab that owns
 		// this tree is resolved once here: the completion below must land on it, not on whatever tab is
 		// in front by then. Home replaces that tab's composer with an ephemeral one, so a message the
 		// navigation restores belongs to the same tab but not to the composer on screen.
@@ -6873,7 +6873,7 @@ export class InteractiveMode {
 			return;
 		}
 
-		// Only the mounted tab's session reloads, so only that tab's extensions go away: a reset
+		// MIXCODE: Only the mounted tab's session reloads, so only that tab's extensions go away: a reset
 		// without a tab would dispose the dialogs the other tabs still wait on, and their awaits
 		// never settle.
 		this.resetExtensionUI(this.activeTabIdForUi);
@@ -7390,7 +7390,7 @@ export class InteractiveMode {
 			return;
 		}
 		this.clearStatusIndicator();
-		// The replacement rebuilds the runtime and awaits, while keys keep arriving. Read the tab
+		// MIXCODE: The replacement rebuilds the runtime and awaits, while keys keep arriving. Read the tab
 		// that asked before awaiting, so its chip color, its queued rounds and the banner stay on it
 		// instead of landing on whichever tab is focused when the replacement settles.
 		const requestingTab = this.tabManager?.activeTab();
@@ -7488,7 +7488,7 @@ export class InteractiveMode {
 	}
 
 	private async handleBashCommand(command: string, excludeFromContext = false): Promise<void> {
-		// A `user_bash` handler can await, and a tab switch during that await moves the runtime host,
+		// MIXCODE: A `user_bash` handler can await, and a tab switch during that await moves the runtime host,
 		// the session and the transcript to the tab in front. The command, its working directory and
 		// its recorded result stay with the tab that submitted it.
 		const owningBashSession = this.session;
@@ -8864,7 +8864,7 @@ export class InteractiveMode {
 		const leavingHome = this.homeSelection.active;
 		this.leaveHome();
 		const current = manager.getActive();
-		// Compare against the tab whose UI is mounted, not the manager's focus: a
+		// MIXCODE: Compare against the tab whose UI is mounted, not the manager's focus: a
 		// startup restore moves the focus without switching the UI, so the two can
 		// disagree and skipping the switch would leave the previous transcript up.
 		if (tab.id === this.activeTabIdForUi) {
@@ -8899,7 +8899,7 @@ export class InteractiveMode {
 
 	private prepareTabSwitchFocus(manager: TabManager, tab: AgentTab, leavingHome: boolean): AgentTab {
 		const current = manager.getActive();
-		// Home's composer is ephemeral: never store its text as a tab draft, and a command Home
+		// MIXCODE: Home's composer is ephemeral: never store its text as a tab draft, and a command Home
 		// dispatched keeps its own text there until it returns. The manager's focus can already
 		// be `tab` while another tab's UI is mounted, so only save when the tab being left is a
 		// different one that actually owns the mounted composer.
@@ -10310,7 +10310,7 @@ export class InteractiveMode {
 
 	/** Confirm the armed interrupt: retract a turn that produced no output, else abort the run. */
 	private async retractOrAbortTurn(): Promise<void> {
-		// The confirmed interrupt belongs to the tab that armed it. The retract awaits
+		// MIXCODE: The confirmed interrupt belongs to the tab that armed it. The retract awaits
 		// `session.abort()`, and a tab switch during that await moves the runtime host, so
 		// the fallback below would abort the tab now in front and pull its queue into its
 		// composer instead of aborting the run the user confirmed.
@@ -10468,7 +10468,7 @@ export class InteractiveMode {
 
 	/** Session-side integration for the follow-up queue (core/mixcode/follow-up/). */
 	private get followUpHost(): FollowUpHost {
-		// Bind to the tab that owns this queue: a drain of a background tab must
+		// MIXCODE: Bind to the tab that owns this queue: a drain of a background tab must
 		// dispatch into that tab's runtime, not whichever tab is focused.
 		const tabId = this.followUpStateKey();
 		const owningTab = () => this.tabManager?.get(tabId);
@@ -10843,14 +10843,14 @@ export class InteractiveMode {
 			// Ring the bell when a tab the user is not looking at finishes.
 			onBackgroundCompletion: () => this.ui.terminal.write("\x07"),
 			onBackgroundRunFailed: (tabId) => {
-				// A tab behind another one never reaches the focused session's turn checkpoints, so its
+				// MIXCODE: A tab behind another one never reaches the focused session's turn checkpoints, so its
 				// failed run pauses its own queue instead of letting the waiting rounds be dispatched
 				// into the session that just failed.
 				const state = this.followUpStates.get(tabId);
 				if (state) pauseFollowUps(state);
 			},
 			onCompactionEnd: (tabId, willRetry) => {
-				// The tab's compaction ended while another tab held the focus, so its `compaction_end`
+				// MIXCODE: The tab's compaction ended while another tab held the focus, so its `compaction_end`
 				// reaches this callback instead of the focused session's event handler.
 				InteractiveMode.releaseCompactionClaim(this, this.tabManager?.get(tabId)?.runtime?.session);
 				this.flushParkedCompactionQueue(tabId, willRetry);

@@ -663,7 +663,7 @@ export class SettingsManager {
 		});
 	}
 
-	/** The effective settings: the scopes first, then the override layer on top. */
+	// MIXCODE: Project settings must not replace the tab's /context-limit compaction budget on reload.
 	private mergedSettings(): Settings {
 		return deepMergeSettings(deepMergeSettings(this.globalSettings, this.projectSettings), this.overrides);
 	}

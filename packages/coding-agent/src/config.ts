@@ -606,7 +606,7 @@ export const APP_TITLE: string = piConfigName ? APP_NAME : "π";
 export const CONFIG_DIR_NAME: string = pkg.piConfig?.configDir || ".pi";
 export const VERSION: string = pkg.version || "0.0.0";
 
-// Env var names stay PI_* even though piConfig.name renames the app to `mpi`:
+// MIXCODE: Env var names stay PI_* even though piConfig.name renames the app to `mpi`:
 // external tooling that sets PI_CODING_AGENT_DIR / PI_CODING_AGENT_SESSION_DIR
 // keeps working.
 export const ENV_AGENT_DIR = "PI_CODING_AGENT_DIR";
