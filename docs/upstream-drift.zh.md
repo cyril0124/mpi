@@ -231,7 +231,7 @@
 - `packages/coding-agent/src/modes/interactive/mixcode/tsp/chat-projector.ts` 在有参数的内置工具和自定义工具标题旁显示 `{ }`。合并显示的多次读取按调用顺序列出各自的参数。点击后才把完整参数格式化为 JSON。Tern 用工作摘要替换工具标题时，`style.ts` 把按钮放在展开的摘要行右侧。
 - Tern 的聊天标签共用一个窗格。切换标签时，`packages/tui/src/mixcode/tsp/inline-scroll.ts` 通过 CSS 滚动时间轴和 `scroll` 事件读取滚动位置，只保存在内存里。切回时，原本在底部的标签继续跟随新消息，其他标签在首帧绘制后回到上次阅读的位置。手动跳转优先。
 - Tern 对话区的多行通知默认只显示首行，点击即可展开。错误消息默认展开，表格保留等宽排版。
-- Tern 输入框上沿显示上下文用量和总容量。点击进度条可查看估算的 token 数和自动压缩阈值。空间不足或关闭自动压缩时，进度条上不显示阈值图标。
+- Tern 输入框上沿显示上下文用量和总容量。点击进度条可查看估算的 token 数和自动压缩阈值。总容量固定在右侧。用量百分比接近阈值图标时会移开，避免重叠。关闭自动压缩后，图标随之隐藏。
 - Tern 的 Vim 模式将高亮的用户消息定位在标签栏下方，按确认键即可展开或折叠长消息。
 - `packages/coding-agent/src/modes/interactive/mixcode/tsp/keep-awake.ts`：MixCode 通过 TSP 连接本机 Tern 后，会请求当前窗格保持唤醒，让插件的定时器继续运行。正常退出时，MixCode 只撤销自己开启的保活。SSH 和 tmux 会话不受影响。
 - `packages/tui/src/components/{image,loader,markdown,settings-list,text}.ts`：为通用 TSP 投影提供组件快照。设置列表的快照还提供已有的操作入口。弹出选项的状态和按键分发由 `mixcode/tsp/` 管理，经典 TUI 的渲染和按键处理不依赖这些状态。

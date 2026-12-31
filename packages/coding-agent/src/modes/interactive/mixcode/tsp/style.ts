@@ -2048,25 +2048,27 @@ ${VIM_SCROLL_PIN_PERCENT_RULES}
 `);
 
 export const MPI_DRAFT_STYLESHEET = compactTspCss(`
-[data-id="mpi.composer.context.bar"][data-mark="combined"] .sf-mt-lbl {
-	left: auto !important;
-	right: 0;
-	width: auto;
-	white-space: nowrap;
+/* Tern clips the running comet to the track, which also clips its threshold icon. */
+[data-tone="pending"] [data-role="omp.composer.context"] .sf-mt-track:has(.sf-mt-mark) {
+	overflow: visible !important;
+	clip-path: inset(-20px -6px -4px);
 }
-[data-id="mpi.composer.context.bar"] .sf-mt-lbl {
-	left: clamp(16px, calc(var(--sf-meter, 0) * 100%), calc(100% - 56px)) !important;
+[data-role="omp.composer.context"] .sf-mt-track { right: 42px !important; }
+[data-role="omp.composer.context"] .sf-mt-lbl {
+	left: clamp(16px, calc(var(--sf-meter, 0) * (100% - 42px)), calc(100% - 58px)) !important;
 }
+[data-role="omp.composer.context"][data-mark="start"] .sf-mt-lbl { left: 16px !important; }
+[data-role="omp.composer.context"][data-mark="end"] .sf-mt-lbl { left: calc(100% - 58px) !important; }
 @media (max-width: 600px) {
-	[data-id="mpi.composer.context.bar"] {
+	[data-role="omp.composer.context"] {
 		top: -18px !important;
 		bottom: auto !important;
 		height: 23px !important;
 	}
-	[data-id="mpi.composer.context.bar"] .sf-mt-track { top: 18px !important; }
-	[data-id="mpi.composer.context.bar"] :is(.sf-mt-lbl, .sf-mt-total) { top: 4px !important; }
+	[data-role="omp.composer.context"] .sf-mt-track { top: 18px !important; }
+	[data-role="omp.composer.context"] :is(.sf-mt-lbl, .sf-mt-total) { top: 4px !important; }
 }
-[data-role="omp.hud.activity"]:has(+ [data-id="mpi.composer"] > [data-id="mpi.composer.context.bar"]) {
+[data-role="omp.hud.activity"]:has(+ [data-id="mpi.composer"] > [data-role="omp.composer.context"]) {
 	padding-bottom: 6px;
 }
 [data-role="mpi.context.details"] {

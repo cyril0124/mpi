@@ -829,14 +829,12 @@ function contextMeter(
 	session: AgentSession,
 	usage: NonNullable<ReturnType<AgentSession["getContextUsage"]>>,
 	percent: number | undefined,
-	trackPx: number,
 ) {
 	const { tokens, contextWindow } = usage;
 	const label = percent === undefined ? "?" : `${Math.round(percent)}%`;
 	const used = tokens === null ? "?" : tokenCount.format(tokens);
 	const total = formatTokens(contextWindow).toUpperCase();
-	// Tern suppresses the separate total near the end of the track.
-	const combined = percent !== undefined && percent >= CONTEXT_WARNING_PERCENT;
+	let labelPosition: "start" | "end" | undefined;
 	let title = `Context: ${used} / ${tokenCount.format(contextWindow)} tokens · ${label}`;
 	const marks = [];
 	if (session.autoCompactionEnabled) {
@@ -844,15 +842,18 @@ function contextMeter(
 		const at = threshold / contextWindow;
 		const detail = `Auto-compact above ${tokenCount.format(threshold)} tokens · ${Number((at * 100).toFixed(1))}%`;
 		title += `\n${detail}`;
-		// Keep the mark clear of the 32px usage label and the right-aligned capacity.
-		const labelX = Math.max(16, Math.min(trackPx - 56, ((percent ?? 0) / 100) * trackPx));
-		const endClearance = combined ? 88 : 42;
-		if ((1 - at) * trackPx >= endClearance && Math.abs(at * trackPx - labelX) >= 25) {
-			marks.push({ at, icon: "context.compaction", title: detail });
+		// Allow 28px between the label and icon centers even on a 200px phone track.
+		const minTrackPx = 200;
+		const labelX = Math.max(16, Math.min(minTrackPx - 16, ((percent ?? 0) / 100) * minTrackPx));
+		if (Math.abs(at * minTrackPx - labelX) < 28) {
+			labelPosition = at > 0.5 ? "start" : "end";
 		}
+		marks.push({ at, icon: "context.compaction", title: detail });
 	}
 	return {
-		...(combined ? { label: `${label} · ${total}`, mark: "combined" } : { label, total }),
+		label,
+		total,
+		...(labelPosition ? { mark: labelPosition } : {}),
 		title,
 		aria: title,
 		actions: { click: "toggle-context" },
@@ -1321,8 +1322,10 @@ export function buildComposerSection(input: ComposerSectionInput): ComposerSecti
 	const composerChildren: TspNode[] = [];
 	if (input.meter || (isStreaming && context.capabilities.kinds.has("meter"))) {
 		const contextRatio = usagePercent !== undefined ? Math.max(0, Math.min(1, usagePercent / 100)) : undefined;
+		// Tern drops unchanged meter text when marks change on an existing node.
+		const boundary = input.meter?.marks?.[0];
 		composerChildren.push({
-			id: CONTEXT_BAR_ID,
+			id: boundary ? `${CONTEXT_BAR_ID}.${boundary.at}` : CONTEXT_BAR_ID,
 			k: "meter",
 			p: {
 				role: "omp.composer.context",
@@ -2161,13 +2164,10 @@ export class TspDockProjector {
 			};
 		});
 		const viewportPx = estimateTspViewportPx(context);
-		const trackPx = Math.min(
-			680,
-			viewportPx * Math.min(1, (availableDockCols ?? context.cols) / Math.max(1, context.cols)) - 56,
-		);
+
 		const meter =
 			usage && usage.contextWindow > 0 && context.capabilities.kinds.has("meter")
-				? contextMeter(session, usage, rawPercent, trackPx)
+				? contextMeter(session, usage, rawPercent)
 				: undefined;
 		const composerResult = buildComposerSection({
 			meter,
@@ -2284,12 +2284,10 @@ export class TspDockProjector {
 				handlers.onOpenModelPicker?.();
 				return true;
 			}
-			if (
-				event.act === "toggle-context" &&
-				this.visibleContext &&
-				(event.id === CONTEXT_BAR_ID || event.id === "mpi.context.close")
-			) {
-				this.visibleContext.open = event.id === CONTEXT_BAR_ID && !this.visibleContext.open;
+			if (event.act === "toggle-context" && this.visibleContext && event.id) {
+				const isMeter = event.id === CONTEXT_BAR_ID || event.id.startsWith(`${CONTEXT_BAR_ID}.`);
+				if (!isMeter && event.id !== "mpi.context.close") return false;
+				this.visibleContext.open = isMeter && !this.visibleContext.open;
 				return true;
 			}
 			if (event.act === "open-thinking") {

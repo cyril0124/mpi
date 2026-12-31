@@ -1610,20 +1610,41 @@ describe("TspDockProjector and MixcodePromptEditor native edit/undo/send", () =>
 		expect(render().find((n) => n.id === "mpi.dock.context.details")?.c?.[0]?.p?.text).toContain("183,616");
 		expect(render("b").find((n) => n.id === "mpi.dock.context.details")).toBeUndefined();
 		input.context.cols = 46;
-		expect(meter()?.p?.marks).toBeUndefined();
+		const boundary = [{ at: 183_616 / 200_000, icon: "context.compaction" }];
+		expect(meter()?.p).toMatchObject({ label: "12%", total: "200K", marks: boundary });
 		expect(meter()?.p?.title).toContain("183,616");
 		input.context.cols = 120;
 		const usage = vi.spyOn(session, "getContextUsage");
 		usage.mockReturnValue({ tokens: 180_000, percent: 90, contextWindow: 200_000 });
 		session.sessionManager.appendMessage({ role: "user", content: "Near limit", timestamp: 14 });
-		expect(meter()?.p).toMatchObject({ label: "90% · 200K", value: 0.9 });
-		expect(meter()?.p?.marks).toBeUndefined();
+		const marked = meter()!;
+		expect(marked.id).toBe(bar.id);
+		expect(marked.p).toMatchObject({ label: "90%", total: "200K", value: 0.9, marks: boundary, mark: "start" });
 		settingsManager.setCompactionEnabled(false);
+		const plain = meter()!;
+		expect(plain.id).not.toBe(marked.id);
+		expect(plain.p).toMatchObject({ label: "90%", total: "200K" });
+		settingsManager.setCompactionEnabled(true);
+		expect(meter()?.id).toBe(marked.id);
+		usage.mockReturnValue({ tokens: 10_000, percent: 1, contextWindow: 1_000_000 });
+		session.sessionManager.appendMessage({ role: "user", content: "Larger window", timestamp: 15 });
+		expect(meter()?.p).toMatchObject({
+			label: "1%",
+			total: "1.0M",
+			marks: [{ at: 983_616 / 1_000_000, icon: "context.compaction" }],
+		});
+		settingsManager.setCompactionEnabled(false);
+		expect(meter()?.p?.marks).toBeUndefined();
 		expect(meter()?.p?.title).not.toContain("Auto-compact");
 		usage.mockReturnValue({ tokens: null, percent: null, contextWindow: 200_000 });
-		session.sessionManager.appendMessage({ role: "user", content: "After compaction", timestamp: 15 });
+		session.sessionManager.appendMessage({ role: "user", content: "After compaction", timestamp: 16 });
 		expect(meter()?.p?.label).toBe("?");
 		expect(meter()?.p?.value).toBeUndefined();
+		settingsManager.setCompactionEnabled(true);
+		input.context.cols = 46;
+		usage.mockReturnValue({ tokens: 220_000, percent: 110, contextWindow: 200_000 });
+		session.sessionManager.appendMessage({ role: "user", content: "Over limit", timestamp: 17 });
+		expect(meter()?.p).toMatchObject({ label: "110%", total: "200K", value: 1, mark: "start" });
 	});
 
 	it("refreshes usage for busy transitions, persisted entries and routed limits, not animation frames", () => {
