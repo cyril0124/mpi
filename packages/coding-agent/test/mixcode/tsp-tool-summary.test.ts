@@ -131,6 +131,96 @@ describe("TspChatProjector tool summaries", () => {
 		expect(tools()[0]).toEqual(before[0]);
 	});
 
+	it("uses an optional extension summary for live calls and history without rewriting arguments", () => {
+		const projector = new TspChatProjector();
+		const sessionManager = SessionManager.inMemory();
+		const args = { location: "Oslo", units: null };
+		const tool = { toolCallId: "forecast-1", toolName: "forecast", args, isPartial: true };
+		const session = {
+			sessionManager,
+			getToolDefinition: (name: string) =>
+				name === "forecast"
+					? {
+							renderTspSummary(input: typeof args, ctx: { details?: { celsius: number }; isPartial: boolean }) {
+								return {
+									target: ctx.isPartial ? `Checking ${input.location}` : `Forecast for ${input.location}`,
+									meta: ctx.details ? [`${ctx.details.celsius} °C`] : undefined,
+								};
+							},
+						}
+					: undefined,
+		} as unknown as AgentSession;
+		const input = {
+			session,
+			tabId: "weather",
+			toolOutputExpanded: false,
+			hideThinkingBlock: false,
+			context: makeContext(),
+		};
+		const live = projector.project({ ...input, activeTools: new Map([[tool.toolCallId, tool]]) });
+		expect(live.nodes[0].p).toMatchObject({ name: "forecast", target: "Checking Oslo", status: "running" });
+		sessionManager.appendMessage(
+			fauxAssistantMessage(fauxToolCall("forecast", args, { id: tool.toolCallId }), { stopReason: "toolUse" }),
+		);
+		sessionManager.appendMessage({
+			role: "toolResult",
+			toolName: tool.toolName,
+			toolCallId: tool.toolCallId,
+			details: { celsius: 9 },
+			content: [{ type: "text", text: "Cloudy" }],
+			isError: false,
+			timestamp: Date.now(),
+		});
+		const replay = new TspChatProjector();
+		const row = replay.project(input).nodes[0];
+		expect(row.p).toMatchObject({
+			name: "forecast",
+			target: "Forecast for Oslo",
+			targetKind: "text",
+			meta: ["9 °C"],
+			status: "done",
+		});
+		expect(replay.handleComponentEvent(input.tabId, { ev: "action", act: "arguments", id: row.id })).toBe(true);
+		expect(replay.project(input).nodes[0].c?.[0].p?.text).toContain(JSON.stringify(args, null, 2));
+	});
+
+	it("bounds extension labels and falls back on empty, invalid or throwing summaries", () => {
+		const project = (renderTspSummary: () => unknown) => {
+			const session = {
+				sessionManager: SessionManager.inMemory(),
+				getToolDefinition: () => ({ renderTspSummary }),
+			} as unknown as AgentSession;
+			const tool = {
+				toolCallId: "report",
+				toolName: "report",
+				args: { path: "changes.txt" },
+				isPartial: false,
+				isError: true,
+			};
+			return new TspChatProjector().project({
+				session,
+				tabId: "report",
+				toolOutputExpanded: false,
+				hideThinkingBlock: false,
+				activeTools: new Map([[tool.toolCallId, tool]]),
+				context: makeContext(),
+			}).nodes[0].p;
+		};
+		for (const invalid of [undefined, null, {}, { target: " " }, { target: 123 }, { target: "test", meta: [4] }]) {
+			expect(project(() => invalid)).toMatchObject({ target: "changes.txt", targetKind: "path", status: "error" });
+		}
+		expect(
+			project(() => {
+				throw new Error("bad renderer");
+			}),
+		).toMatchObject({ target: "changes.txt" });
+		const valid = project(() => ({ target: `\x1b[31mReport\n${"a".repeat(300)}`, meta: ["x\ny"] }));
+		expect(valid?.target).toHaveLength(120);
+		expect(valid?.target).toMatch(/^Report a/);
+		expect(valid?.meta).toEqual(["x y"]);
+		expect(valid?.status).toBe("error");
+	});
+
 	it("preserves dedicated targets and their precedence", () => {
 		const command = "x".repeat(200);
 		expect(liveTool({ command, path: "a" })()).toMatchObject({

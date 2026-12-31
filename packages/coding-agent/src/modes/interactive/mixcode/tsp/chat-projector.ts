@@ -699,12 +699,51 @@ function summarizeToolValue(value: unknown, depth: number, state: { values: numb
 	state.text += array ? "]" : "}";
 }
 
-function summarizeToolTarget(args: unknown): {
+interface ToolSummaryRenderer {
+	renderTspSummary?(args: unknown, context: { details: unknown; isPartial: boolean; isError: boolean }): unknown;
+}
+
+function summaryLabel(value: string): string {
+	const text = stripAnsi(value.slice(0, 512))
+		.replace(/[\s\p{Cc}]+/gu, " ")
+		.trim();
+	return text.length > MAX_TOOL_SUMMARY_LENGTH ? `${text.slice(0, MAX_TOOL_SUMMARY_LENGTH - 3)}...` : text;
+}
+
+function extensionToolSummary(session: AgentSession, tool: ActiveToolSnapshot) {
+	try {
+		const definition = session.getToolDefinition?.(tool.toolName) as ToolSummaryRenderer | undefined;
+		const result = definition?.renderTspSummary?.(tool.args, {
+			details: tool.details,
+			isPartial: tool.isPartial,
+			isError: tool.isError ?? false,
+		});
+		if (!result || typeof result !== "object" || !("target" in result) || typeof result.target !== "string") return;
+		const target = summaryLabel(result.target);
+		if (!target) return;
+		const meta = "meta" in result ? result.meta : undefined;
+		if (meta === undefined) return { target, targetKind: "text" as const };
+		if (!Array.isArray(meta) || meta.length > 4 || !meta.every((part) => typeof part === "string")) return;
+		return { target, targetKind: "text" as const, meta: meta.map(summaryLabel).filter(Boolean) };
+	} catch {
+		// A broken extension must not prevent the rest of the transcript from rendering.
+		return undefined;
+	}
+}
+
+function summarizeToolTarget(
+	session: AgentSession,
+	tool: ActiveToolSnapshot,
+): {
+	meta?: readonly string[];
 	target?: string;
 	targetKind?: "command" | "path" | "pattern" | "text";
 	command?: string;
 	path?: string;
 } {
+	const custom = extensionToolSummary(session, tool);
+	if (custom) return custom;
+	const args = tool.args;
 	if (!args || typeof args !== "object") return {};
 	const rec = args as Record<string, unknown>;
 	if (typeof rec.command === "string") {
@@ -2968,6 +3007,7 @@ export class TspChatProjector {
 					streamingMessage,
 				);
 				const stream = this.projectAssistantMessage(
+					session,
 					prefix,
 					streamBaseId,
 					streamingMessage,
@@ -3826,6 +3866,7 @@ export class TspChatProjector {
 						projection = cached;
 					} else {
 						projection = this.projectAssistantMessage(
+							session,
 							prefix,
 							baseId,
 							assistant,
@@ -3932,6 +3973,7 @@ export class TspChatProjector {
 				streamingMessage,
 			);
 			const stream = this.projectAssistantMessage(
+				session,
 				prefix,
 				streamBaseId,
 				streamingMessage,
@@ -3964,6 +4006,7 @@ export class TspChatProjector {
 				const snapshot = stableStart !== active.startedAtMs ? { ...active, startedAtMs: stableStart } : active;
 				const routes: ChatRoute[] = [];
 				const node = this.projectToolNode(
+					session,
 					toolId,
 					routes,
 					snapshot,
@@ -4238,6 +4281,7 @@ export class TspChatProjector {
 	}
 
 	private projectAssistantMessage(
+		session: AgentSession,
 		prefix: string,
 		baseId: string,
 		message: AssistantMessage,
@@ -4443,9 +4487,10 @@ export class TspChatProjector {
 							...(settledCustomComp ? { customComponent: settledCustomComp } : {}),
 						};
 				if (children.length > 0) flushReply();
-				const summary = summarizeToolTarget(snapshot.args);
+				const summary = summarizeToolTarget(session, snapshot);
 				const nestedEdits = call.id ? resolveNestedToolEdits?.(call.id) : undefined;
 				const tool = this.projectToolNode(
+					session,
 					toolId,
 					routes,
 					snapshot,
@@ -4594,12 +4639,13 @@ export class TspChatProjector {
 	}
 
 	private projectToolNode(
+		session: AgentSession,
 		toolId: string,
 		routes: ChatRoute[],
 		tool: ActiveToolSnapshot,
 		toolOutputExpanded: boolean,
 		context: TspRenderContext,
-		summary = summarizeToolTarget(tool.args),
+		summary = summarizeToolTarget(session, tool),
 		nestedEdits?: readonly NestedToolEditSnapshot[],
 	): TspNode {
 		const status = tool.isPartial ? "running" : tool.isError ? "error" : "done";
@@ -4610,7 +4656,7 @@ export class TspChatProjector {
 		const isShell = isShellToolName(tool.toolName);
 		const isBuiltInRead =
 			tool.toolName === "read" && !tool.customComponent && (!filePath || !filePath.includes("://"));
-		let diffMeta: readonly string[] | undefined;
+		let diffMeta = summary.meta;
 
 		if (tool.customComponent) {
 			const comp = tool.customComponent;
@@ -4728,7 +4774,14 @@ export class TspChatProjector {
 					durationMs: nested.durationMs,
 					details: nested.details,
 				};
-				const nestedNode = this.projectToolNode(nestedId, routes, nestedSnapshot, toolOutputExpanded, context);
+				const nestedNode = this.projectToolNode(
+					session,
+					nestedId,
+					routes,
+					nestedSnapshot,
+					toolOutputExpanded,
+					context,
+				);
 				if (nestedNode.c?.some((child) => child.k === "diff")) {
 					bodyChildren.push(this.withToolArguments(nestedNode, routes, () => nested.args));
 				}

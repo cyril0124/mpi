@@ -14,6 +14,7 @@ point `## [Unreleased]` at the new tag.
 - In Tern, the top edge of the prompt shows context usage, capacity and the auto-compaction threshold. Capacity stays on the right, clear of the threshold marker. Click or tap the meter for the full token estimate.
 - In Tern Vim mode, press Enter to expand or collapse a highlighted long user message. Message jumps keep the first line below the tab bar.
 - In Tern, click `{ }` beside a tool with arguments to inspect and copy its full JSON arguments without losing sight of the result.
+- Extension tools can supply `renderTspSummary` for concise Tern headers during a call and on replay. The `{ }` action still opens the original arguments.
 - `/keep-alive [on|off|list]`, the tab menu and the Agents board can mark open tabs for background startup. Their extensions start without a visit, so session timers can run while Home stays in focus.
 - `mpi ctl` can set tab colors, rename tabs, and abort turns without changing focus.
 - `mpi ctl compact` queues context compaction on busy tabs and accepts `--continue` to resume work afterward. `send-prompt /compact` rejects self-targeted and busy tabs to avoid aborting active turns.

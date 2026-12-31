@@ -229,6 +229,7 @@
   供 `TuiTspRenderer` 使用的受保护浮层栈与终端所有权钩子、TSP 导出、`CancellableLoader.cancel()`，以及 `Editor`、`Input`、`SelectList` 上的 TSP 快照、编辑与选择适配方法
 - `packages/tui/src/mixcode/tsp/input-demux.ts` 接收的每条 TSP 消息上限为 24 MiB，每个 OSC 5522 数据包上限为 2 MiB。解析器会丢弃未知指令和超限数据，避免将它们当作按键处理。
 - `packages/coding-agent/src/modes/interactive/mixcode/tsp/chat-projector.ts` 在有参数的内置工具和自定义工具标题旁显示 `{ }`。合并显示的多次读取按调用顺序列出各自的参数。点击后才把完整参数格式化为 JSON。Tern 用工作摘要替换工具标题时，`style.ts` 把按钮放在展开的摘要行右侧。
+- 工具定义可提供同步方法 `renderTspSummary(args, { details, isPartial, isError })`，返回 `{ target: string, meta?: readonly string[] }`。`target` 是单行摘要，`meta` 最多四段。每段和摘要各限 120 个字符。返回空值、格式不符或抛出异常时，宿主仍按原参数生成标题。历史回放使用当前加载的工具定义，方法应只读参数和结果，不依赖当前工作区的状态。
 - Tern 的聊天标签共用一个窗格。切换标签时，`packages/tui/src/mixcode/tsp/inline-scroll.ts` 通过 CSS 滚动时间轴和 `scroll` 事件读取滚动位置，只保存在内存里。切回时，原本在底部的标签继续跟随新消息，其他标签在首帧绘制后回到上次阅读的位置。手动跳转优先。
 - Tern 对话区的多行通知默认只显示首行，点击即可展开。错误消息默认展开，表格保留等宽排版。
 - Tern 输入框上沿显示上下文用量和总容量。点击进度条可查看估算的 token 数和自动压缩阈值。总容量固定在右侧。用量百分比接近阈值图标时会移开，避免重叠。关闭自动压缩后，图标随之隐藏。
