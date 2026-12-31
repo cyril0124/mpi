@@ -3020,7 +3020,7 @@ describe("queued context compaction (mpi ctl compact, TabCompactor, and send-pro
 
 		// Unknown model on a known provider fails synchronously before queueing.
 		await expect(compactor.compact(fakeTab, { args: "anthropic/nonexistent keep X" })).rejects.toThrow(
-			/Unknown model: anthropic\/nonexistent/,
+			/Unknown model: anthropic\/nonexistent\. Run `mpi --list-models` to see available models\./,
 		);
 
 		// Busy tab queues compaction instead of aborting the active turn.

@@ -38,7 +38,7 @@ export function resolveCompactTargetArgs(session: AgentSession, rawArgs = ""): R
 		hasProvider: (provider) => session.modelRuntime.getProvider(provider) !== undefined,
 	});
 	if (unknownModelRef) {
-		throw new Error(`Unknown model: ${unknownModelRef}`);
+		throw new Error(`Unknown model: ${unknownModelRef}. Run \`mpi --list-models\` to see available models.`);
 	}
 	const model = modelRef ? findExactModelReferenceMatch(modelRef, availableModels) : undefined;
 	return {

@@ -185,7 +185,7 @@ Commands:
   dump-screen               Print the target tab/home surface as text
   send-keys [-l] [key...]   Inject tmux-style keys into the TUI or target tab
   send-prompt [text...]     Submit text to the target tab; no text reads stdin (heredoc/pipe)
-  compact [args...]         Compact target tab context (queues after turn if busy; supports --continue)
+  compact [provider/modelId] [instructions] Compact target tab context (use \`mpi --list-models\` for IDs; queues if busy; supports --continue)
   load-extension <path...>  Load local extension path(s) into the target tab (queues if busy)
   create-tab [title]        Create a new background tab (supports --title, --cwd, --after-session, --focus)
   close-tab                 Close the targeted --tab / --session without stealing focus
