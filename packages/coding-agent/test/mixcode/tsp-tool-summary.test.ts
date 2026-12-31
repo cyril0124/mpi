@@ -131,6 +131,29 @@ describe("TspChatProjector tool summaries", () => {
 		expect(tools()[0]).toEqual(before[0]);
 	});
 
+	it("keeps the write preview and line count under a custom title", () => {
+		const session = {
+			sessionManager: SessionManager.inMemory(),
+			getToolDefinition: () => ({ renderTspSummary: () => ({ target: "Save notes" }) }),
+		} as unknown as AgentSession;
+		const tool = {
+			toolCallId: "write-1",
+			toolName: "write",
+			args: { path: "notes.txt", content: "first\nsecond" },
+			isPartial: false,
+		};
+		const [row] = new TspChatProjector().project({
+			session,
+			tabId: "write",
+			activeTools: new Map([[tool.toolCallId, tool]]),
+			toolOutputExpanded: true,
+			hideThinkingBlock: false,
+			context: makeContext(),
+		}).nodes;
+		expect(row.p).toMatchObject({ target: "Save notes", meta: ["+2"] });
+		expect(row.c?.[0]).toMatchObject({ k: "diff", p: { path: "notes.txt" } });
+	});
+
 	it("uses an optional extension summary for live calls and history without rewriting arguments", () => {
 		const projector = new TspChatProjector();
 		const sessionManager = SessionManager.inMemory();

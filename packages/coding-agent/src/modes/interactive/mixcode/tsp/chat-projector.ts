@@ -742,15 +742,16 @@ function summarizeToolTarget(
 	path?: string;
 } {
 	const custom = extensionToolSummary(session, tool);
-	if (custom) return custom;
+	if (custom && tool.toolName !== "write") return custom;
 	const args = tool.args;
-	if (!args || typeof args !== "object") return {};
+	if (!args || typeof args !== "object") return custom ?? {};
 	const rec = args as Record<string, unknown>;
-	if (typeof rec.command === "string") {
+	if (!custom && typeof rec.command === "string") {
 		return { target: rec.command.slice(0, 160), targetKind: "command", command: rec.command };
 	}
 	const filePath =
 		typeof rec.path === "string" ? rec.path : typeof rec.file_path === "string" ? rec.file_path : undefined;
+	if (custom) return { ...custom, path: filePath };
 	if (filePath) {
 		const range = formatReadLineRange(rec.offset, rec.limit);
 		return { target: `${filePath}${range}`, targetKind: "path", path: filePath };
