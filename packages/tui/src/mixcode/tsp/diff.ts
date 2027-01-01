@@ -223,6 +223,46 @@ interface DiffPassState {
 	readonly mutatedIds: Set<string>;
 }
 
+function diffNode(prev: TspNode, next: TspNode, state: DiffPassState): boolean {
+	if (prev === next) return false;
+	const propsChanged = diffProps(prev, next, state.bodyOps);
+	const childrenChanged = diffChildren(next.id, prev.c ?? EMPTY_NODES, next.c ?? EMPTY_NODES, state);
+	if (!propsChanged && !childrenChanged) return false;
+	state.mutatedIds.add(next.id);
+	return true;
+}
+
+// Streaming usually changes only the last block. Matching the previous normalized
+// order proves IDs are unique without rebuilding the sibling maps or deduplication set.
+function diffStableRegion(
+	region: RegionId,
+	prev: readonly TspNode[],
+	raw: readonly TspNode[] | undefined,
+	next: readonly TspNode[],
+	state: DiffPassState,
+): readonly TspNode[] | undefined {
+	if (prev.length !== next.length) return undefined;
+	// Deduplication can shift raw indices. Only reuse raw references when they still align.
+	const source = raw?.length === prev.length ? raw : prev;
+	let first = 0;
+	while (first < next.length && source[first] === next[first]) first++;
+	if (first === next.length) return prev;
+	// Validate the entire suffix before emitting ops: a later move needs the structural diff.
+	for (let i = first; i < next.length; i++) {
+		if (prev[i]!.id !== next[i]!.id || prev[i]!.k !== next[i]!.k) return undefined;
+	}
+	let normalized = source === prev ? undefined : prev.slice();
+	for (let i = first; i < next.length; i++) {
+		const node = next[i]!;
+		if (source[i] === node) continue;
+		const clean = normalizeNode(node);
+		if (clean !== node) normalized ??= next.slice();
+		if (normalized) normalized[i] = clean;
+		if (diffNode(prev[i]!, clean, state)) state.mutatedIds.add(region);
+	}
+	return normalized ?? next;
+}
+
 /**
  * Diff children under `parentId`. Deletions are pushed into `state.delOps` so all
  * removals across all parents/regions execute before any `add`/`move`/`set` op.
@@ -338,13 +378,7 @@ function diffChildren(
 	// Recursively diff surviving nodes in forward order; identical cached nodes skip in O(1).
 	for (const next of nextChildren) {
 		const existing = survivingPrev.get(next.id);
-		if (!existing || existing === next) continue;
-		const propsMutated = diffProps(existing, next, state.bodyOps);
-		const childrenMutated = diffChildren(next.id, existing.c ?? EMPTY_NODES, next.c ?? EMPTY_NODES, state);
-		if (propsMutated || childrenMutated) {
-			state.mutatedIds.add(next.id);
-			mutated = true;
-		}
+		if (existing && diffNode(existing, next, state)) mutated = true;
 	}
 
 	if (mutated) {
@@ -482,12 +516,13 @@ export class TspDocumentDiffer {
 			}
 
 			// Skip normalization and diffing altogether when a projector returns the exact cached array.
-			if (this.mountedRegions.has(regionId) && this.regionRawInput.get(regionId) === children) {
-				continue;
-			}
+			const raw = this.regionRawInput.get(regionId);
+			if (raw === children) continue;
 
-			const normalizedChildren = normalizeSiblings(children);
-			if (!this.mountedRegions.has(regionId)) {
+			const prev = this.regionChildren.get(regionId);
+			const stable = prev && diffStableRegion(regionId, prev, raw, children, state);
+			const normalizedChildren = stable ?? normalizeSiblings(children);
+			if (!prev) {
 				state.bodyOps.push([
 					"add",
 					regionId,
@@ -500,32 +535,30 @@ export class TspDocumentDiffer {
 					},
 				]);
 				this.mountedRegions.add(regionId);
-				this.regionChildren.set(regionId, normalizedChildren);
-				this.regionRawInput.set(regionId, children);
-			} else {
-				const prev = this.regionChildren.get(regionId) ?? EMPTY_NODES;
+			} else if (!stable) {
 				diffChildren(regionId, prev, normalizedChildren, state);
-				this.regionChildren.set(regionId, normalizedChildren);
-				this.regionRawInput.set(regionId, children);
 			}
+			this.regionChildren.set(regionId, normalizedChildren);
+			this.regionRawInput.set(regionId, children);
 		}
 
 		// Clear settled and focus state for any deleted or mutated nodes so Tern's
 		// auto-unsettle semantics stay in sync and `settle` is re-emitted when needed.
+		let needsSettle = next.settleIds !== this.lastSettleIds;
 		for (const id of state.deletedIds) {
-			this.settledIds.delete(id);
+			if (this.settledIds.delete(id)) needsSettle = true;
 			if (this.lastFocusId === id) {
 				this.lastFocusId = undefined;
 			}
 		}
 		for (const id of state.mutatedIds) {
-			this.settledIds.delete(id);
+			if (this.settledIds.delete(id)) needsSettle = true;
 		}
 
 		const ops: TspFrameOp[] = [...state.delOps, ...state.bodyOps];
 
 		if (next.settleIds) {
-			if (next.settleIds !== this.lastSettleIds || state.deletedIds.size > 0 || state.mutatedIds.size > 0) {
+			if (needsSettle) {
 				for (const id of next.settleIds) {
 					if (!this.settledIds.has(id)) {
 						this.settledIds.add(id);
