@@ -408,11 +408,7 @@ function parseSgrNumbers(raw: string): number[] {
 	return nums.length > 0 ? nums : [0];
 }
 
-/**
- * Convert one ANSI-styled widget line into Tern semantic spans plus layout metadata.
- * Strips leading horizontal whitespace into `indentLevel` (for clean hanging-indent wrapping).
- */
-export function parseAnsiWidgetLine(line: string, dark = true, lookupOverride?: ThemeAnsiLookup): ParsedAnsiLine {
+function parseAnsiLine(line: string, dark = true, lookupOverride?: ThemeAnsiLookup) {
 	const lookup = lookupOverride ?? getActiveThemeAnsiLookup(dark);
 	const state: SgrStyleState = { fg: "", bold: false, dim: false, italic: false, strike: false, href: "" };
 	const rawSpans: TspWidgetSpan[] = [];
@@ -552,6 +548,41 @@ export function parseAnsiWidgetLine(line: string, dark = true, lookupOverride?: 
 		}
 	}
 	flushText(line.length);
+	return { rawSpans, plain, hasBackgroundColor };
+}
+
+export interface StatusLine {
+	readonly text: string;
+	readonly content: { text: string } | { spans: readonly TspWidgetSpan[] };
+}
+
+export function parseStatusLine(value: string): StatusLine {
+	const line = value.replace(/[\r\n\t]+/g, " ").trim();
+	if (!line.includes("\x1b")) return { text: line, content: { text: line } };
+	const { rawSpans, plain } = parseAnsiLine(line);
+	const text = plain.trim();
+	if (!text || !rawSpans.some((span) => span.s)) return { text, content: { text } };
+
+	// Trim across style boundaries without applying widget tree or backtick formatting.
+	const start = plain.length - plain.trimStart().length;
+	const end = start + text.length;
+	const spans: TspWidgetSpan[] = [];
+	let offset = 0;
+	for (const { t, s } of rawSpans) {
+		const part = t.slice(Math.max(0, start - offset), end - offset);
+		if (part) appendSpan(spans, part, s ?? "", "");
+		offset += t.length;
+		if (offset >= end) break;
+	}
+	return { text, content: { spans } };
+}
+
+/**
+ * Convert one ANSI-styled widget line into Tern semantic spans plus layout metadata.
+ * Strips leading horizontal whitespace into `indentLevel` (for clean hanging-indent wrapping).
+ */
+export function parseAnsiWidgetLine(line: string, dark = true, lookupOverride?: ThemeAnsiLookup): ParsedAnsiLine {
+	const { rawSpans, plain, hasBackgroundColor } = parseAnsiLine(line, dark, lookupOverride);
 
 	// Convert leading whitespace and tree-rail prefixes (`│   ⎿`, `├─ `, `└─ `) into
 	// clean hanging-indent levels so prose widgets look native without jagged ASCII rails.

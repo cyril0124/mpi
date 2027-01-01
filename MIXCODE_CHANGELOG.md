@@ -34,6 +34,7 @@ point `## [Unreleased]` at the new tag.
 
 ### Fixed
 
+- Tern preserves extension status colors in the desktop footer, mobile preview and Status sheet instead of showing all statuses in gray.
 - Tern keeps the file preview and added-line count when an extension supplies a custom title for `write`.
 - Tern chat tabs remember where you scrolled until you close the tab. Tabs at the bottom keep following new messages.
 - Switching back to a tab as a turn finishes no longer leaves `Working` visible after the session settles.

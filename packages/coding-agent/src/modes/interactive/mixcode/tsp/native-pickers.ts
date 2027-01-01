@@ -4538,7 +4538,7 @@ export function createTspStatusSheetOverlay(options: TspStatusSheetOptions): Act
 						{
 							id: `${nodeId}.ext.${ext.sanitizedKey}.val`,
 							k: "text",
-							p: { text: ext.text, wrap: "word", role: "mpi.status.sheet.ext-value" },
+							p: { ...ext.content, wrap: "word", role: "mpi.status.sheet.ext-value" },
 						},
 					],
 				}));

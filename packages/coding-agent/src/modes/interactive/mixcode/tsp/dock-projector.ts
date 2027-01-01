@@ -41,7 +41,7 @@ import { namespaceTspNode } from "./chat-projector.ts";
 import { estimateTspViewportPx, sanitizeTuiRows, TSP_MOBILE_MAX_PX } from "./overlay-projector.ts";
 import { resolveComposerModelIcon } from "./provider-icons.ts";
 import { resolveAutocompleteItemIcon } from "./ui-icons.ts";
-import { type TspWidgetItem, TspWidgetProjector } from "./widget-projector.ts";
+import { parseStatusLine, type StatusLine, type TspWidgetItem, TspWidgetProjector } from "./widget-projector.ts";
 
 export const TSP_TABS_NODE_ID = "mpi.tabs";
 export const TSP_EDITOR_NODE_ID = "mpi.composer.editor";
@@ -1517,10 +1517,9 @@ export function buildComposerSection(input: ComposerSectionInput): ComposerSecti
 	return { node, caretOverlay, focusId };
 }
 
-export interface TspFooterExtensionStatus {
+export interface TspFooterExtensionStatus extends StatusLine {
 	readonly key: string;
 	readonly sanitizedKey: string;
-	readonly text: string;
 }
 
 export interface TspFooterStatusSnapshot {
@@ -1577,8 +1576,8 @@ export function collectFooterStatusSnapshot(
 	const seenStatusIds = new Set<string>();
 	let extIdx = 0;
 	for (const [key, value] of statuses) {
-		const clean = stripAnsi(value).trim();
-		if (!clean) continue;
+		const status = parseStatusLine(value);
+		if (!status.text) continue;
 		const sanitizedBase = key.replace(/[^a-zA-Z0-9._-]/g, "_") || String(extIdx);
 		let sanitizedKey = sanitizedBase;
 		let suffix = 1;
@@ -1587,7 +1586,7 @@ export function collectFooterStatusSnapshot(
 		}
 		seenStatusIds.add(sanitizedKey);
 		extIdx += 1;
-		extensions.push({ key, sanitizedKey, text: clean });
+		extensions.push({ key, sanitizedKey, ...status });
 	}
 
 	return {
@@ -1613,12 +1612,12 @@ function buildMobileFooterStatusNode(snapshot: TspFooterStatusSnapshot, viewport
 	const usedGitPx = snapshot.branch ? Math.min(rawGitPx, maxGitPx) : 0;
 	const branchClipped = Boolean(snapshot.branch && rawGitPx > maxGitPx);
 
-	const extras: Array<{ readonly id: string; readonly role: string; readonly text: string }> = [];
+	const extras: Array<{ id: string } & StatusLine> = [];
 	if (snapshot.modelLabel) {
-		extras.push({ id: "mpi.ft.model", role: "omp.status.model", text: snapshot.modelLabel });
+		extras.push({ id: "mpi.ft.model", text: snapshot.modelLabel, content: { text: snapshot.modelLabel } });
 	}
 	for (const ext of snapshot.extensions) {
-		extras.push({ id: `mpi.ft.ext.${ext.sanitizedKey}`, role: `mpi.status.${ext.key}`, text: ext.text });
+		extras.push({ id: `mpi.ft.ext.${ext.sanitizedKey}`, text: ext.text, content: ext.content });
 	}
 
 	const baseUsedPx = usedCwdPx + usedGitPx + (snapshot.branch ? 6 : 0);
@@ -1684,7 +1683,7 @@ function buildMobileFooterStatusNode(snapshot: TspFooterStatusSnapshot, viewport
 					title: extra.text,
 					actions: { click: "open-status-sheet" },
 				},
-				c: [{ id: `${extra.id}.t`, k: "text", p: { text: extra.text, truncate: "end" } }],
+				c: [{ id: `${extra.id}.t`, k: "text", p: { ...extra.content, truncate: "end" } }],
 			});
 		}
 	} else if (extras.length > 0) {
@@ -1700,7 +1699,7 @@ function buildMobileFooterStatusNode(snapshot: TspFooterStatusSnapshot, viewport
 					title: preview.text,
 					actions: { click: "open-status-sheet" },
 				},
-				c: [{ id: `${preview.id}.t`, k: "text", p: { text: preview.text, truncate: "end" } }],
+				c: [{ id: `${preview.id}.t`, k: "text", p: { ...preview.content, truncate: "end" } }],
 			});
 			hiddenExtraCount = extras.length - 1;
 		} else {
@@ -1779,7 +1778,7 @@ export function buildFooterStatusNode(
 		segs.push({
 			id: `mpi.ft.ext.${ext.sanitizedKey}`,
 			k: "seg",
-			p: { text: ext.text, role: `mpi.status.${ext.key}`, priority: 1 },
+			p: { ...ext.content, role: `mpi.status.${ext.key}`, priority: 1 },
 		});
 	}
 

@@ -4254,7 +4254,7 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 		let currentCwd = path.join(os.homedir(), "workspace", "project", "pi");
 		let currentBranch: string | undefined = "feat/hidden-tab-sync";
 		let currentStatuses = new Map<string, string>([
-			["mpi-tps", "42.3 tok/s · TTFT 1.4s · 12.8s · in 18.2k · out 1.9k"],
+			["mpi-tps", "\x1b[32m42.3 tok/s\x1b[0m · TTFT 1.4s · 12.8s · in 18.2k · out 1.9k"],
 			["mpi-working-timer", "✓ 1m 24s · avg 38s/msg at 18:02"],
 			["mpi-session-sync", "↻ auto-sync 10s"],
 		]);
@@ -4339,7 +4339,10 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 		const desktopFooter = findById(desktopDoc.dock, "mpi.footer");
 		expect(desktopFooter?.k).toBe("status");
 		expect(findById(desktopDoc.dock, "mpi.ft.cwd")?.p?.spans).toEqual([{ t: "~/workspace/project/pi", s: "path" }]);
-		expect(findById(desktopDoc.dock, "mpi.ft.ext.mpi-tps")?.k).toBe("seg");
+		const tpsSpans = [{ t: "42.3 tok/s", s: "success" }, { t: " · TTFT 1.4s · 12.8s · in 18.2k · out 1.9k" }];
+		const tps = findById(desktopDoc.dock, "mpi.ft.ext.mpi-tps");
+		expect(tps?.k).toBe("seg");
+		expect(tps?.p?.spans).toEqual(tpsSpans);
 		expect(findById(desktopDoc.dock, "mpi.ft.ext.mpi-working-timer")?.k).toBe("seg");
 		expect(findById(desktopDoc.dock, "mpi.ft.ext.mpi-session-sync")?.k).toBe("seg");
 		expect(findById(desktopDoc.dock, TSP_FOOTER_MORE_BTN_ID)).toBeUndefined();
@@ -4353,7 +4356,7 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 		expect(findById(phoneDoc.dock, "mpi.ft.cwd")?.p?.actions).toEqual({ click: "open-workdir" });
 		expect(findById(phoneDoc.dock, "mpi.ft.git.t")?.p?.text).toBe("feat/hidden-tab-sync");
 		expect(findById(phoneDoc.dock, "mpi.ft.git.t")?.p?.truncate).toBe("end");
-		expect(findById(phoneDoc.dock, "mpi.ft.ext.mpi-tps.t")?.p?.text).toContain("42.3 tok/s");
+		expect(findById(phoneDoc.dock, "mpi.ft.ext.mpi-tps.t")?.p?.spans).toEqual(tpsSpans);
 		expect(findById(phoneDoc.dock, "mpi.ft.ext.mpi-working-timer")).toBeUndefined();
 		const moreBtn = findById(phoneDoc.dock, TSP_FOOTER_MORE_BTN_ID);
 		expect(moreBtn?.p?.actions).toEqual({ click: "open-status-sheet" });
@@ -4378,9 +4381,7 @@ describe("TSP E2E: WidgetPanel drawer, native pickers/prefs, extension rows fall
 			{ t: "~/workspace/project/pi", s: "path" },
 		]);
 		expect(findById(sheetDoc.layer, `${TSP_STATUS_SHEET_ID}.git.val`)?.p?.text).toBe("feat/hidden-tab-sync");
-		expect(findById(sheetDoc.layer, `${TSP_STATUS_SHEET_ID}.ext.mpi-tps.val`)?.p?.text).toBe(
-			"42.3 tok/s · TTFT 1.4s · 12.8s · in 18.2k · out 1.9k",
-		);
+		expect(findById(sheetDoc.layer, `${TSP_STATUS_SHEET_ID}.ext.mpi-tps.val`)?.p?.spans).toEqual(tpsSpans);
 		expect(findById(sheetDoc.layer, `${TSP_STATUS_SHEET_ID}.ext.mpi-working-timer.val`)?.p?.text).toBe(
 			"✓ 1m 24s · avg 38s/msg at 18:02",
 		);
