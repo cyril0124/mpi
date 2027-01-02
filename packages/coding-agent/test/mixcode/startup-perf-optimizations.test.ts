@@ -10,11 +10,13 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { normalizeTspCapabilities, type TspNode } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { VirtualTerminal } from "../../../tui/test/virtual-terminal.ts";
 import { parseArgs } from "../../src/cli/args.ts";
 import { AgentSessionRuntime, type CreateAgentSessionRuntimeFactory } from "../../src/core/agent-session-runtime.ts";
 import { createAgentSessionServices } from "../../src/core/agent-session-services.ts";
+import type { HomeSelectionState } from "../../src/core/mixcode/home/home-state.ts";
 import * as tabState from "../../src/core/mixcode/multi-tab/mixcode-state.ts";
 import {
 	resolveStartupRestoreSession,
@@ -30,6 +32,7 @@ import { SettingsManager } from "../../src/core/settings-manager.ts";
 import { InteractiveMode } from "../../src/modes/interactive/interactive-mode.ts";
 import { dumpTabSurface } from "../../src/modes/interactive/mixcode/ctl/ctl-dump.ts";
 import type { TabController } from "../../src/modes/interactive/mixcode/multi-tab/tab-controller.ts";
+import type { InteractiveModeTspHost } from "../../src/modes/interactive/mixcode/tsp/interactive-host.ts";
 import { stripAnsi } from "../../src/utils/ansi.ts";
 import * as syntaxHighlight from "../../src/utils/syntax-highlight.ts";
 import * as toolsManager from "../../src/utils/tools-manager.ts";
@@ -382,14 +385,42 @@ describe("pre-loaded active tab and lazy deferred background tabs", () => {
 			}
 			expect(tabWorkdir(manager.get(id3)!)).toBe(otherWorkdir);
 
-			// Opening MixCode Agents renders previews for deferred tabs without materializing any of them.
+			const open = vi.spyOn(SessionManager, "open");
+			const previewFiles = () => open.mock.calls.map(([path]) => path).filter((path) => files.includes(path));
+			const ui = Reflect.get(mode, "ui") as { renderNow(): void };
+			const selection = Reflect.get(mode, "homeSelection") as HomeSelectionState;
 			await activateAgents();
-			const ui = Reflect.get(mode, "ui") as { requestRender(): void };
-			ui.requestRender();
-			await terminal.waitForRender();
-			const agentsScreen = terminal.getViewport().map(stripAnsi).join("\n");
+			ui.renderNow();
+			const agentsScreen = (await terminal.flushAndGetViewport()).map(stripAnsi).join("\n");
 			expect(agentsScreen).toContain("Alpha");
 			expect(agentsScreen).toContain("Delta");
+			expect(agentsScreen).toContain("Gamma");
+			expect(previewFiles()).toEqual([]);
+
+			// When the filter hides Beta, both renderers fall back to the first visible row, Alpha.
+			selection.selectedIndex = 1;
+			selection.nonIdleOnly = true;
+			const tsp = Reflect.get(mode, "tspHost") as InteractiveModeTspHost;
+			const board = tsp.bridge.buildScreenDocument({
+				cols: 38,
+				rows: 32,
+				capabilities: normalizeTspCapabilities({ r: "hello", v: 1, credits: 4, cols: 38 }),
+				dark: true,
+				hour12: false,
+				reduceMotion: false,
+				registerBlob: () => "unused",
+			});
+			function hasPrompt(nodes: readonly TspNode[]): boolean {
+				return nodes.some((node) => node.p?.text === "USER:alpha-history" || hasPrompt(node.c ?? []));
+			}
+			expect(hasPrompt(board?.main ?? [])).toBe(true);
+			ui.renderNow();
+			expect((await terminal.flushAndGetViewport()).join("\n")).toContain("alpha-history");
+			expect(previewFiles()).toEqual([files[0]]);
+			selection.nonIdleOnly = false;
+			ui.renderNow();
+			expect((await terminal.flushAndGetViewport()).join("\n")).toContain("beta-history");
+			expect(previewFiles()).toEqual([files[0], files[1]]);
 			expect(createdIds).toEqual([id2]);
 
 			// Offscreen dump (`mpi ctl dump`) reads a deferred tab's JSONL transcript without materializing it.

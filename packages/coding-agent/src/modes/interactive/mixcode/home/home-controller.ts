@@ -14,6 +14,7 @@ import {
 	isAgentsSurfaceActive,
 	isAllowedHomeLauncherCommand,
 	isHomeLauncherActive,
+	isTabNonIdle,
 	moveHomeSelection,
 	parseSlashCommandName,
 	setHomeSurface,
@@ -462,21 +463,29 @@ export class HomeController {
 
 	getViewModel(): HomeViewModel {
 		const roster = this.host.homeRoster();
+		const { selectedIndex, nonIdleOnly } = this.host.homeSelection;
+		const selected = roster[selectedIndex];
+		// Both renderers preview the first visible row if the filter hides the selection.
+		const previewIndex =
+			selected && (!nonIdleOnly || isTabNonIdle(selected))
+				? selectedIndex
+				: visibleRosterIndices(nonIdleOnly, roster)[0];
 		return {
 			version: this.host.version,
 			workdir: this.host.displayWorkdir(this.host.tabsWorkdir),
 			workingCount: roster.filter((entry) => isWorkingStatus(entry.status)).length,
 			waitingCount: roster.filter((entry) => entry.tab !== undefined && this.host.tabWaitingForInput(entry.tab.id))
 				.length,
-			agents: roster.map((entry) => {
-				// A persisted tab whose runtime does not exist yet has no transcript to
-				// preview; its card carries the loading phase instead.
+			agents: roster.map((entry, index) => {
 				if (!entry.tab) return { card: this.placeholderCard(entry), messages: [] };
-				const snapshot = this.snapshotFor(entry.tab);
-				return { card: this.cardFor(entry.tab, snapshot), messages: snapshot.messages };
+				const snapshot =
+					entry.tab.runtime || index === previewIndex
+						? this.snapshotFor(entry.tab)
+						: this.messageCache.get(entry.id);
+				return { card: this.cardFor(entry.tab, snapshot), messages: snapshot?.messages ?? [] };
 			}),
-			selectedIndex: this.host.homeSelection.selectedIndex,
-			nonIdleOnly: this.host.homeSelection.nonIdleOnly,
+			selectedIndex,
+			nonIdleOnly,
 			// A dialog that opens over the page must drop any captured button press.
 			overlayOpen: this.host.ui.hasOverlay(),
 		};
@@ -862,7 +871,7 @@ export class HomeController {
 		};
 	}
 
-	private cardFor(tab: AgentTab, snapshot: HomeSnapshot): HomeCard {
+	private cardFor(tab: AgentTab, snapshot: HomeSnapshot | undefined): HomeCard {
 		const override = this.host.displayOverride("model");
 		const modelId = tab.runtime?.session.model?.id;
 		return {
@@ -878,8 +887,8 @@ export class HomeController {
 			lastWorkedAt: tab.lastWorkedAt,
 			workdir: this.host.displayWorkdir(tabWorkdir(tab)),
 			model: override || (modelId ? (modelId.split("/").pop() ?? modelId) : undefined),
-			tokens: snapshot.tokens,
-			contextWindow: snapshot.contextWindow,
+			tokens: snapshot?.tokens ?? null,
+			contextWindow: snapshot?.contextWindow ?? 0,
 		};
 	}
 

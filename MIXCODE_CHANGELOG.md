@@ -22,6 +22,7 @@ point `## [Unreleased]` at the new tag.
 
 ### Changed
 
+- Agents reads only the deferred session selected for preview. Opening a session without a model scope skips a second context build during model selection.
 - In Tern, multiline notices show the first line and a count. Click to see the rest. Errors stay expanded by default.
 - `mpi ctl` marks plain prompts without a sender title and plain `--continue` messages so history plugins can distinguish them from human input.
 - Tern Home lists outdated extensions by name without requiring a hover. Click the update command to copy it.

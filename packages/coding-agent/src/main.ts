@@ -961,7 +961,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 		} = buildSessionOptions(
 			parsed,
 			scopedModels,
-			sessionManager.buildSessionContext().messages.length > 0,
+			scopedModels.length > 0 && sessionManager.buildSessionContext().messages.length > 0,
 			modelRuntime,
 			settingsManager,
 		);
